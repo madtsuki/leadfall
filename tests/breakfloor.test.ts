@@ -328,7 +328,7 @@ describe('bots with a plan under the floor', () => {
       rounds = 0,
       alive = 0,
       idle = 0;
-    for (let seed = 1; seed <= 4; seed++) {
+    for (let seed = 1; seed <= 8; seed++) {
       const w = duel(seed),
         bots: Bot[] = [],
         was: unknown[] = [null, null],

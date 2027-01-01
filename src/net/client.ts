@@ -3,7 +3,7 @@ import { MAPS } from '../sim/maps';
 import { DT, LEAD, WEAPONS } from '../sim/config';
 import { copy, type V3, v3 } from '../sim/math';
 import type { Stats } from '../sim/stats';
-import { type Ev, type Input, type Player, type Wall, World } from '../sim/world';
+import { climbUp, type Ev, type Input, type Player, type Wall, World } from '../sim/world';
 import { Reader, unwrap, Writer } from './bits';
 import { type Command, round, roundView, writeUpload } from './commands';
 import {
@@ -75,7 +75,7 @@ export class Client {
   private shotsShown = new Set<number>();
   private guesses = new Map<number, Set<number>>();
   private downed = new Map<number, number>();
-  private climbs = new Map<number, V3>();
+  private climbs = new Map<number, { from: V3; dir: V3; speed: number }>();
 
   // walls: what the server confirmed, and those only predicted so far
   private solid = new Map<number, Wall>();
@@ -680,10 +680,12 @@ export class Client {
     if (p.hidden) {
       p.vel = v3();
       p.forge = p.mantle = null;
+      this.climbs.delete(p.id);
       p.healing = p.emote = 0;
       p.sliding = p.digging = p.sprinting = false;
       return;
     }
+    const came = p.vel;
     p.pos = v3(q.x, q.y, q.z);
     p.prev = p.pos;
     p.vel = v3(q.vx, q.vy, q.vz);
@@ -703,16 +705,25 @@ export class Client {
     p.sinceShot += dt;
     p.forge = q.forge ? { weapon: q.forge, t: p.forge?.weapon === q.forge ? p.forge.t + dt : 0 } : null;
     if (has(q, 'mantle')) {
-      const from = this.climbs.get(p.id) ?? copy(p.pos),
-        dir = v3(-Math.sin(p.yaw), 0, -Math.cos(p.yaw));
-      this.climbs.set(p.id, from);
+      let climb = this.climbs.get(p.id);
+      if (!climb) {
+        const speed = Math.hypot(came.x, came.z),
+          left = 1 - climbUp(q.climb),
+          from = copy(p.pos);
+        // First seen part of the way up: work back to where it began.
+        if (left > 0.1) from.y = q.ledge - (q.ledge - q.y) / left;
+        const dir =
+          speed > 2 ? v3(came.x / speed, 0, came.z / speed) : v3(-Math.sin(p.yaw), 0, -Math.cos(p.yaw));
+        this.climbs.set(p.id, (climb = { from, dir, speed }));
+      }
+      const { from, dir, speed } = climb;
       p.mantle = {
         t: q.climb,
         dur: 0.4,
         from,
         to: v3(from.x + dir.x * 0.6, q.ledge, from.z + dir.z * 0.6),
         dir,
-        speed: 0,
+        speed,
       };
     } else if (p.mantle) {
       p.mantle = null;

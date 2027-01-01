@@ -6,6 +6,7 @@ import { type Player, slimOf } from '../sim/world';
 import { buildGun, type Gun } from './guns';
 import type { Hat, HatColor, HatWay } from '../hats';
 import { emoteOf } from '../sim/emotes';
+import { type Climb, climbAt, climbFor } from './climbs';
 import { danceAt, type Move, type Spot } from './dances';
 import { buildHat, free } from './hats';
 import { CASTER, matte } from './surface';
@@ -225,6 +226,20 @@ export class Stickman {
   };
   /** The emote being done, for how long, and which way the body faced when it began: looking around doesn't turn it. */
   private dance = { emote: 0, t: 0, yaw: 0 };
+  /** The climb being done, or just finished: the body comes out of it over the next few frames. */
+  private climb: {
+    kind: Climb;
+    mirror: boolean;
+    on: boolean;
+    t: number;
+    yaw: number;
+    edge: Vec;
+    up: number;
+    past: number;
+  } | null = null;
+  private climbed = 0;
+  /** The speed they lately had: a wall takes it away before their hands reach the top. */
+  private pace = 0;
   private dir = new V(0, 0, -1);
   private squash = new Spring(260, 20);
   private kick = new Spring(420, 26);
@@ -378,6 +393,8 @@ export class Stickman {
     this.blow = 9;
     this.trail.mesh.visible = false;
     this.fresh = true;
+    this.climb = null;
+    this.w.mantle = 0;
     this.footDown = [true, true];
   }
 
@@ -425,7 +442,10 @@ export class Stickman {
     go('dig', p.digging, 13);
     go('forge', !!p.forge, 11);
     go('sprint', p.sprinting && p.grounded, 16);
-    go('mantle', !!p.mantle, 22);
+    // Out of it gently, unless the gun is wanted.
+    go('mantle', !!p.mantle, p.mantle ? 30 : p.sinceShot < 0.2 || this.blow < 0.2 || p.ads ? 45 : 17);
+    if (!p.mantle) this.pace = Math.max(speed, this.pace - 14 * dt);
+    const climb = this.climbing(p, pos);
     go('ads', p.ads, 28);
     go('emote', p.emote > 0, p.emote ? 12 : 18);
     go('aim', p.sinceShot < 0.5 || p.ads, 14);
@@ -438,11 +458,15 @@ export class Stickman {
       move = emote && danceAt(emote, this.dance.t);
 
     // ---- facing: hips follow travel, the torso follows the aim
-    const fwd = new V(-Math.sin(p.yaw), 0, -Math.cos(p.yaw)),
+    // Climbing, the whole body squares up to the wall, wherever you look.
+    const yaw = climb ? p.yaw + wrapAngle(climb.yaw - p.yaw) * w.mantle : p.yaw;
+    const fwd = new V(-Math.sin(yaw), 0, -Math.cos(yaw)),
       right = new V(-fwd.z, 0, fwd.x);
+    if (climb?.on) this.dir.set(-Math.sin(climb.yaw), 0, -Math.cos(climb.yaw));
     if (speed > 0.4) this.dir.lerp(tmpC.set(vx / speed, 0, vz / speed), 1 - Math.exp(-16 * dt)).normalize();
-    let hip = p.yaw;
-    if (speed > 0.6) {
+    let hip = yaw;
+    if (climb?.on) this.hipYaw = yaw;
+    else if (speed > 0.6) {
       let rel = wrapAngle(Math.atan2(-vx, -vz) - p.yaw);
       if (Math.abs(rel) > 1.85) rel = wrapAngle(rel + Math.PI); // backpedal instead of spinning round
       hip = p.yaw + clamp(rel, -1.1, 1.1) * 0.75;
@@ -516,7 +540,7 @@ export class Stickman {
     pelvis.addScaledVector(this.dir, -0.1 * w.slide);
     pelvis.addScaledVector(fwd, 0.14 * lunge).addScaledVector(UP, -0.07 * lunge * (1 - w.crouch));
 
-    // ---- legs in the air, sliding, kneeling, climbing
+    // ---- legs in the air, sliding, kneeling
     if (w.air > 0.01) {
       const rise = clamp(p.vel.y / 7, -1, 1);
       const pose = (f: Vec, s: number, ahead: number, tuck: number) => {
@@ -564,25 +588,6 @@ export class Stickman {
           .addScaledVector(hr, 0.13)
           .setY(pos.y + 0.06),
         w.heal,
-      );
-    }
-    if (w.mantle > 0.01) {
-      const k = p.mantle ? p.mantle.t : 1;
-      j[J.foL].lerp(
-        tmpC
-          .copy(pelvis)
-          .addScaledVector(hf, lerp(-0.05, 0.25, k))
-          .addScaledVector(hr, -0.1)
-          .setY(pelvis.y - lerp(0.85, 0.5, k)),
-        w.mantle,
-      );
-      j[J.foR].lerp(
-        tmpC
-          .copy(pelvis)
-          .addScaledVector(hf, -0.2)
-          .addScaledVector(hr, 0.1)
-          .setY(pelvis.y - 0.8),
-        w.mantle,
       );
     }
 
@@ -645,7 +650,9 @@ export class Stickman {
       knees = [-1, 1].map(s => knee.clone().addScaledVector(hr, s * 0.18 * (1 - r)));
     const elbow = new V(0, -1, 0).addScaledVector(fwd, -0.55);
     const elbows = [-1, 1].map(s => elbow.clone().addScaledVector(right, s * 0.6));
-    if (move) this.emote(move, pos, knees, elbows);
+    if (move) this.bend(move, pos, this.dance.yaw, w.emote, knees, elbows);
+    const mount = climb && climbAt(climb.kind, climb.t, climb, climb.mirror);
+    if (climb && mount) this.bend(mount, pos, climb.yaw, w.mantle, knees, elbows, mount.armed, !!p.forge);
     limb(j[J.hiL], j[J.foL], j[J.knL], LEG, knees[0]);
     limb(j[J.hiR], j[J.foR], j[J.knR], LEG, knees[1]);
     limb(j[J.shL], j[J.haL], j[J.elL], ARM, elbows[0]);
@@ -656,7 +663,10 @@ export class Stickman {
         back = clamp(lifts[i] * 2.6, 0, 1) + w.air * 0.5;
       toe.position.copy(f);
       toe.rotation.set(
-        -back * 0.9 + w.slide * 0.8 - (move?.toes ?? 0) * w.emote,
+        -back * 0.9 * (1 - w.mantle) +
+          w.slide * 0.8 -
+          (move?.toes ?? 0) * w.emote -
+          (mount?.toes ?? 0) * w.mantle,
         this.hipYaw + wrapAngle(this.dance.yaw - this.hipYaw) * (move ? w.emote : 0),
         0,
         'YXZ',
@@ -664,11 +674,61 @@ export class Stickman {
     });
   }
 
-  /** Bends the whole body from what it would be doing towards the emote. */
-  private emote(m: Move, pos: Vec, knees: Vec[], elbows: Vec[]) {
-    const j = this.joints,
-      k = this.w.emote,
-      { yaw } = this.dance;
+  /** Follows the climb the player is in, and picks how to do it when one begins. */
+  private climbing(p: Player, pos: Vec) {
+    const m = p.mantle;
+    if (m) {
+      // A new one can begin while the last is still fading.
+      if (!this.climb?.on || m.t < this.climb.t - 0.5) {
+        const kind = climbFor(m.to.y - m.from.y, this.pace, this.climbed++);
+        this.climb = {
+          kind,
+          mirror: this.climbed % 4 > 1,
+          on: true,
+          t: 0,
+          yaw: Math.atan2(-m.dir.x, -m.dir.z),
+          // A climb starts as the wall comes within reach, which at a run is a little further out.
+          edge: new V(m.from.x, m.to.y, m.from.z).addScaledVector(
+            tmpA.set(m.dir.x, 0, m.dir.z),
+            m.speed > 3 ? 0.45 : 0.37,
+          ),
+          up: 0,
+          past: 0,
+        };
+      }
+      const c = this.climb!;
+      c.t = m.t;
+      c.up = Math.min(0, pos.y - c.edge.y);
+      c.past = (pos.x - c.edge.x) * m.dir.x + (pos.z - c.edge.z) * m.dir.z;
+    } else if (this.climb?.on) {
+      const c = this.climb;
+      c.on = false;
+      c.t = 1;
+      c.up = 0;
+      // Run on with the foot that landed in front.
+      if (c.kind === 'speed' || c.kind === 'kong' || c.kind === 'climb')
+        this.phase = (c.kind === 'climb') !== (c.mirror && c.kind !== 'speed') ? 0.5 : 0;
+      this.squash.v -= 1.5;
+    }
+    if (!m && this.w.mantle < 0.02) {
+      this.climb = null;
+      this.w.mantle = 0;
+    }
+    return this.climb;
+  }
+
+  /** Bends the whole body from what it would be doing towards an emote or a climb. */
+  private bend(
+    m: Move,
+    pos: Vec,
+    yaw: number,
+    k: number,
+    knees: Vec[],
+    elbows: Vec[],
+    armed = false,
+    forging = false,
+  ) {
+    const j = this.joints;
     const ahead = new V(-Math.sin(yaw), 0, -Math.cos(yaw)),
       across = new V(-ahead.z, 0, ahead.x);
     const way = ([x, y, z]: Spot) =>
@@ -709,9 +769,19 @@ export class Stickman {
       knees[n].lerp(way(m.knees[n]), k);
       elbows[n].lerp(way(m.elbows[n]), k);
     }
+    if (forging) return;
+    const gun = this.guns[this.shown].group;
+    if (armed) {
+      // Held clear in the right hand, pointing up and ahead.
+      gun.position.copy(j[J.haR]);
+      this.gunDir
+        .lerp(ahead.clone().addScaledVector(across, 0.7).addScaledVector(UP, 0.3).normalize(), k)
+        .normalize();
+      gun.lookAt(tmpC.copy(gun.position).add(this.gunDir));
+      return;
+    }
     // The gun goes along: the pistol on the hip, long ones across the back.
-    const gun = this.guns[this.shown].group,
-      long = this.shown !== 'pistol',
+    const long = this.shown !== 'pistol',
       behind = ahead.clone().multiplyScalar(-Math.cos(m.tip)).addScaledVector(UP, Math.sin(m.tip)),
       slot = long
         ? neck.clone().addScaledVector(behind, 0.1).addScaledVector(across, 0.12).addScaledVector(back, -0.06)
@@ -893,33 +963,10 @@ export class Stickman {
         dir.lerp(tmpB.copy(fwd).addScaledVector(right, -0.8).normalize(), w.forge).normalize();
       }
     }
-    // Climbing needs both hands: the pistol goes to the hip, long guns onto the back.
-    const stowed = tmpA.copy(grip).clone();
-    if (w.mantle > 0.01) {
-      const slot = long
-        ? tmpC.copy(neck).addScaledVector(fwd, -0.12).addScaledVector(right, 0.12).addScaledVector(UP, -0.1)
-        : tmpC.copy(pelvis).addScaledVector(right, 0.13).addScaledVector(UP, 0.02);
-      stowed.lerp(slot, w.mantle);
-      if (long) tmpC.copy(right).multiplyScalar(-0.55).addScaledVector(UP, -1);
-      else tmpC.copy(fwd).multiplyScalar(0.12).addScaledVector(UP, -1);
-      dir.lerp(tmpC.normalize(), Math.min(1, w.mantle * 1.4)).normalize();
-    }
-    if (w.mantle > 0.01 && p.mantle) {
-      const m = p.mantle;
-      for (const [hand, s] of [
-        [off, -1],
-        [grip, 1],
-      ] as const) {
-        tmpC
-          .set(m.from.x + m.dir.x * 0.42, m.to.y + 0.03, m.from.z + m.dir.z * 0.42)
-          .addScaledVector(right, s * 0.2);
-        hand.lerp(tmpC, w.mantle);
-      }
-    }
 
     for (const g of Object.values(this.guns)) g.group.visible = g === gun;
     gun.group.scale.setScalar(size);
-    gun.group.position.copy(stowed);
+    gun.group.position.copy(grip);
     if (p.forge) gun.group.position.lerp(this.orb.position, 0.7);
     gun.group.lookAt(tmpC.copy(gun.group.position).add(dir));
     gun.setHeat(
@@ -1085,10 +1132,11 @@ export class Stickman {
       on.position.copy(j[J.head]);
       on.quaternion.setFromUnitVectors(UP, tmpA.subVectors(j[J.head], j[J.neck]).normalize());
       const face = Math.atan2(-this.gunDir.x, -this.gunDir.z);
-      // Dancing, the gun is put away and says nothing about where the head faces.
-      on.rotateY(
-        this.dance.emote ? face + wrapAngle(this.dance.yaw - face) * Math.min(1, this.w.emote * 2) : face,
-      );
+      // Dancing or climbing, the gun is put away and says nothing about where the head faces.
+      const [yaw, k] = this.dance.emote
+        ? [this.dance.yaw, this.w.emote]
+        : [this.climb?.yaw ?? face, this.w.mantle];
+      on.rotateY(face + wrapAngle(yaw - face) * Math.min(1, k * 2));
     }
   }
 }

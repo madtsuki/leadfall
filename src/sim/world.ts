@@ -246,6 +246,9 @@ export function rayPlayer(o: V3, d: V3, p: Player): { t: number; head: boolean }
   return { t: tb!, head: false };
 }
 
+/** How much of the height of a climb is done at `t` of it. */
+export const climbUp = (t: number) => 1 - (1 - Math.min(1, t / 0.75)) ** 2;
+
 /** Rounding must not move anything to another step: online, two machines keep the same timers to different precision. */
 const SOON = 1e-5;
 
@@ -1884,7 +1887,7 @@ export class World {
       return false;
     // Arrive fast, leave fast: low cover is a vault, not a stop.
     const speed = Math.max(0, p.vel.x * dx + p.vel.z * dz);
-    const dur = (0.2 + rise * 0.13) * (rise < 1.3 ? 1 - 0.3 * clamp(speed / MOVE.sprint, 0, 1) : 1);
+    const dur = (0.25 + rise * 0.16) * (rise < 1.3 ? 1 - 0.22 * clamp(speed / MOVE.sprint, 0, 1) : 1);
     p.mantle = { t: 0, dur, from: copy(p.pos), to, dir: v3(dx, 0, dz), speed };
     p.sliding = false;
     p.jumpBuf = 0;
@@ -1899,7 +1902,7 @@ export class World {
     p.jumpHeld = inp.jump;
     p.jumpBuf -= dt;
     m.t = Math.min(1, m.t + dt / m.dur);
-    const up = 1 - (1 - Math.min(1, m.t / 0.75)) ** 2;
+    const up = climbUp(m.t);
     const fwd = clamp((m.t - 0.35) / 0.65, 0, 1) ** 1.5;
     p.pos = v3(
       m.from.x + (m.to.x - m.from.x) * fwd,
@@ -1907,6 +1910,10 @@ export class World {
       m.from.z + (m.to.z - m.from.z) * fwd,
     );
     p.vel = v3();
+    // Bent over the edge you are as small a target as you look, and upright again on top if there is room.
+    const bent = m.to.y - p.pos.y < 0.5 && m.t > 0.14 && m.t < 0.7;
+    if (bent) p.height = MOVE.crouch;
+    else if (this.free(p, p.pos.x, p.pos.y, p.pos.z, MOVE.stand)) p.height = MOVE.stand;
     if (m.t < 1) return;
     p.mantle = null;
     p.grounded = true;

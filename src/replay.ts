@@ -37,6 +37,7 @@ export class Tape {
         pos: { ...p.pos },
         vel: { ...p.vel },
         forge: p.forge && { ...p.forge },
+        mantle: p.mantle && { ...p.mantle },
       })),
       walls: w.walls.map(q => ({ ...q })),
       tiles: w.tiles,
