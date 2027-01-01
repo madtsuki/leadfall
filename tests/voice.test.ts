@@ -1,5 +1,7 @@
 import { expect, test } from 'vitest';
+import { OnePool } from '../server/pool';
 import { type Conn, Rooms } from '../server/rooms';
+import { navGrid } from '../src/ai/nav';
 import { Lanes } from '../src/net/lanes';
 import { type ToClient, VERSION } from '../src/net/protocol';
 import { EARSHOT, Leveler, Order, packVoice, PIECE, RATE, readVoice } from '../src/net/voice';
@@ -72,9 +74,14 @@ test('pieces come out in order, without waiting long for a lost one', () => {
 
 test('the server passes speech only to those near, willing and not muting', async () => {
   let now = 1000;
-  const rooms = new Rooms(
-      async (seed, players, teams) => generate(seed, { players, teams }),
+  const pool = new OnePool(() => now),
+    rooms = new Rooms(
+      async (seed, players, teams) => {
+        const arena = generate(seed, { players, teams });
+        return { arena, grid: navGrid(arena) };
+      },
       () => now,
+      pool,
     ),
     look = load(null, false);
   const person = (name: string) => {
@@ -94,11 +101,18 @@ test('the server passes speech only to those near, willing and not muting', asyn
   for (const p of [b, c]) p.hear({ t: 'join', code: room.code });
   a.hear({ t: 'begin' });
   await new Promise(r => setTimeout(r));
-  const w = room.match!.world,
+  const g = [...pool.pit.matches.values()][0],
+    w = g.host.world,
+    // Where people are reaches the rooms a step at a time.
+    move = () =>
+      w.players.forEach((p, i) => g.where.set([p.pos.x, p.pos.y, p.pos.z, p.alive ? 1 : 0], i * 4)),
     [sa, sb, sc] = room.members.map(m => m.seat);
   w.players[sb].pos = { ...w.players[sa].pos, x: w.players[sa].pos.x + EARSHOT - 2 };
   w.players[sc].pos = { ...w.players[sa].pos, x: w.players[sa].pos.x + EARSHOT + 2 };
-  const say = (n: number, size = 60) => a.play(packVoice(n, new Uint8Array(size).fill(7)));
+  const say = (n: number, size = 60) => {
+    move();
+    a.play(packVoice(n, new Uint8Array(size).fill(7)));
+  };
   say(300);
   expect(b.heard.length).toBe(1);
   expect(readVoice(b.heard[0])).toMatchObject({ seat: sa, n: 300 });

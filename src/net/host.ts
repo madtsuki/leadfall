@@ -1,7 +1,8 @@
 import { Bot, dealStyles, SKILLS } from '../ai/bot';
-import { type Arena, type Box, FOUNDRY, liveBoxes } from '../sim/arena';
+import { type Arena, type Box, liveBoxes, raycast } from '../sim/arena';
+import { type MapId, nameOf } from '../sim/maps';
 import { DT, LEAD } from '../sim/config';
-import { rng } from '../sim/math';
+import { dist, rng, type V3, v3 } from '../sim/math';
 import { newStats, type Stats } from '../sim/stats';
 import { emptyInput, type Ev, type Input, type Player, World, type WorldOptions } from '../sim/world';
 import { Reader, Writer } from './bits';
@@ -12,10 +13,11 @@ import {
   packSelf,
   POSE,
   poseAt,
+  maskPose,
   STEP,
   writeInts,
+  writeOne,
   writePose,
-  writePoses,
   writeSelf,
 } from './frame';
 import { codec, type Entry, SMALL } from './journal';
@@ -28,6 +30,12 @@ const CREDIT = 30;
 const LOOK_BACK = 36;
 /** The most any one player is shown late so that their uneven connection looks smooth to others. */
 const SMOOTH = 12;
+/**
+ * Players are only told where someone is if they could see them, hear them, or soon might. Otherwise an altered game
+ * could show everyone through walls. Running can be heard for `loud` metres, and nobody is hidden within `near`. A few metres are allowed to either
+ * side of both bodies, more on a slower connection, so nobody appears late round a corner.
+ */
+const SIGHT = { near: 12, loud: 26, hold: 48, every: 6 };
 /** Bytes of events in one message, so it still fits in a single packet. */
 const ROOM = 900;
 
@@ -44,7 +52,7 @@ export interface Start {
   seq: number;
   tick: number;
   rules: WorldOptions;
-  arena: Arena | null; // null is the hand-made one
+  arena: Arena | MapId; // hand-made ones go by name
   walls: {
     id: number;
     owner: number;
@@ -89,6 +97,9 @@ export class Link {
   lost: number[] = [];
   bytes = 0;
   packets = 0;
+  /** Until which tick each player stays in view, and who was in view in each snapshot sent, as bits. */
+  views: number[] = [];
+  masks = new Uint32Array(KEEP);
   private credits: number[] = [];
   private queued: number[] = [];
 
@@ -147,6 +158,10 @@ export class Host {
   private frames: Frame[] = [];
   private selfs: Float32Array[][] = [];
   private journal: { bits: Writer; tick: number }[] = [];
+  /** Until which tick each player can be heard wherever they are: shooting and talking carry. */
+  private loudUntil: number[] = [];
+  private masked: Int32Array[] = [];
+  private none: Int32Array | null = null;
   private first = 0; // number of the oldest entry kept
   private code;
   private slugs = new Set<number>();
@@ -208,7 +223,7 @@ export class Host {
       seq: link.heard,
       tick: this.tick,
       rules: { ...this.o.rules, arena: undefined },
-      arena: arena === FOUNDRY ? null : arena,
+      arena: nameOf(arena) ?? arena,
       walls: w.walls.map(q => ({
         id: q.id,
         owner: q.owner,
@@ -280,7 +295,8 @@ export class Host {
     link.done = c.seq;
     const input = c.life === (p.life & 15) ? c.input : { ...emptyInput(), yaw: p.yaw, pitch: p.pitch };
     link.last = c.input;
-    const known = (c as Command & { known?: number }).known ?? link.known;
+    // Nobody is this far behind. Claiming to be must not make walls they were told of long ago go away.
+    const known = Math.max((c as Command & { known?: number }).known ?? link.known, this.tick - LOOK_BACK);
     link.known = known;
     if (input.fire) this.lookedBack = this.tick - c.view;
     this.act(p, input, {
@@ -379,6 +395,7 @@ export class Host {
           marks.push(e);
           break;
         case 'shot': {
+          this.loud(e.p, 60);
           // One entry for the shot, what each pellet struck and the lead it left there.
           const lodged = new Map<object, World['slugs'][0]>();
           for (let i = w.slugs.length - 1; i >= 0 && w.slugs[i].id > this.newest; i--)
@@ -486,6 +503,59 @@ export class Host {
 
   // ---------------------------------------------------------------- snapshots
 
+  /** Lets everyone know where this player is for a while. */
+  loud(id: number, ticks: number) {
+    this.loudUntil[id] = Math.max(this.loudUntil[id] ?? 0, this.tick + ticks);
+  }
+  /** Works out who one player may be told about, as bits. */
+  private inView(link: Link) {
+    const ps = this.world.players,
+      me = ps[link.id];
+    let bits = 0;
+    for (const q of ps) {
+      const id = q.id;
+      if (q.team === me.team || !q.alive || (this.loudUntil[id] ?? 0) > this.tick) {
+        bits |= 1 << id;
+        // Time enough for the next look, so they don't blink out in between.
+        link.views[id] = Math.max(link.views[id] ?? 0, this.tick + SIGHT.every + STEP);
+        continue;
+      }
+      // Looking is the slow part, so it is spread out: once seen, someone stays in view for a while.
+      const until = link.views[id] ?? 0;
+      if (until - this.tick < SIGHT.every && (this.tick / STEP + id) % (SIGHT.every / STEP) === 0) {
+        // About how far both could run before word of it gets there.
+        const lead = Math.min(5.5, 1.6 + link.rtt * 0.015);
+        const eyes = me.alive ? [me] : [me, ...ps.filter(m => m.alive && m.team === me.team)];
+        if (eyes.some(m => this.mightSee(m, q, lead))) link.views[id] = this.tick + SIGHT.hold;
+      }
+      if ((link.views[id] ?? 0) > this.tick) bits |= 1 << id;
+    }
+    return bits >>> 0;
+  }
+  private mightSee(a: Player, b: Player, lead: number) {
+    const d = dist(a.pos, b.pos);
+    if (d < SIGHT.near) return true;
+    if (d < SIGHT.loud && !b.crouching && Math.hypot(b.vel.x, b.vel.z) > 2) return true;
+    const w = this.world,
+      sx = (-(b.pos.z - a.pos.z) / d) * lead,
+      sz = ((b.pos.x - a.pos.x) / d) * lead,
+      at = (p: Player, k: number, up: number) => v3(p.pos.x + sx * k, p.pos.y + 1.6 + up, p.pos.z + sz * k),
+      clear = (o: V3, t: V3) => {
+        const l = dist(o, t);
+        return !raycast(w.boxes, o, v3((t.x - o.x) / l, (t.y - o.y) / l, (t.z - o.z) / l), l);
+      };
+    for (const up of [0, 1.3])
+      for (const [m, n] of [
+        [0, 0],
+        [1, 1],
+        [-1, -1],
+        [1, -1],
+        [-1, 1],
+      ])
+        if (clear(at(a, m, up), at(b, n, up))) return true;
+    return false;
+  }
+
   private snapshot(now: number) {
     this.objects();
     const w = this.world,
@@ -498,6 +568,8 @@ export class Host {
       link?.settle(n);
       writePose(poses, i, w.players[i], w.arena.half, link ? link.credit - link.slack : 0);
     }
+    const mask = (this.masked[n % KEEP] ??= new Int32Array(count * POSE));
+    for (let i = 0; i < count; i++) maskPose(mask, poses, i);
     const frame: Frame = { n, poses, score: packScore(w, this.tick, id => w.back[id] ?? 0) };
     this.frames.push(frame);
     const selfs = (this.selfs[n % KEEP] = [] as Float32Array[]);
@@ -520,13 +592,38 @@ export class Host {
     w.u(base ? now.n - base.n : 0, 7).u(link.done & 0xffff, 16);
     writeSelf(w, base ? this.selfs[base.n % KEEP][link.id] : null, this.selfs[now.n % KEEP][link.id]);
     // Everyone else's part is the same for all who have the same snapshot to compare with.
-    const key = base?.n ?? -1;
-    let rest = shared.get(key);
+    const from = base?.n ?? -1,
+      count = this.world.players.length,
+      bits = (link.masks[now.n % KEEP] = this.inView(link)),
+      before = base ? link.masks[base.n % KEEP] : 0;
+    for (let i = 0; i < count; i++) {
+      const sees = (bits >>> i) & 1,
+        saw = (before >>> i) & 1,
+        key = ((from + 1) * 32 + i) * 4 + sees * 2 + saw;
+      let one = shared.get(key);
+      if (!one) {
+        one = new Writer();
+        writeOne(
+          one,
+          base
+            ? saw
+              ? base.poses
+              : this.masked[base.n % KEEP]
+            : (this.none ??= new Int32Array(count * POSE)),
+          sees ? now.poses : this.masked[now.n % KEEP],
+          i,
+          base ? now.n - base.n : 0,
+          this.world.arena.half,
+        );
+        shared.set(key, one);
+      }
+      w.add(one);
+    }
+    let rest = shared.get(-1 - from - 1);
     if (!rest) {
       rest = new Writer();
-      writePoses(rest, base, now, this.world.arena.half);
       writeInts(rest, base?.score ?? null, now.score);
-      shared.set(key, rest);
+      shared.set(-1 - from - 1, rest);
     }
     w.add(rest);
     const entries = this.events(link, w);

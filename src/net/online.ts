@@ -18,7 +18,7 @@ import {
 import { VOICE } from './voice';
 
 /** Where the match server is. Set VITE_SERVER_URL when building for a site that doesn't run it itself. */
-const SERVER: string =
+export const SERVER: string =
   import.meta.env.VITE_SERVER_URL ||
   (import.meta.env.DEV
     ? 'ws://localhost:8787'
@@ -33,6 +33,8 @@ interface Hooks {
   end: (winner: number, stats: Stats[], next: number) => void;
   /** True while a dropped connection is being brought back. */
   lost: (now: boolean) => void;
+  /** The server stops once this match is over. */
+  closing: () => void;
   problem: (p: Trouble) => void;
   voice: (b: Uint8Array) => void;
 }
@@ -214,8 +216,11 @@ export class Online {
         return this.on.stats(m.stats);
       case 'end':
         return this.on.end(m.winner, m.stats, m.next);
+      case 'closing':
+        return this.on.closing();
       case 'problem':
-        if (m.what === 'replaced' || m.what === 'version' || m.what === 'name') this.close();
+        if (m.what === 'replaced' || m.what === 'version' || m.what === 'name' || m.what === 'restarted')
+          this.close();
         return this.on.problem(m.what);
       case 'rtc':
         return void this.rtc(m).catch(() => {

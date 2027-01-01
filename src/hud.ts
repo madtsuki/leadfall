@@ -74,6 +74,7 @@ export class Hud {
       <div class="banner" role="status"><b></b><span></span></div>
       <div class="prompt"><b></b><span></span></div>
       <div class="voices" aria-hidden="true"></div>
+      <div class="lesson" hidden><small></small><b></b><p></p><div><i></i></div><p class="pass"></p></div>
       <div class="vitals">
         <div class="leadrow" aria-label="${S.lead}">
           <svg viewBox="0 0 38 26" aria-hidden="true"><path d="M1 25 8 5h22l7 20z" fill="#59616e"/><path d="M8 5h22l-3 6H11z" fill="#8b94a2"/></svg>
@@ -123,6 +124,7 @@ export class Hud {
   setKeys(name: (a: Action) => string) {
     this.keyName = name;
     WEAPON_ORDER.forEach((w, i) => ($(this.slots[i], 'em').textContent = name(w)));
+    $(this.root, '.pass').textContent = fill(S.lessonSkip, { key: name('skip') });
   }
 
   reset() {
@@ -353,6 +355,33 @@ export class Hud {
       ...ids.slice(0, 4).map(i => row(this.cast[i]?.name ?? '', this.cast[i]?.color ?? '')),
       ...(you ? [row(S.you, this.cast[0]?.color ?? '', 'you')] : []),
     );
+  }
+
+  /** How your crosshair looks. */
+  cross(shape: string, color: string, size: number) {
+    const c = this.el.cross;
+    c.dataset.shape = shape;
+    c.dataset.color = color;
+    c.style.setProperty('--size', String(size));
+  }
+  /** The guided first run: what to do now, how far along it is. Safe markup only, `note` can hold key caps. */
+  lesson(l: { count: string; title: string; note: string; part: number } | null) {
+    const d = this.root.querySelector<HTMLElement>('.lesson')!;
+    d.hidden = !l;
+    if (!l) return;
+    const [small, b, p, bar] = d.children as unknown as HTMLElement[];
+    if (small.textContent !== l.count) {
+      small.textContent = l.count;
+      d.classList.remove('fresh');
+      void d.offsetWidth;
+      d.classList.add('fresh');
+    }
+    b.textContent = l.title;
+    if (p.dataset.now !== l.note) {
+      p.dataset.now = l.note;
+      p.innerHTML = l.note;
+    }
+    (bar.firstChild as HTMLElement).style.transform = `scaleX(${l.part.toFixed(3)})`;
   }
 
   /** Changes only the line under the banner. */

@@ -7,7 +7,8 @@ export interface Settings {
   name: string; // shown to others online, empty until chosen
   mode: MatchMode;
   quick: MatchMode; // what Quick match looks for
-  map: 'foundry' | 'new'; // duels only: bigger lobbies always get a new map
+  map: 'foundry' | 'anvil' | 'new'; // for duels
+  field: 'made' | 'new'; // for everything else: the map made for that size, or a new one each time
   ffa: number; // players
   teams: number;
   team: number; // players in each
@@ -28,6 +29,12 @@ export interface Settings {
   aimSensitivity: number;
   invert: boolean;
   pistolWhenOut: boolean;
+  cross: 'full' | 'lines' | 'ring' | 'dot';
+  crossColor: 'paper' | 'green' | 'cyan' | 'yellow' | 'pink';
+  crossSize: number;
+  fov: number; // degrees, top to bottom
+  padLook: number; // controller turning speed
+  taught: boolean; // has been shown the basics, or said no
   volume: number;
   shake: number;
   voice: boolean; // hear people near you online, and be heard
@@ -44,7 +51,8 @@ export interface Settings {
 export const CHOICES = {
   mode: ['duel', 'ffa', 'teams'],
   quick: ['duel', 'ffa', 'teams'],
-  map: ['foundry', 'new'],
+  map: ['foundry', 'anvil', 'new'],
+  field: ['made', 'new'],
   ffa: [4, 6, 8, 10],
   teams: [2, 3, 4],
   team: [2, 3, 4, 5],
@@ -63,6 +71,8 @@ export const CHOICES = {
   skill: ['easy', 'normal', 'hard'],
   quality: ['auto', 'high', 'fast'],
   mic: ['hold', 'always'],
+  cross: ['full', 'lines', 'ring', 'dot'],
+  crossColor: ['paper', 'green', 'cyan', 'yellow', 'pink'],
   hat: HATS,
   hatColor: HAT_COLORS,
   hatWay: HAT_WAYS,
@@ -73,6 +83,9 @@ export const RANGES = {
   volume: [0, 1],
   shake: [0, 1],
   voiceVolume: [0, 1],
+  crossSize: [0.6, 2],
+  fov: [60, 90],
+  padLook: [0.3, 2],
 } as const;
 
 /** Anything missing, out of range or damaged falls back to its default. */
@@ -82,6 +95,7 @@ export function load(raw: string | null, calm: boolean): Settings {
     mode: 'duel',
     quick: 'ffa',
     map: 'foundry',
+    field: 'made',
     ffa: 6,
     teams: 2,
     team: 3,
@@ -102,6 +116,12 @@ export function load(raw: string | null, calm: boolean): Settings {
     aimSensitivity: 1,
     invert: false,
     pistolWhenOut: true,
+    cross: 'full',
+    crossColor: 'paper',
+    crossSize: 1,
+    fov: 74,
+    padLook: 1,
+    taught: false,
     volume: 0.7,
     shake: calm ? 0 : 1,
     voice: true,
@@ -128,7 +148,7 @@ export function load(raw: string | null, calm: boolean): Settings {
     const v = from[k];
     if (typeof v === 'number' && v >= lo && v <= hi) out[k] = v;
   }
-  for (const k of ['invert', 'pistolWhenOut', 'perf', 'voice'])
+  for (const k of ['invert', 'pistolWhenOut', 'perf', 'voice', 'taught'])
     if (typeof from[k] === 'boolean') out[k] = from[k];
   if (typeof from.name === 'string') s.name = from.name.slice(0, 16);
   s.binds = restore(from.binds);

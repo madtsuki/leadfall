@@ -8,7 +8,7 @@ import { Effects } from './render/effects';
 import { COLOR, Stage } from './render/scene';
 import { Stickman } from './render/stickman';
 import { navFor } from './ai/nav';
-import { nameFor, readLayout } from './binds';
+import { type Action, nameFor, readLayout } from './binds';
 import { Menus, type Report } from './menu';
 import { Voice } from './voice';
 import { cardOf, Perf } from './perf';
@@ -17,13 +17,17 @@ import { tier } from './render/surface';
 import { type Arena, FOUNDRY, raycast } from './sim/arena';
 import { DT, HEAT, LEAD, ROUND, WEAPONS, ZONE } from './sim/config';
 import { addMatch, loadCareer, newStats } from './sim/stats';
+import { MAPS } from './sim/maps';
 import { generateSteps } from './sim/mapgen';
 import { add, clamp, dirFrom, dist, lerp, norm, sub, type V3, v3 } from './sim/math';
 import { worn } from './hats';
 import { hatPictures } from './render/hats';
 import type { Client } from './net/client';
 import { Online } from './net/online';
-import { cleanCode, matchOptions, matchRules, type Seated } from './net/protocol';
+import { cleanCode, matchOptions, mapOf, matchRules, type Seated } from './net/protocol';
+import { Lesson, STEPS } from './lesson';
+import { padMenu, padName } from './pad';
+import { reportCrashes } from './report';
 import { type Film, Tape } from './replay';
 import { cycle, ranDry } from './swap';
 import { emptyInput, type Ev, headOf, rayPlayer, World } from './sim/world';
@@ -51,11 +55,13 @@ const menus = new Menus(overlay, saved, {
   save: () => save(),
   play: () => void play(),
   range: () => begin('range', FOUNDRY),
-  resume: () => {
-    menus.close();
-    paused = false;
-    capture();
+  learn: () => learn(),
+  full: () => void full(),
+  pad: a => {
+    const g = navigator.getGamepads?.().find(q => q?.connected && q.mapping === 'standard');
+    return g ? padName(a, g.id) : null;
   },
+  resume: () => resume(),
   leave: () => goHome(),
   online: () => menus.online(),
   quick: () => go(() => online.say({ t: 'quick', mode: saved.quick })),
@@ -143,13 +149,16 @@ const save = () => {
   controls.sensitivity = saved.sensitivity;
   controls.aimSensitivity = saved.aimSensitivity;
   controls.invert = saved.invert;
+  controls.padSpeed = saved.padLook;
   rig.shakeScale = saved.shake;
+  rig.view = saved.fov;
+  hud.cross(saved.cross, saved.crossColor, saved.crossSize);
   sound.setVolume(saved.volume);
   sound.setVoices(saved.voiceVolume);
   chat();
   controls.toggles = saved.toggles;
   controls.bind(saved.binds);
-  hud.setKeys(a => nameFor(saved.binds, a));
+  hud.setKeys(keyOf);
   perf.show(saved.perf);
   setQuality();
   try {
@@ -159,7 +168,94 @@ const save = () => {
   }
 };
 
+/** What to press for something, on whatever is being played with. */
+const keyOf = (a: Action) => (controls.pad ? padName(a, controls.padId) : nameFor(saved.binds, a));
+controls.onSwitch = () => {
+  hud.setKeys(keyOf);
+  document.body.classList.toggle('pad', controls.pad);
+};
+controls.onPad = (code, down) => {
+  if (controls.active) {
+    if (code === 'Pad9' && down) pause();
+    else if (code === 'Pad3' && down) skipFilm();
+    else voiceKey(code, down);
+    return;
+  }
+  if (!down) return;
+  sound.start();
+  if (code === 'Pad9' && paused && !ended) return resume();
+  padMenu(overlay, code);
+};
+// Plugging one in can make a tablet playable.
+for (const t of ['gamepadconnected', 'gamepaddisconnected'] as const)
+  addEventListener(t, () => mode === 'menu' && !online.room && menus.again());
+
+/** Fullscreen, with Esc kept for the menu where the browser allows it. */
+async function full() {
+  const keys = (navigator as { keyboard?: { lock?: (k: string[]) => Promise<void>; unlock?: () => void } })
+    .keyboard;
+  try {
+    if (document.fullscreenElement) return await document.exitFullscreen();
+    await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+    await keys?.lock?.(['Escape']);
+  } catch {
+    /* refused: nothing changes */
+  }
+}
+
+/** The guided first run, on the practice range. */
+let lesson: Lesson | null = null;
+function learn() {
+  saved.taught = true;
+  save();
+  begin('range', FOUNDRY);
+  lesson = new Lesson(world);
+  hud.banner('', '', 0);
+  tellLesson();
+}
+function tellLesson() {
+  const s = lesson?.step;
+  if (!s) return hud.lesson(null);
+  const [title, note] = S.lesson[s],
+    cap = (t: string) => {
+      const k = document.createElement('kbd');
+      k.textContent = t;
+      return k.outerHTML;
+    },
+    words = s === 'move' && controls.pad ? S.lessonPad : note;
+  hud.lesson({
+    count: fill(S.lessonCount, { n: lesson!.number, of: STEPS.length }),
+    title,
+    note: words.replace(/\{(\w+)\}/g, (_, a: Action) => cap(keyOf(a) || S.aKey)),
+    part: lesson!.part,
+  });
+}
+function endLesson() {
+  lesson = null;
+  hud.lesson(null);
+  sound.sting(true, true);
+  paused = true;
+  controls.active = false;
+  controls.release();
+  if (document.pointerLockElement) document.exitPointerLock();
+  menus.taught(
+    () => {
+      saved.skill = 'easy';
+      saved.mode = 'duel';
+      save();
+      void play();
+    },
+    () => resume(),
+  );
+}
+function skipStep() {
+  if (!lesson || paused) return;
+  lesson.next();
+  if (!lesson.step) endLesson();
+}
+
 let mode: Mode = 'menu';
+reportCrashes(() => mode);
 let world = new World(1);
 let bots: (Bot | null)[] = [];
 let paused = false,
@@ -199,11 +295,15 @@ const colorOf = (id: number) =>
 async function play() {
   const next = saved.mode,
     { players, teams } = matchRules(saved);
-  if (next === 'duel' && saved.map === 'foundry') return begin(next, FOUNDRY);
   const breathe = () => new Promise(r => setTimeout(r));
   try {
-    menus.building(0);
+    const made = mapOf(saved);
+    menus.building(made ? 1 : 0);
     await breathe();
+    if (made) {
+      navFor(MAPS[made]);
+      return begin(next, MAPS[made], players);
+    }
     const job = generateSteps((Math.random() * 1e9) | 0, { players, teams: next === 'ffa' ? 0 : teams });
     let step = job.next();
     while (!step.done) {
@@ -267,6 +367,8 @@ function begin(next: Mode, arena: Arena = FOUNDRY, players = 2) {
 /** Puts a world on the screen: bodies, names, sounds and menus. */
 function enter(next: Mode, w: World, seats: Seated[]) {
   bank();
+  lesson = null;
+  hud.lesson(null);
   banked = next === 'menu' || next === 'range';
   mode = next;
   world = w;
@@ -360,6 +462,8 @@ function present(e: Ev) {
   const quiet = mode === 'menu';
   const near = (id: number): V3 | null => (id === 0 && !quiet ? null : world.players[id].pos);
   if ('p' in e && e.t !== 'death') {
+    // Out of sight, nobody was told where they are.
+    if (world.players[e.p].hidden && e.t !== 'wall' && e.t !== 'spawn' && e.t !== 'shot') return;
     const id = e.p,
       man = men[id],
       p = world.players[id],
@@ -521,7 +625,7 @@ function present(e: Ev) {
     case 'zone':
       if (quiet) break;
       if (e.did === 'open') {
-        hud.banner(S.pointOpen, S.pointOpenNote, 1.6);
+        hud.banner(S.pointOpen, world.teams > 2 ? S.pointMostNote : S.pointOpenNote, 1.6);
         sound.tick(true);
       } else if (e.did === 'held') sound.held(e.team === 0);
       break;
@@ -586,12 +690,12 @@ function startFilm() {
       : world.phase === 'over'
         ? ROUND.over - deadFor
         : 3.4;
-  film = tape.cut(at - (spare - 0.4), at + 0.4);
+  film = tape.cut(at - (spare - 0.4), at + 0.4, by);
   if (!film) return;
   fx.clear();
   rig.snap();
   for (const m of ghosts) m.reset();
-  hud.film(cast[by], nameFor(saved.binds, 'skip'));
+  hud.film(cast[by], keyOf('skip'));
   filmBy = by;
 }
 let filmBy = 0;
@@ -615,7 +719,7 @@ function showFilm(dt: number) {
     if (g.dead && p.alive) g.reset();
     if (g.dead) g.updateRagdoll(world.boxes, dt);
     else g.update(p, vec(p.pos), dt);
-    g.setOpacity(p.alive || g.dead ? 1 : 0);
+    g.setOpacity((p.alive || g.dead) && !p.hidden ? 1 : 0);
   });
   for (const e of events) {
     if (e.t === 'shot') {
@@ -674,6 +778,8 @@ function frame(now: number) {
   tuneQuality(gap);
 }
 
+/** Who is out of sight, online, and has to appear afresh. */
+let vanished: boolean[] = [];
 let simMs = 0,
   drawMs = 0;
 
@@ -682,6 +788,7 @@ let fallBack = false;
 
 function tick(real: number) {
   const t0 = performance.now();
+  controls.poll(real, aimedAt >= 0);
   // Online the match goes on whatever you have open.
   const dt = paused && !net ? 0 : real;
   acc += dt;
@@ -718,7 +825,12 @@ function tick(real: number) {
     if (ghosts.length && !net) tape.record(world, events);
     if (net) said.push(...events);
     for (const e of events) film ? unseen(e) : present(e);
+    if (lesson?.watch(events)) {
+      sound.held(true);
+      if (!lesson.step) endLesson();
+    }
   }
+  if (lesson) tellLesson();
   if (net) follow(net, real);
 
   simMs = performance.now() - t0;
@@ -736,7 +848,9 @@ function tick(real: number) {
       );
     if (net && !i) shown[0].add(project.set(net.off.x, net.off.y, net.off.z));
     const man = men[i];
-    if (man.dead && p.alive) man.reset();
+    if (p.hidden) return void (vanished[i] = true);
+    if ((man.dead && p.alive) || vanished[i]) man.reset();
+    vanished[i] = false;
     if (man.dead) man.updateRagdoll(world.boxes, dt);
     // The local body turns with the mouse at display rate, not at tick rate.
     else
@@ -781,16 +895,14 @@ function tick(real: number) {
       hud.note(fill(S.backIn, { n: Math.max(1, Math.ceil(world.backIn(0))) }));
     men[0].setOpacity(1);
   }
-  world.players.forEach((p, i) => i && men[i].setOpacity(p.alive && p.safe > 0 ? 0.55 : 1));
+  world.players.forEach((p, i) => i && men[i].setOpacity(p.hidden ? 0 : p.alive && p.safe > 0 ? 0.55 : 1));
   const reel = film,
     eye = film ? showFilm(dt) : null;
   if (film) for (const m of men) m.setOpacity(0);
 
   const cam = rig.camera,
     focal = canvas.clientHeight / 2 / Math.tan((cam.fov * Math.PI) / 360);
-  controls.zoom =
-    (Math.tan((rig.aimFov * Math.PI) / 360) / Math.tan((74 * Math.PI) / 360)) *
-    (me.ads ? saved.aimSensitivity : 1);
+  controls.zoom = rig.zoom * (me.ads ? saved.aimSensitivity : 1);
   let blocked: { x: number; y: number } | null = null;
   if (mode !== 'menu' && me.alive) blocked = updateAim(cam);
   const turn = me.alive && world.phase === 'live' && !paused ? controls.planning() : null,
@@ -799,7 +911,7 @@ function tick(real: number) {
   hud.plan = !plan
     ? ''
     : plan.ok
-      ? fill(S.wallPlan, { key: nameFor(saved.binds, 'aim') })
+      ? fill(S.wallPlan, { key: keyOf('aim') })
       : me.lead < LEAD.wallCost
         ? fill(S.wallLead, { n: LEAD.wallCost })
         : S.wallNoRoom;
@@ -843,7 +955,7 @@ function tick(real: number) {
   if (mode !== 'menu') {
     hud.tags(world, film ? [] : tagged(cam));
     hud.spots(film || !world.zone || world.phase !== 'live' ? [] : spots(cam));
-    hud.grab(controls.active && !controls.locked);
+    hud.grab(controls.active && !controls.locked && !controls.pad);
   }
   const t1 = performance.now();
   perf.beginGpu();
@@ -924,7 +1036,7 @@ function tagged(cam: THREE.PerspectiveCamera): Tag[] {
     out: Tag[] = [];
   if (world.players.length === 2) return out;
   world.players.forEach((p, id) => {
-    if (!id || !p.alive || (p.team !== me.team && !(me.alive && id === aimedAt))) return;
+    if (!id || !p.alive || p.hidden || (p.team !== me.team && !(me.alive && id === aimedAt))) return;
     project.set(shown[id].x, shown[id].y + headOf(p).y - p.pos.y + 0.38, shown[id].z).project(cam);
     if (project.z > 1) return;
     out.push({
@@ -952,7 +1064,7 @@ function updateAim(cam: THREE.PerspectiveCamera) {
   let t = wall ? wall.t : 80;
   aimedAt = -1;
   for (const q of world.enemies(me)) {
-    const body = q.alive ? rayPlayer(from, look, q) : null;
+    const body = q.alive && !q.hidden ? rayPlayer(from, look, q) : null;
     if (body && body.t < t) {
       t = body.t;
       aimedAt = q.id;
@@ -1006,7 +1118,9 @@ function loops(me: World['players'][0]) {
   // Healing and forging are heard on yourself, and from the nearest other player doing it.
   const others = world.enemies(me).concat(world.players.filter(p => p !== me && p.team === me.team));
   const nearest = (busy: (p: World['players'][0]) => boolean) =>
-    others.filter(p => p.alive && busy(p)).sort((a, b) => dist(a.pos, me.pos) - dist(b.pos, me.pos))[0];
+    others
+      .filter(p => p.alive && !p.hidden && busy(p))
+      .sort((a, b) => dist(a.pos, me.pos) - dist(b.pos, me.pos))[0];
   const healer = nearest(p => p.healing > 0.2),
     smith = nearest(p => !!p.forge);
   const heal = me.alive && me.healing > 0.2 ? 1 : 0,
@@ -1038,7 +1152,10 @@ function report(title: string, sub: string): Report {
   };
 }
 /** What wins this match, in a few words. */
-const aimOf = () => fill(world.rules === 'point' ? S.pointStart : S.ffaStart, { n: world.target });
+const aimOf = () =>
+  fill(world.rules === 'point' ? (world.teams > 2 ? S.pointMostStart : S.pointStart) : S.ffaStart, {
+    n: world.target,
+  });
 const text = (k: string) => (S as unknown as Record<string, string>)[k];
 const score = () =>
   mode === 'teams'
@@ -1197,6 +1314,10 @@ const online = new Online({
   lost(now) {
     menus.news(now ? S.reconnecting : '');
   },
+  closing() {
+    menus.news(S.closing);
+    setTimeout(() => menus.news(''), 9000);
+  },
   problem(p) {
     menus.news('');
     const r = online.room;
@@ -1263,7 +1384,14 @@ function pause() {
   controls.active = false;
   controls.release();
   if (document.pointerLockElement) document.exitPointerLock();
-  menus.paused(menuReport());
+  menus.paused(menuReport(), mode === 'range');
+}
+
+/** Back into the match. */
+function resume() {
+  menus.close();
+  paused = false;
+  capture();
 }
 
 function capture() {
@@ -1279,6 +1407,7 @@ function capture() {
 /** Only its own key does this: at the moment you die you are still pressing others. */
 function skipFilm() {
   if (film && !paused) endFilm();
+  else skipStep();
 }
 addEventListener('mousedown', e => controls.actionOf(`Mouse${e.button}`) === 'skip' && skipFilm());
 canvas.addEventListener('mousedown', () => {
@@ -1371,7 +1500,7 @@ addEventListener('resize', layout);
 
 save();
 // Key names follow the keyboard layout once the browser has told us what it is.
-void readLayout().then(() => hud.setKeys(a => nameFor(saved.binds, a)));
+void readLayout().then(() => hud.setKeys(keyOf));
 begin('menu');
 const invited = cleanCode(new URLSearchParams(location.search).get('room') ?? '');
 if (invited) menus.online(invited);

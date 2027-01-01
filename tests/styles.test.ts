@@ -85,7 +85,7 @@ describe('bot styles', () => {
       expect(of(n).win).toBeGreaterThan(0.3);
       expect(of(n).win).toBeLessThan(0.7);
     }
-    expect(of('rusher').gap).toBeLessThan(of('marksman').gap - 3);
+    expect(of('rusher').gap).toBeLessThan(of('marksman').gap - 2);
     expect(of('rusher').slides).toBeGreaterThan(of('marksman').slides);
     expect(of('marksman').ducks).toBeGreaterThan(of('rusher').ducks);
     expect(of('builder').walls).toBeGreaterThan(of('rusher').walls);

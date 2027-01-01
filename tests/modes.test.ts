@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { Bot, dealStyles, SKILLS } from '../src/ai/bot';
 import { navFor } from '../src/ai/nav';
-import { DT, ZONE } from '../src/sim/config';
+import { DT, ROUND, ZONE } from '../src/sim/config';
 import { generate } from '../src/sim/mapgen';
-import { v3 } from '../src/sim/math';
+import { MAPS } from '../src/sim/maps';
+import { copy, v3 } from '../src/sim/math';
 import { emptyInput, World, type WorldOptions } from '../src/sim/world';
 
 const idle = (w: World) => w.step(w.players.map(p => ({ ...emptyInput(), yaw: p.yaw })));
@@ -85,6 +86,30 @@ describe('the point', () => {
     hold([true, true, false, false], 1); // two of you are worth no more than one
     expect(w.points[0]).toBeCloseTo(3, 1);
     expect(w.points[1]).toBe(0);
+  });
+  it('with three teams goes to whoever has the most people on it', () => {
+    const a = MAPS.quarry,
+      w = new World(4, { rules: 'point', players: 6, teams: 3, target: 99, arena: a });
+    wait(w, ROUND.countdown + ZONE.first + 0.2);
+    const hold = (on: number[], s: number) => {
+      const was = [...w.points];
+      for (let t = 0; t < s; t += DT) {
+        w.players.forEach((p, i) => {
+          const c = w.zoneAt();
+          p.pos = on.includes(i)
+            ? v3(c.x + 1.6 + (i % 3) * 0.7, c.y, c.z - 2 + i * 0.7)
+            : copy(a.spawns[i * 2].pos);
+        });
+        idle(w);
+      }
+      return w.points.map((p, i) => Math.round(p - was[i]));
+    };
+    expect(hold([0, 1, 2], 2)).toEqual([2, 0, 0]);
+    expect(hold([0, 2], 2)).toEqual([2, 0, 0]); // still theirs until outnumbered
+    expect(hold([0, 2, 3, 4], 2)).toEqual([0, 2, 0]);
+    hold([], 0.1);
+    expect(hold([0, 4], 2)).toEqual([0, 0, 0]);
+    expect(w.zone!.contested).toBe(true);
   });
   it('moves on time and visits every spot', () => {
     const w = start({ rules: 'point', stay: 30, target: 999 }),

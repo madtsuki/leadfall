@@ -95,7 +95,7 @@ export const WEAPONS: Record<WeaponId, Weapon> = {
   sniper: {
     id: 'sniper',
     name: 'Sniper',
-    forge: 120,
+    forge: 100,
     perShot: 10,
     damage: 80,
     pellets: 1,

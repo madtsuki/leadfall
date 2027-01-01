@@ -9,7 +9,7 @@ export default defineConfig({
     emptyOutDir: true,
     target: 'node22',
     rolldownOptions: {
-      input: { index: 'server/index.ts', mapper: 'server/mapper.ts' },
+      input: { index: 'server/index.ts', mapper: 'server/mapper.ts', pitThread: 'server/pitThread.ts' },
       output: { entryFileNames: '[name].js' },
     },
   },

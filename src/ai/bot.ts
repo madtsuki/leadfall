@@ -107,7 +107,7 @@ export const STYLES = {
   /** Shotgun, slides into your face, backs off late. */
   rusher: {
     ...PLAIN,
-    guns: ['shotgun'],
+    guns: ['shotgun', 'shotgun', 'smg'],
     range: 6,
     crowd: 1,
     crouch: 0.3,
@@ -133,7 +133,7 @@ export const STYLES = {
   /** Never holds still: quick turns, jumps and slides at middle distance. */
   skirmisher: {
     ...PLAIN,
-    guns: ['smg'],
+    guns: ['smg', 'smg', 'shotgun'],
     range: 9,
     crouch: 0.6,
     slide: 0.9,
@@ -142,6 +142,11 @@ export const STYLES = {
     jump: 0.3,
   },
 } satisfies Record<string, Style>;
+
+/** How much of its usual wobble a bot has behind a sniper. */
+const STEADY = 0.22;
+/** Metres from which it may run straight at somebody. */
+const CHARGE = 15;
 
 /** Deals styles round a lobby so every kind turns up before any repeats. */
 export function dealStyles(n: number, seed: number): Style[] {
@@ -165,6 +170,8 @@ export class Bot {
   private pathI = 0;
   private repath = 0;
   private goal: V3 | null = null;
+  /** Somewhere there was no way to, such as lead with a wall built over it, and when to try again. */
+  private noWay: { at: V3; until: number }[] = [];
   private seenFor = 0;
   private unseen = 9;
   private known: V3 | null = null;
@@ -183,6 +190,9 @@ export class Bot {
   private stuck = 0;
   private lastPos = v3();
   private life = 0;
+  private lookT = 0;
+  private lookedAt = -1;
+  private inView = false;
   private nav!: Nav;
   private stop = -1;
   private roam: V3 | null = null;
@@ -209,6 +219,7 @@ export class Bot {
   ) {
     this.rand = rng(seed);
     this.scanT = id * 0.03;
+    this.lookT = (id % 4) / 120;
   }
 
   update(w: World, dt: number): Input {
@@ -221,8 +232,14 @@ export class Bot {
     this.trail.push(copy(foe.pos));
     if (this.trail.length > 1 + Math.round(this.skill.lag / dt)) this.trail.shift();
 
-    const eye = eyeOf(me),
-      sees = foe.alive && (this.los(w, eye, headOf(foe)) || this.los(w, eye, chestOf(foe)));
+    // Looking costs more than all the rest, and 30 times a second is plenty: nobody reacts faster.
+    if ((this.lookT -= dt) <= 0 || this.lookedAt !== foe.id) {
+      const eye = eyeOf(me);
+      this.lookT = 1 / 30;
+      this.lookedAt = foe.id;
+      this.inView = foe.alive && (this.los(w, eye, headOf(foe)) || this.los(w, eye, chestOf(foe)));
+    }
+    const sees = this.inView && foe.alive;
     this.seenFor = sees ? this.seenFor + dt : Math.max(0, this.seenFor - dt * 2);
     this.unseen = sees ? 0 : this.unseen + dt;
     // Sight, gunfire, and after a while a rough hunch about where you are.
@@ -335,6 +352,7 @@ export class Bot {
     this.pitch = 0;
     this.path = [];
     this.goal = null;
+    this.noWay = [];
     this.known = null;
     this.trail = [];
     this.seenFor = 0;
@@ -384,7 +402,8 @@ export class Bot {
       this.mode = 'fight';
       return;
     }
-    const piles = w.pickups.filter(p => p.rest);
+    this.noWay = this.noWay.filter(n => n.until > w.time);
+    const piles = w.pickups.filter(p => p.rest && !this.noWay.some(n => dist(n.at, p.pos) < 1));
     const saving = this.style.sniper && !me.owned.has('sniper');
     if (me.lead < (w.zone ? 40 : saving ? 130 : 70) && piles.length) {
       piles.sort((a, b) => dist(a.pos, me.pos) - dist(b.pos, me.pos));
@@ -464,7 +483,8 @@ export class Bot {
       this.strafeDir = this.rand() < 0.8 ? -this.strafeDir : this.strafeDir;
       this.aimHead = this.rand() < this.skill.head;
       if (this.rand() < this.style.jump) inp.jump = true;
-      if (d > this.reach(me) + 4 && this.rand() < this.style.charge * (0.4 + this.skill.tech))
+      // Across open ground a charge only gets you shot.
+      if (d > this.reach(me) + 4 && d < CHARGE && this.rand() < this.style.charge * (0.4 + this.skill.tech))
         this.charge = 0.9;
     }
     const ideal = this.reach(me);
@@ -514,6 +534,12 @@ export class Bot {
       this.repath = 0.5 + this.rand() * 0.2;
       this.path = this.nav.findPath(me.pos, this.goal, w.walls);
       this.pathI = 0;
+      if (!this.path.length && dist(this.goal, me.pos) > 1) {
+        // Waiting here for a way to open could take all match.
+        this.noWay.push({ at: copy(this.goal), until: w.time + 12 });
+        this.known = this.roam = null;
+        this.think = 0;
+      }
     }
     if (this.pathI >= this.path.length) return;
     // Aim for the furthest point we can walk to directly: this is what makes the route look natural.
@@ -571,7 +597,12 @@ export class Bot {
       this.wobTimer = 0.18 + this.rand() * 0.25;
       // First shots are wild and tighten up, so breaking line of sight always buys you something.
       const fresh = 1 + 1.6 * clamp(1 - (this.seenFor - k.reaction) / k.settle, 0, 1);
-      const e = k.error * fresh * (0.75 + Math.hypot(foe.vel.x, foe.vel.z) / 14);
+      // Through a scope people wait for the shot instead of spraying at it.
+      const e =
+        k.error *
+        (me.weapon === 'sniper' ? STEADY : 1) *
+        fresh *
+        (0.75 + Math.hypot(foe.vel.x, foe.vel.z) / 14);
       this.wobT = [(this.rand() - 0.5) * 2 * e, (this.rand() - 0.5) * 1.3 * e];
     }
     for (const i of [0, 1]) this.wob[i] += (this.wobT[i] - this.wob[i]) * Math.min(1, dt * 7);
@@ -581,7 +612,9 @@ export class Bot {
     const tracking = sees && this.seenFor > k.reaction;
     if (tracking) {
       const now = this.aimHead ? headOf(foe) : chestOf(foe);
-      const a = anglesOf(sub(add(now, sub(this.trail[0], foe.pos)), o));
+      // A scope is held ahead of someone moving, so less of the delay shows.
+      const late = this.trail[me.weapon === 'sniper' ? this.trail.length >> 1 : 0];
+      const a = anglesOf(sub(add(now, sub(late, foe.pos)), o));
       yaw = a.yaw + this.wob[0];
       pitch = a.pitch + this.wob[1];
     } else {
@@ -616,13 +649,14 @@ export class Bot {
       this.rest = this.burst + (1 - k.trigger) * 1.2 * this.rand();
     }
     const range = me.weapon === 'shotgun' ? 13 : 60;
-    if (off < 0.09 + 0.3 / d && d < range && this.burst > 0) {
+    const near = me.weapon === 'sniper' ? 0.01 + 0.2 / d : 0.09 + 0.3 / d;
+    if (off < near && d < range && this.burst > 0) {
       if (WEAPONS[me.weapon].auto) inp.fire = true;
       else if (this.clickT <= 0 && me.cooldown <= 0) {
         inp.fire = !me.triggerHeld;
         if (inp.fire) this.clickT = WEAPONS[me.weapon].interval + (1 - k.trigger) * 0.3;
       }
     }
-    inp.ads = d > 14 && me.weapon !== 'shotgun';
+    inp.ads = d > (me.weapon === 'sniper' ? 7 : 14) && me.weapon !== 'shotgun';
   }
 }

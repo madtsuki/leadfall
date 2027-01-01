@@ -12,6 +12,7 @@
     "format": "prettier --write .",
     "server": "vite build --config vite.server.config.ts --logLevel warn && node build/index.js",
     "start": "node build/index.js",
+    "simulate": "vite build --config vite.tools.config.ts --logLevel warn && node build/tools/simulate.js",
     "build:server": "vite build --config vite.server.config.ts"
   },
   "dependencies": {

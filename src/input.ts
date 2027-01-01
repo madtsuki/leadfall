@@ -1,4 +1,5 @@
 import { type Action, ACTIONS, bindable, type Binds, defaults, type Toggle, WEAPON_ACTIONS } from './binds';
+import { PAD, push } from './pad';
 import { clamp } from './sim/math';
 import { emptyInput, type Input } from './sim/world';
 
@@ -30,11 +31,21 @@ export class Controls {
   private wheelAt = 0;
   /** A wall being aimed: when its key went down, and how far it has been turned. A quick tap skips all that. */
   private wall: { at: number; turn: number } | null = null;
+  /** A controller is what was used last, and which one. */
+  pad = false;
+  padId = '';
+  padSpeed = 1;
+  /** Hears every button, in menus too. Sticks count as the D-pad there. */
+  onPad: (code: string, down: boolean) => void = () => {};
+  private padDown: boolean[] = [];
+  private padRest = 0;
+  private stick: [number, number] = [0, 0];
   private built: { aimed: boolean; turn: number } | null = null;
 
   constructor(private el: HTMLElement) {
     this.bind(defaults());
     addEventListener('keydown', e => {
+      this.usePad(false);
       if (!this.active) return;
       if (this.map.has(e.code)) e.preventDefault();
       if (!e.repeat) this.press(e.code);
@@ -71,6 +82,7 @@ export class Controls {
     addEventListener('blur', () => this.release());
     addEventListener('mousemove', e => {
       if (!this.active) return;
+      this.usePad(false);
       const size = Math.hypot(e.movementX, e.movementY),
         before = this.lastMove;
       this.lastMove = size;
@@ -84,8 +96,58 @@ export class Controls {
 
   bind(b: Binds) {
     this.map.clear();
+    for (const [n, a] of Object.entries(PAD)) this.map.set(`Pad${n}`, a);
     for (const a of ACTIONS) for (const c of b[a]) if (bindable(c)) this.map.set(c, a);
     this.release();
+  }
+
+  /** Told when the player changes between a controller and the mouse. */
+  onSwitch: () => void = () => {};
+  private usePad(on: boolean, id = this.padId) {
+    if (on === this.pad && id === this.padId) return;
+    this.pad = on;
+    this.padId = id;
+    this.onSwitch();
+  }
+  /** Once a frame. Browsers only say how a controller is when asked. `over`: an enemy is under the crosshair. */
+  poll(dt: number, over: boolean) {
+    const p = navigator.getGamepads?.().find(g => g?.connected && g.mapping === 'standard');
+    if (!p) {
+      if (this.stick[0] || this.stick[1]) this.stick = [0, 0];
+      return;
+    }
+    const [lx, ly, rx, ry] = p.axes,
+      look = push(rx ?? 0, ry ?? 0),
+      far = Math.hypot(lx, ly) > 0.5,
+      used = far || look[0] !== 0 || look[1] !== 0 || p.buttons.some(b => b.value > 0.5);
+    if (used) this.usePad(true, p.id);
+    this.stick = this.active && Math.hypot(lx, ly) > 0.3 ? [lx, ly] : [0, 0];
+    const downs = p.buttons.map(b => b.value > 0.4);
+    if (!this.active && far && (this.padRest -= dt) <= 0) {
+      const code = Math.abs(lx) > Math.abs(ly) ? (lx < 0 ? 14 : 15) : ly < 0 ? 12 : 13;
+      this.onPad(`Pad${code}`, true);
+      this.padRest = 0.22;
+    }
+    if (!far) this.padRest = 0;
+    downs.forEach((down, i) => {
+      if (down === !!this.padDown[i]) return;
+      const code = `Pad${i}`,
+        was = this.active;
+      this.onPad(code, down);
+      // The press that closed a menu is not also a jump.
+      if (!this.active || !was) return;
+      if (!down) this.lift(code);
+      else if (PAD[i] === 'sprint') {
+        this.on.add('sprint');
+        this.on.delete('crouch');
+      } else this.press(code);
+    });
+    this.padDown = downs;
+    if (!this.active) return;
+    // Slower over an enemy: a thumb can't stop as precisely as a hand.
+    const k = this.padSpeed * this.zoom * (over ? 0.5 : 1) * dt;
+    this.yaw -= look[0] * 4.2 * k;
+    this.pitch = clamp(this.pitch - look[1] * 2.6 * k * (this.invert ? -1 : 1), -1.35, 1.35);
   }
 
   actionOf(code: string) {
@@ -152,6 +214,12 @@ export class Controls {
       i = emptyInput();
     i.mx = +k('right') - +k('left');
     i.mz = +k('forward') - +k('back');
+    const [sx, sy] = this.stick;
+    if (sx || sy) {
+      const l = Math.hypot(sx, sy);
+      i.mx = Math.round(sx / l);
+      i.mz = Math.round(-sy / l);
+    }
     if (i.mz <= 0) this.on.delete('sprint');
     i.yaw = this.yaw;
     i.pitch = this.pitch;

@@ -1,4 +1,5 @@
-import { liveBoxes, FOUNDRY, turned } from '../sim/arena';
+import { liveBoxes, turned } from '../sim/arena';
+import { MAPS } from '../sim/maps';
 import { DT, LEAD, WEAPONS } from '../sim/config';
 import { copy, type V3, v3 } from '../sim/math';
 import type { Stats } from '../sim/stats';
@@ -96,7 +97,7 @@ export class Client {
     /** Hands bytes to the connection. `id` goes up with each message. */
     private send: (id: number, b: Uint8Array, now: number) => void,
   ) {
-    const arena = start.arena ?? FOUNDRY;
+    const arena = typeof start.arena === 'string' ? MAPS[start.arena] : start.arena;
     this.world = new World(1, { ...start.rules, arena });
     const w = this.world;
     w.events = [];
@@ -205,7 +206,7 @@ export class Client {
     this.cast = c;
     p.prev = copy(p.pos);
     w.act(p, c.input, DT, this.frozen(c.seq));
-    for (let i = 1; i < this.n; i++) w.part(p, w.players[i], DT, false);
+    for (let i = 1; i < this.n; i++) if (!w.players[i].hidden) w.part(p, w.players[i], DT, false);
   }
   /** The server tick at which a command will be played. */
   private tickOf(seq: number) {
@@ -235,7 +236,7 @@ export class Client {
 
   private seen(q: Player): Player | null {
     const got = poseAt(this.frames, this.remote(q.id), this.cast.view, this.world.arena.half)?.pose;
-    if (!got?.alive || got.life !== q.life) return null;
+    if (!got?.alive || got.life !== q.life || has(got, 'hidden')) return null;
     return { ...q, pos: v3(got.x, got.y, got.z), height: got.height, hp: got.hp };
   }
 
@@ -639,6 +640,15 @@ export class Client {
   private fill(p: Player, q: Pose, dt: number) {
     p.life = q.life;
     p.alive = q.alive;
+    p.hidden = has(q, 'hidden');
+    // They stay where they were last seen, unseen.
+    if (p.hidden) {
+      p.vel = v3();
+      p.forge = p.mantle = null;
+      p.healing = 0;
+      p.sliding = p.digging = p.sprinting = false;
+      return;
+    }
     p.pos = v3(q.x, q.y, q.z);
     p.prev = p.pos;
     p.vel = v3(q.vx, q.vy, q.vz);

@@ -2,13 +2,13 @@ import { bindsUi, cancelBinding } from './bindsUi';
 import type { Career } from './sim/stats';
 import { EARSHOT } from './net/voice';
 import type { MicState } from './voice';
-import { nameFor } from './binds';
+import { type Action, nameFor } from './binds';
 import { badgeRow } from './badges';
 import { careerPage, type Entry, headline, matchPage } from './statsUi';
 import { CHOICES, RANGES, type Settings } from './settings';
 import type { Hat } from './hats';
 import { hatsUi } from './hatsUi';
-import { cleanCode, cleanName, type MatchOptions, matchRules, type RoomState } from './net/protocol';
+import { cleanCode, cleanName, mapOf, type MatchOptions, matchRules, type RoomState } from './net/protocol';
 import type { Trouble } from './net/online';
 import { fill, S } from './strings';
 
@@ -30,6 +30,12 @@ interface Hooks {
   save: () => void;
   play: () => void;
   range: () => void;
+  /** Starts the guided first run. */
+  learn: () => void;
+  /** Into fullscreen or out of it. */
+  full: () => void;
+  /** The action's button on a connected controller, or null without one. */
+  pad: (a: Action) => string | null;
   resume: () => void;
   leave: () => void;
   sound: () => void;
@@ -118,6 +124,33 @@ export class Menus {
         this.closeSheet();
       }
     });
+    const b = el(
+      `<button class="btn full" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 2H2v5M13 2h5v5M7 18H2v-5M13 18h5v-5"/></svg></button>`,
+    );
+    b.hidden = !document.fullscreenEnabled;
+    b.addEventListener('click', () => {
+      this.on.sound();
+      this.on.full();
+    });
+    const name = () => {
+      const t = document.fullscreenElement ? S.fullscreenOff : S.fullscreenOn;
+      b.setAttribute('aria-label', t);
+      b.title = t;
+      b.classList.toggle('in', !!document.fullscreenElement);
+    };
+    name();
+    document.addEventListener('fullscreenchange', name);
+    document.body.append(b);
+  }
+  /** Only a finger to play with: nothing here can start a match. */
+  private get fingers() {
+    return matchMedia('(hover: none) and (pointer: coarse)').matches && this.on.pad('fire') === null;
+  }
+  private noPlay(...list: string[]) {
+    if (!this.fingers) return;
+    for (const q of list)
+      for (const b of this.side!.querySelectorAll<HTMLButtonElement>(q)) b.disabled = true;
+    this.problem(S.needsMouse);
   }
 
   close() {
@@ -146,9 +179,18 @@ export class Menus {
     return s;
   }
 
+  /** What can be played with has changed: the first screen may say so. */
+  again() {
+    if (this.side?.querySelector('.modes') && !this.sheet && !this.side.inert) this.home();
+  }
+
   // ---------------------------------------------------------------- home
 
   private sync = () => {};
+
+  /** The map made for a lobby like this, by name. */
+  private field = (v: string | number, s: MatchOptions) =>
+    text(`map_${v === 'made' ? mapOf({ ...s, field: 'made' }) : v}`);
 
   /** Set when the browser is drawing without the graphics card. */
   software = false;
@@ -158,6 +200,7 @@ export class Menus {
     const side = this.show(
       `<main class="side">
         <header><h1>${S.title}</h1><p>${S.tagline}</p></header>
+        ${!s.taught && !this.on.career().matches && !this.fingers ? `<section class="intro"><div><b>${S.learnTitle}</b><p>${S.learnNote}</p></div><button class="btn dark" id="learn" type="button">${S.learnGo}</button><button class="btn quiet" id="later" type="button">${S.learnNo}</button></section>` : ''}
         <form>
           <fieldset class="modes"><legend class="unseen">${S.mode}</legend>${CHOICES.mode
             .map(
@@ -166,6 +209,7 @@ export class Menus {
             )
             .join('')}</fieldset>
           ${seg('map', S.map, v => text(`map_${v}`), s.map, 'data-for="duel"')}
+          ${seg('field', S.map, v => this.field(v, s), s.field, 'data-for="made"')}
           ${seg('ffa', S.players, String, s.ffa, 'data-for="ffa"')}
           ${seg('goal', S.goal, v => text(`goal_${v}`), s.goal, 'data-for="teams"')}
           ${seg('teams', S.teamCount, String, s.teams, 'data-for="teams"')}
@@ -181,6 +225,13 @@ export class Menus {
       '.play',
       {
         '#range': this.on.range,
+        '#learn': this.on.learn,
+        '#later': () => {
+          s.taught = true;
+          this.on.save();
+          side.querySelector('.intro')!.remove();
+          side.querySelector<HTMLElement>('.play')!.focus();
+        },
         '#online': this.on.online,
         '#rules': () => this.openRules(),
         '#stats': () => this.openStats(),
@@ -198,7 +249,16 @@ export class Menus {
     });
     const say = (m: string, t: string) => (side.querySelector(`[value=${m}] + span small`)!.textContent = t);
     const sync = (this.sync = () => {
-      side.querySelectorAll<HTMLElement>('[data-for]').forEach(r => (r.hidden = r.dataset.for !== s.mode));
+      side
+        .querySelectorAll<HTMLElement>('[data-for]')
+        .forEach(
+          r =>
+            (r.hidden =
+              r.dataset.for === 'made'
+                ? s.mode === 'duel' || !mapOf({ ...s, field: 'made' })
+                : r.dataset.for !== s.mode),
+        );
+      side.querySelector('[name=field][value=made] + span')!.textContent = this.field('made', s);
       say('duel', fill(S.duelNote, { n: s.rounds }));
       say('ffa', fill(S.ffaNote, { n: s.kills }));
       say(
@@ -233,7 +293,7 @@ export class Menus {
       this.on.sound();
       this.on.play();
     });
-    if (matchMedia('(hover: none) and (pointer: coarse)').matches) this.problem(S.needsMouse);
+    this.noPlay('.play', '#online', '#range');
   }
 
   /** The Play button is the progress bar, so nothing moves while a map is built. */
@@ -319,7 +379,7 @@ export class Menus {
     if (trouble) this.problem(S.trouble[trouble]);
     if (trouble === 'name') name.select();
     if (trouble) return;
-    if (matchMedia('(hover: none) and (pointer: coarse)').matches) this.problem(S.needsMouse);
+    this.noPlay('.play', '#join', '#create');
   }
   /** While the server answers. Nothing moves, and nothing else can be pressed. */
   connecting() {
@@ -467,13 +527,15 @@ export class Menus {
     }
   }
   private shown: Report | null = null;
-  paused(r: Report) {
+  /** `learn`: on the practice range, where the basics can be gone over again. */
+  paused(r: Report, learn = false) {
     this.shown = r;
     this.show(
       `<div class="side" role="dialog" aria-modal="true" aria-label="${r.title}">${this.report(r)}
-        <div class="stack"><button class="btn main" id="go">${S.resume}</button><div class="pair"><button class="btn" id="stats">${S.matchStats}</button><button class="btn" id="settings">${S.settings}</button></div><button class="btn" id="leave">${S.leave}</button></div></div>`,
+        <div class="stack"><button class="btn main" id="go">${S.resume}</button><div class="pair"><button class="btn" id="stats">${S.matchStats}</button><button class="btn" id="settings">${S.settings}</button></div>${learn ? `<button class="btn" id="learn">${S.learn}</button>` : ''}<button class="btn" id="leave">${S.leave}</button></div></div>`,
       '#go',
       {
+        '#learn': this.on.learn,
         '#go': this.on.resume,
         '#stats': () => this.openStats(this.shown!.stats),
         '#settings': () => this.openSettings(),
@@ -517,6 +579,16 @@ export class Menus {
         this.on.sound();
         this.on.play();
       });
+  }
+
+  /** The end of the guided run. */
+  taught(duel: () => void, stay: () => void) {
+    this.show(
+      `<div class="side" role="dialog" aria-modal="true" aria-label="${S.taughtTitle}"><header><h2>${S.taughtTitle}</h2><p>${S.taughtNote}</p></header>
+        <div class="stack"><button class="btn main" id="duel">${S.taughtDuel}</button><div class="pair"><button class="btn" id="go">${S.taughtStay}</button><button class="btn" id="leave">${S.menu}</button></div></div></div>`,
+      '#duel',
+      { '#duel': duel, '#go': stay, '#leave': this.on.leave },
+    );
   }
 
   /** The game can't draw at all. */
@@ -570,6 +642,7 @@ export class Menus {
         : s.mode === 'ffa'
           ? pick('ffa', '')
           : pick('goal', '', v => text(`goal_${v}`)) + pick('teams', '') + pick('team', '')) +
+      (s.mode !== 'duel' && mapOf({ ...s, field: 'made' }) ? pick('field', '', v => this.field(v, s)) : '') +
       pick('skill', '', v => text(String(v)));
     const now = () => (s.mode === 'teams' ? s.goal : s.mode);
     this.openSheet(
@@ -598,9 +671,9 @@ export class Menus {
           }
           room({ [i.name]: valueOf(i) });
           // A different mode has different choices. Keep the keyboard where it was.
-          if (i.name !== 'mode') return;
+          if (!['mode', 'ffa', 'teams', 'team'].includes(i.name)) return;
           p.innerHTML = html();
-          p.querySelector<HTMLElement>(`[name=mode][value=${i.value}]`)?.focus();
+          p.querySelector<HTMLElement>(`[name=${i.name}][value="${i.value}"]`)?.focus();
         });
         return p;
       },
@@ -612,13 +685,13 @@ export class Menus {
       ['keys', S.tabKeys],
       ['mouse', S.tabMouse],
       ['screen', S.tabScreen],
-      ['voice', S.tabVoice],
+      ['sound', S.tabVoice],
       ['hat', S.tabHat],
     ];
     this.openSheet(S.settings, tabs, this.tab, id => {
       this.tab = id;
       if (id === 'hat') return hatsUi(this.saved, this.on);
-      if (id === 'voice') return this.voicePage();
+      if (id === 'sound') return this.voicePage();
       return id === 'keys' ? bindsUi(this.saved, this.on.save) : this.page(id);
     });
   }
@@ -681,7 +754,7 @@ export class Menus {
   /** Repaints the voice page when the microphone or the people change. */
   voiceNews: () => void = () => {};
   private voicePage() {
-    const p = this.page('voice');
+    const p = this.page('sound');
     p.classList.add('voice');
     const state = el(`<p class="mic-state" role="status"></p>`),
       people = el(`<section class="people"></section>`);
@@ -690,7 +763,7 @@ export class Menus {
       const s = this.on.voice.state(),
         list = this.on.voice.people();
       p.classList.toggle('off', !this.saved.voice);
-      for (const i of p.querySelectorAll<HTMLInputElement>('input:not([name=voice])'))
+      for (const i of p.querySelectorAll<HTMLInputElement>('input:not([name=voice], [name=volume])'))
         i.disabled = !this.saved.voice;
       state.textContent = this.saved.voice ? S.micState[s] : '';
       state.classList.toggle('warn', s === 'blocked' || s === 'none');
@@ -720,28 +793,52 @@ export class Menus {
     return p;
   }
 
+  /** What each button does on the controller that is plugged in. */
+  private pads() {
+    if (this.on.pad('fire') === null) return `<p>${S.padNone}</p>`;
+    const list: Action[] = ['forward', 'sprint', 'jump', 'crouch', 'fire', 'aim', 'wall', 'heal', 'dig', 'melt']; // prettier-ignore
+    const more: Action[] = ['pistol', 'smg', 'shotgun', 'sniper', 'nextGun', 'skip', 'talk'];
+    return `<dl>${[...list, ...more]
+      .map(
+        a => `<div><dt>${a === 'forward' ? S.groupMove : S.actions[a]}</dt><dd>${this.on.pad(a)}</dd></div>`,
+      )
+      .join('')}</dl>`;
+  }
+
   private page(id: string) {
     const s = this.saved;
-    const slider = (k: keyof typeof RANGES, note: string) => {
+    const slider = (k: keyof typeof RANGES, note: string, step = 0.05) => {
       const [lo, hi] = RANGES[k];
-      return `<label class="slide"><span>${text(k)}<small>${note}</small></span><input type="range" name="${k}" min="${lo}" max="${hi}" step="0.05" value="${s[k]}"><output></output></label>`;
+      return `<label class="slide"><span>${text(k)}<small>${note}</small></span><input type="range" name="${k}" min="${lo}" max="${hi}" step="${step}" value="${s[k]}"><output></output></label>`;
     };
     const check = (k: 'invert' | 'pistolWhenOut' | 'perf' | 'voice', note: string) =>
       `<label class="switch"><span>${text(k)}<small>${note}</small></span><input type="checkbox" role="switch" name="${k}" ${s[k] ? 'checked' : ''}></label>`;
+    const pick = (k: 'quality' | 'cross' | 'crossColor', note: string, pre: string) =>
+      `<div class="pick"><span>${text(k)}${note && `<small>${note}</small>`}</span>${seg(k, text(k), v => text(`${pre}_${v}`), s[k])}</div>`;
     const p = el(
       `<div class="opts">${
         id === 'mouse'
           ? slider('sensitivity', S.sensitivityNote) +
             slider('aimSensitivity', S.aimSensitivityNote) +
             check('invert', S.invertNote) +
-            check('pistolWhenOut', S.pistolWhenOutNote)
-          : id === 'voice'
-            ? check('voice', S.voiceNote) +
+            check('pistolWhenOut', S.pistolWhenOutNote) +
+            `<div class="sight" aria-hidden="true">${'<div><div class="cross"><i class="t"></i><i class="b"></i><i class="l"></i><i class="r"></i><i class="d"></i></div></div>'.repeat(3)}</div>` +
+            pick('cross', S.crossNote, 'cross') +
+            pick('crossColor', '', 'color') +
+            slider('crossSize', '') +
+            `<section class="pads"><h3>${S.controller}</h3>${this.pads()}</section>` +
+            slider('padLook', S.padLookNote)
+          : id === 'sound'
+            ? slider('volume', '') +
+              check('voice', S.voiceNote) +
               `<div class="pick"><span>${S.mic}<small>${fill(S.micNote, { m: EARSHOT })}</small></span>${seg('mic', S.mic, v => fill(text(`mic_${v}`), { key: nameFor(this.saved.binds, 'talk') || S.aKey }), s.mic)}</div>` +
               slider('voiceVolume', S.voiceVolumeNote)
-            : slider('volume', '') +
+            : slider('fov', S.fovNote, 1) +
+              (document.fullscreenEnabled
+                ? `<div class="pick"><span>${S.fullscreen}<small>${S.fullscreenNote}</small></span><button class="btn quiet" type="button" id="full"></button></div>`
+                : '') +
               slider('shake', S.shakeNote) +
-              `<div class="pick"><span>${S.quality}<small>${S.qualityNote}</small></span>${seg('quality', S.quality, v => text(`q_${v}`), s.quality)}</div>` +
+              pick('quality', S.qualityNote, 'q') +
               check('perf', S.perfNote)
       }</div>`,
     );
@@ -751,10 +848,31 @@ export class Menus {
         v = s[k];
       i.style.setProperty('--at', `${((v - lo) / (hi - lo)) * 100}%`);
       i.nextElementSibling!.textContent =
-        k === 'volume' || k === 'shake' || k === 'voiceVolume' ? `${Math.round(v * 100)}%` : v.toFixed(2);
+        k === 'fov'
+          ? `${v}°`
+          : ['volume', 'shake', 'voiceVolume', 'crossSize'].includes(k)
+            ? `${Math.round(v * 100)}%`
+            : v.toFixed(2);
     };
     const ranges = [...p.querySelectorAll<HTMLInputElement>('input[type=range]')];
     ranges.forEach(paint);
+    const full = p.querySelector<HTMLElement>('#full');
+    if (full) {
+      const say = () => (full.textContent = document.fullscreenElement ? S.fullscreenOff : S.fullscreenOn);
+      say();
+      full.addEventListener('click', () => this.on.full());
+      const heard = () =>
+        full.isConnected ? say() : document.removeEventListener('fullscreenchange', heard);
+      document.addEventListener('fullscreenchange', heard);
+    }
+    const sights = p.querySelectorAll<HTMLElement>('.sight .cross');
+    const aim = () =>
+      sights.forEach(c => {
+        c.dataset.shape = s.cross;
+        c.dataset.color = s.crossColor;
+        c.style.setProperty('--size', String(s.crossSize));
+      });
+    aim();
     p.addEventListener('input', e => {
       const i = e.target as HTMLInputElement,
         out = s as unknown as Record<string, unknown>;
@@ -762,6 +880,7 @@ export class Menus {
         out[i.name] = Number(i.value);
         paint(i);
       } else out[i.name] = i.type === 'checkbox' ? i.checked : i.value;
+      aim();
       this.on.save();
     });
     p.addEventListener('change', e => {

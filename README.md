@@ -1,7 +1,8 @@
 # Leadfall
 
 A third-person stick-figure shooter where lead is your ammo, your guns, your cover and your healing.
-Against bots or online: duel, free-for-all (4 to 10 players) and teams (2 to 4 teams of 2 to 5). There is a practice range too.
+Against bots or online: duel, free-for-all (4 to 10 players) and teams (2 to 4 teams of 2 to 5). There is a practice range too, and a two-minute guided
+first run on it. Plays with mouse and keyboard or a controller.
 Teams play to survive rounds, for kills (with or without limited lives), or to hold a point that moves. Guns: pistol, SMG, shotgun and sniper.
 
 ```bash
@@ -10,6 +11,7 @@ npm run dev     # http://localhost:5173
 npm run server  # match server for online play, on ws://localhost:8787
 npm test        # movement, lead economy, full matches, and online play over bad connections
 npm run build
+npm run simulate -- ffa crucible normal  # bot matches without a screen, and how they played
 ```
 
 Press F3 in a match for frame rate, input delay, processor and graphics time, and what is limiting it.
@@ -31,29 +33,44 @@ static files with relative paths, so it works at the top of a site, in a folder,
 Sites like itch.io only host files, so online play needs one Node server running somewhere else:
 `npm ci`, `npm run build`, `npm run build:server`, then `npm start`. It also serves the game itself from `dist/`.
 
-| Setting           | Where              | What it does                                                                                               |
-| ----------------- | ------------------ | ---------------------------------------------------------------------------------------------------------- |
-| `VITE_SERVER_URL` | building the game  | Where the match server is, such as `wss://play.example.com`. Needed when the game is hosted somewhere else |
-| `PORT`            | running the server | Web port. Most hosts set it themselves                                                                     |
-| `UDP_PORT`        | running the server | Turns UDP on, through this one port, which must be open to the internet. Without it, WebSocket only        |
-| `UDP_IP`          | running the server | The server's public IP address, if the machine doesn't have it itself. Most cloud machines don't           |
-| `MAX_PER_IP`      | running the server | Connections allowed from one address (240). Each player uses six                                           |
+| Setting            | Where              | What it does                                                                                               |
+| ------------------ | ------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `VITE_SERVER_URL`  | building the game  | Where the match server is, such as `wss://play.example.com`. Needed when the game is hosted somewhere else |
+| `PORT`             | running the server | Web port. Most hosts set it themselves                                                                     |
+| `UDP_PORT`         | running the server | Turns UDP on, through this one port, which must be open to the internet. Without it, WebSocket only        |
+| `UDP_IP`           | running the server | The server's public IP address, if the machine doesn't have it itself. Most cloud machines don't           |
+| `MAX_PER_IP`       | running the server | Connections allowed from one address (240). Each player uses six                                           |
+| `MAX_ROOMS`        | running the server | Rooms at once (500)                                                                                        |
+| `MAX_ROOMS_PER_IP` | running the server | Rooms one address may open (8)                                                                             |
+| `MATCH_THREADS`    | running the server | Threads that play the matches. One fewer than the processor has, up to 8 (2 on Windows)                    |
+| `TRUST_PROXY`      | running the server | Whether to take a player's address from the proxy in front: `1` always, `0` never. Worked out if left out  |
+| `ALLOWED_ORIGINS`  | running the server | Sites whose pages may connect, separated by commas. Any, if left out                                       |
+| `DRAIN_SECONDS`    | running the server | How long matches get to finish when the server is told to stop                                             |
 
 A page on `https` can only reach a server on `wss`, and browsers only allow the microphone on `https` or `localhost`.
 
-It needs a mouse and keyboard, and a browser with WebGL 2.
+`/health` says how many rooms, players and matches there are and how busy the match threads are. When they are full, new
+matches are refused and running ones stay smooth.
+
+Told to stop (`SIGTERM`), the server takes no new matches, tells everyone, and lets running ones finish. The host has to
+wait for that: on Railway set
+`RAILWAY_DEPLOYMENT_DRAINING_SECONDS`, and the server finishes just inside it.
+
+Crashes in a player's browser are sent to `/report` and written to the server's log: the error and the browser, no names.
+
+It needs a mouse and keyboard or a controller, and a browser with WebGL 2.
 
 ## Layout
 
-| Folder          | Holds                                                                                                                                                          |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/sim/`      | The game itself: seeded, 120 ticks a second, no rendering or browser code. `config.ts` has every number worth tuning, `mapgen.ts` builds maps to fit the lobby |
-| `src/ai/`       | Bots. They produce the same `Input` a player does                                                                                                              |
-| `src/render/`   | Arena, procedural stick-figure animation, camera, effects. Reads the sim, never changes it                                                                     |
-| `src/net/`      | Online play: packing, prediction, lag compensation, the lanes, and speech packets                                                                              |
-| `server/`       | The match server: rooms, maps on their own thread, WebSocket and UDP, name filter                                                                              |
-| `src/audio.ts`  | Synthesised, positional sound. No audio files                                                                                                                  |
-| `data/strings/` | All on-screen text                                                                                                                                             |
+| Folder          | Holds                                                                                                                                                                                                  |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `src/sim/`      | The game itself: seeded, 120 ticks a second, no rendering or browser code. `config.ts` has every number worth tuning, `maps.ts` holds the hand-made maps, `mapgen.ts` builds new ones to fit the lobby |
+| `src/ai/`       | Bots. They produce the same `Input` a player does                                                                                                                                                      |
+| `src/render/`   | Arena, procedural stick-figure animation, camera, effects. Reads the sim, never changes it                                                                                                             |
+| `src/net/`      | Online play: packing, prediction, lag compensation, the lanes, and speech packets                                                                                                                      |
+| `server/`       | The match server: rooms, maps and matches on their own threads, WebSocket and UDP, name filter                                                                                                         |
+| `src/audio.ts`  | Synthesised, positional sound. No audio files                                                                                                                                                          |
+| `data/strings/` | All on-screen text                                                                                                                                                                                     |
 
 ## Technical choices
 
@@ -65,6 +82,28 @@ It needs a mouse and keyboard, and a browser with WebGL 2.
   addresses. The listener's side levels every voice, so nobody can blare. See `src/net/voice.ts`.
 - **Determinism:** same seed and inputs replay the same match on one machine. The sim uses ordinary floating-point
   maths, so results are not guaranteed identical across different platforms.
+
+- **Out of sight:** the server doesn't send where somebody is while walls hide them and they can't be heard, so a changed
+  game can't show them either. Spread is the one thing both sides know in advance: keeping it secret cost a quarter of
+  the hits their immediate mark.
+
+## Maps
+
+| Map      | For                                   | Shape                                                          |
+| -------- | ------------------------------------- | -------------------------------------------------------------- |
+| Foundry  | Duel, practice                        | High middle joined to a ledge on each side                     |
+| Anvil    | Duel                                  | Small and flat in the middle, a ledge on each side             |
+| Crucible | Free-for-all, up to 6                 | Raised middle with stairs on all sides, lookout in each corner |
+| Smelter  | Free-for-all, 8 and 10                | Open hub inside four halls, yards in the corners               |
+| Causeway | Two teams, up to 3 each               | A bridge to fight over or run under                            |
+| Railyard | Two teams of 4 or 5                   | Rows of wagons that make lanes                                 |
+| Quarry   | Three or four teams, up to 12 players | A walled start on each side around a stepped middle            |
+
+Everything else, and the Random choice, gets a generated map. `tests/maps.test.ts` checks that each is symmetric, open
+enough, and that every start and pile of lead can be walked to.
+
+`npm run simulate` is how the numbers were tuned. `--set=WEAPONS.sniper.forge=90` tries a change without editing,
+`--save=a.json` and `--with=a.json` compare two runs. It shows how bots play, which isn't always how people do.
 
 ## Rendering
 
@@ -83,7 +122,7 @@ It needs a mouse and keyboard, and a browser with WebGL 2.
 
 `src/ai/bot.ts` splits bots in two: `SKILLS` is how well one plays (aim, reaction, and `tech`, how often it crouches mid-fight and slides), and `STYLES` is how it likes to play.
 
-- **Rusher**: shotgun, sprints and slides in, heals late.
+- **Rusher**: mostly shotgun, sprints and slides in, heals late.
 - **Marksman**: keeps far away, ducks between shots, saves for a sniper.
 - **Builder**: casts walls early and often, heals behind them.
 - **Skirmisher**: middle distance, always turning, jumping and sliding.
@@ -111,6 +150,7 @@ Crouching cuts everyone's spread by 30% (`CROUCH_SPREAD`), and the crosshair sho
 - Kills, points or rounds to win, lives, respawn time and the time limit are set under Rules in the menu.
 - Tap F for a wall square to where you look. Hold it to aim one, turn it with the wheel, let go to build, or right click to
   cancel. A wall being dug out only stops what is still standing.
-- The point scores a second at a time for one team alone on it. Spots come with their turned copies, so over a full round
+- The point scores a second at a time for one team alone on it. With three or four teams it goes to whoever has the most
+  people on it, because somebody else nearly always is. Spots come with their turned copies, so over a full round
   no team has the shorter walk (three teams on a square map come close).
 - Rival colors in `src/main.ts` are tuned to stand out equally against the map. Measure again after changing one, or the map colors.

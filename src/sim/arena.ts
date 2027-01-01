@@ -254,28 +254,54 @@ function rayList(
       from = v3(at.u, o.y, at.w);
       way = v3(dir.x * w.c - dir.z * w.s, dir.y, dir.x * w.s + dir.z * w.c);
     }
+    // Written out per axis: this runs more than anything else in the game.
     let t0 = 0,
       t1 = best ? best.t : max,
       axis = -1;
-    for (let a = 0; a < 3; a++) {
-      const k = a === 0 ? 'x' : a === 1 ? 'y' : 'z';
-      const d = way[k];
-      if (Math.abs(d) < 1e-9) {
-        if (from[k] < lo[k] || from[k] > hi[k]) {
-          t0 = Infinity;
-          break;
-        }
-        continue;
-      }
-      let n = (lo[k] - from[k]) / d,
-        f = (hi[k] - from[k]) / d;
-      if (n > f) [n, f] = [f, n];
+    if (way.x < 1e-9 && way.x > -1e-9) {
+      if (from.x < lo.x || from.x > hi.x) continue;
+    } else {
+      const inv = 1 / way.x,
+        a = (lo.x - from.x) * inv,
+        z = (hi.x - from.x) * inv,
+        n = a < z ? a : z,
+        f = a < z ? z : a;
       if (n > t0) {
         t0 = n;
-        axis = a;
+        axis = 0;
       }
       if (f < t1) t1 = f;
-      if (t0 > t1) break;
+      if (t0 > t1) continue;
+    }
+    if (way.z < 1e-9 && way.z > -1e-9) {
+      if (from.z < lo.z || from.z > hi.z) continue;
+    } else {
+      const inv = 1 / way.z,
+        a = (lo.z - from.z) * inv,
+        z = (hi.z - from.z) * inv,
+        n = a < z ? a : z,
+        f = a < z ? z : a;
+      if (n > t0) {
+        t0 = n;
+        axis = 2;
+      }
+      if (f < t1) t1 = f;
+      if (t0 > t1) continue;
+    }
+    if (way.y < 1e-9 && way.y > -1e-9) {
+      if (from.y < lo.y || from.y > hi.y) continue;
+    } else {
+      const inv = 1 / way.y,
+        a = (lo.y - from.y) * inv,
+        z = (hi.y - from.y) * inv,
+        n = a < z ? a : z,
+        f = a < z ? z : a;
+      if (n > t0) {
+        t0 = n;
+        axis = 1;
+      }
+      if (f < t1) t1 = f;
+      if (t0 > t1) continue;
     }
     if (t0 > t1 || axis < 0) continue;
     let normal = v3();

@@ -1,37 +1,36 @@
-import { createReadStream, existsSync, statSync } from 'node:fs';
-import { createServer, type IncomingMessage } from 'node:http';
-import { extname, join, resolve, sep } from 'node:path';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { Worker } from 'node:worker_threads';
 import { deflateRawSync } from 'node:zlib';
 import { WebSocket, WebSocketServer } from 'ws';
-import { giveNav, type NavGrid } from '../src/ai/nav';
 import { Lanes, type Lane } from '../src/net/lanes';
 import { LANES, PACKED, type ToClient, type ToServer } from '../src/net/protocol';
-import type { Arena } from '../src/sim/arena';
-import { type Conn, type MapMaker, Rooms } from './rooms';
+import { files } from './files';
+import { log, meter, placeOf, readReport } from './guard';
+import { Threads } from './pool';
+import { type Conn, type MapMaker, type Plan, Rooms } from './rooms';
 import { openRtc, readyRtc } from './rtc';
+import { keepTime } from './time';
 
 const PORT = Number(process.env.PORT) || 8787;
 
 // ------------------------------------------------------------------ maps, on another thread
 
 let jobs = 0;
-const waiting = new Map<number, { ok: (a: Arena) => void; no: (e: Error) => void }>();
+const waiting = new Map<number, { ok: (p: Plan) => void; no: (e: Error) => void }>();
 let mapper: Worker | null = null;
 function thread() {
   if (mapper) return mapper;
   const w = new Worker(new URL(/* @vite-ignore */ './mapper.js', import.meta.url));
   const fail = (e: Error) => {
-    mapper = null;
+    if (mapper === w) mapper = null;
     for (const j of waiting.values()) j.no(e);
     waiting.clear();
   };
-  w.on('message', (m: { id: number; arena?: Arena; grid?: NavGrid; error?: string }) => {
+  w.on('message', (m: { id: number; error?: string } & Partial<Plan>) => {
     const j = waiting.get(m.id);
     waiting.delete(m.id);
     if (!m.arena) return j?.no(new Error(m.error));
-    giveNav(m.arena, m.grid!);
-    j?.ok(m.arena);
+    j?.ok({ arena: m.arena, grid: m.grid! });
   });
   w.on('error', fail);
   w.on('exit', () => fail(new Error('map thread stopped')));
@@ -44,20 +43,14 @@ const makeMap: MapMaker = (seed, players, teams) =>
     thread().postMessage({ id, seed, players, teams });
   });
 
-const rooms = new Rooms(makeMap, () => performance.now());
+const pool = new Threads(),
+  rooms = new Rooms(makeMap, () => performance.now(), pool);
 
 // ------------------------------------------------------------------ the game's own files, if they are here
 
-const dist = resolve(process.env.STATIC ?? 'dist');
-const TYPES: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript',
-  '.css': 'text/css',
-  '.jpg': 'image/jpeg',
-  '.svg': 'image/svg+xml',
-  '.txt': 'text/plain; charset=utf-8',
-  '.woff2': 'font/woff2',
-};
+const serve = files(process.env.STATIC ?? 'dist');
+/** Crash reports taken from everyone together. */
+const reports = meter(0.5, 30);
 const web = createServer((req, res) => {
   let path = '/';
   try {
@@ -67,33 +60,55 @@ const web = createServer((req, res) => {
   }
   if (path === '/health') {
     res.setHeader('content-type', 'application/json');
-    return res.end(JSON.stringify({ ok: true, rooms: rooms.rooms.size, players: rooms.people }));
+    res.setHeader('cache-control', 'no-store');
+    return res.end(JSON.stringify(health()));
   }
-  const file = join(dist, path.endsWith('/') ? `${path}index.html` : path);
-  if (!file.startsWith(dist + sep) || !existsSync(file) || !statSync(file).isFile()) {
-    res.statusCode = 404;
-    return res.end('Not found');
-  }
-  res.setHeader('content-type', TYPES[extname(file)] ?? 'application/octet-stream');
-  if (path.startsWith('/assets/')) res.setHeader('cache-control', 'public, max-age=31536000, immutable');
-  createReadStream(file)
-    .on('error', () => res.destroy())
-    .pipe(res);
+  if (path === '/report' && req.method === 'POST') return report(req, res);
+  serve(path, req, res).catch(() => res.destroy());
 });
+web.headersTimeout = 10_000;
+web.requestTimeout = 15_000;
+
+function health() {
+  return {
+    ok: true,
+    closing: rooms.closing,
+    players: rooms.people,
+    rooms: rooms.rooms.size,
+    matches: rooms.live,
+    // How busy the threads that play matches are, from 0 to 1. New matches are refused at 0.6.
+    load: +pool.load().toFixed(3),
+    threads: pool.count,
+    memoryMB: Math.round(process.memoryUsage().rss / 1e6),
+    upSeconds: Math.round(process.uptime()),
+  };
+}
+function report(req: IncomingMessage, res: ServerResponse) {
+  let text = '';
+  req.setEncoding('utf8');
+  req.on('data', (d: string) => {
+    text += d;
+    if (text.length > 4000) req.destroy();
+  });
+  req.on('error', () => {});
+  req.on('end', () => {
+    res.statusCode = 204;
+    res.end();
+    const r = readReport(text);
+    if (r && reports()) log('player-crash', r);
+  });
+}
 
 // ------------------------------------------------------------------ connections
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024, perMessageDeflate: false });
 const perPlace = new Map<string, number>();
 const MAX_EACH = Number(process.env.MAX_PER_IP) || 240;
-/** Behind a host's proxy every player seems to come from the same place: the last address it adds is the real one. */
-const placeOf = (r: IncomingMessage) =>
-  String(r.headers['x-forwarded-for'] ?? '')
-    .split(',')
-    .pop()!
-    .trim() ||
-  r.socket.remoteAddress ||
-  '';
+/** Sites whose pages may connect, such as https://example.com. Any, unless set. */
+const ORIGINS = (process.env.ALLOWED_ORIGINS ?? '')
+  .split(',')
+  .map(o => o.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
 
 /** Players waiting for their other lanes, by their secret. */
 const byToken = new Map<string, { hear: (b: Uint8Array) => void; lanes: Lanes; extra: Set<WebSocket> }>();
@@ -108,9 +123,10 @@ const bytesOf = (d: unknown) =>
 
 web.on('upgrade', (req, socket, head) => {
   const url = new URL(req.url ?? '/', 'http://x'),
-    place = placeOf(req),
+    place = placeOf(req.socket.remoteAddress ?? '', String(req.headers['x-forwarded-for'] ?? '')),
     n = perPlace.get(place) ?? 0;
   if (url.pathname !== '/play' || n >= MAX_EACH) return socket.destroy();
+  if (ORIGINS.length && !ORIGINS.includes(req.headers.origin ?? '')) return socket.destroy();
   wss.handleUpgrade(req, socket, head, ws => {
     perPlace.set(place, (perPlace.get(place) ?? 0) + 1);
     alive.add(ws);
@@ -125,7 +141,7 @@ web.on('upgrade', (req, socket, head) => {
     });
     const lane = url.searchParams.has('lane');
     if (lane) extraLane(ws);
-    else player(ws);
+    else player(ws, place);
   });
 });
 const alive = new Set<WebSocket>(),
@@ -138,19 +154,7 @@ setInterval(() => {
   }
 }, 3000);
 
-/** An allowance that refills, so nobody can swamp the server. */
-function meter(perSecond: number) {
-  let left = perSecond * 2,
-    at = performance.now();
-  return () => {
-    const now = performance.now();
-    left = Math.min(perSecond * 2, left + ((now - at) / 1000) * perSecond);
-    at = now;
-    return --left >= 0;
-  };
-}
-
-function player(ws: WebSocket) {
+function player(ws: WebSocket, place: string) {
   const lanes = new Lanes(),
     talk = meter(20),
     data = meter(300);
@@ -159,6 +163,7 @@ function player(ws: WebSocket) {
     token = '';
   const conn: Conn = {
     lanes,
+    place,
     close: () => ws.close(),
     say: (m: ToClient) => {
       if (ws.readyState !== WebSocket.OPEN) return;
@@ -234,21 +239,32 @@ function extraLane(ws: WebSocket) {
 
 // ------------------------------------------------------------------ time
 
-// Timers on Windows are only good to 15 ms, so there it keeps asking whenever a match is on.
-const exact = process.platform === 'win32';
-function turn() {
-  const next = rooms.run();
-  if (next === Infinity) return void setTimeout(turn, 20);
-  if (exact) return void setImmediate(turn);
-  setTimeout(turn, Math.max(0, Math.floor(next - performance.now())));
-}
-turn();
+keepTime(() => rooms.run());
 setInterval(() => rooms.tend(), 250);
+// Something to look back at when a host says it was slow.
+setInterval(() => rooms.people && log('load', health()), 60_000);
 
-process.on('uncaughtException', e => console.error(e));
-process.on('unhandledRejection', e => console.error(e));
+process.on('uncaughtException', e => log('crash', { error: String(e.stack ?? e) }));
+process.on('unhandledRejection', e => log('crash', { error: String((e as Error)?.stack ?? e) }));
 const udp = await readyRtc();
-web.listen(PORT, () =>
-  console.log(`Leadfall server on ${PORT}${udp ? `, UDP on ${process.env.UDP_PORT}` : ''}`),
-);
-for (const s of ['SIGTERM', 'SIGINT'] as const) process.on(s, () => process.exit(0));
+web.listen(PORT, () => log('ready', { port: PORT, udp: udp ? process.env.UDP_PORT : undefined }));
+
+/**
+ * A host stops the old server when a new one is up. Matches being played get to finish, for as long as the host allows
+ * before it cuts the power: Railway says how long in its own setting.
+ */
+const host = Number(process.env.RAILWAY_DEPLOYMENT_DRAINING_SECONDS),
+  patience = Number(process.env.DRAIN_SECONDS) || (host > 5 ? host - 3 : 600);
+process.on('SIGTERM', () => {
+  if (rooms.closing) return;
+  log('closing', { matches: rooms.live, patience });
+  rooms.close();
+  const end = performance.now() + patience * 1000;
+  setInterval(() => {
+    if (rooms.people && performance.now() < end) return;
+    rooms.goodbye();
+    // A moment for the last words to get out.
+    setTimeout(() => process.exit(0), 300);
+  }, 250);
+});
+process.on('SIGINT', () => process.exit(0));

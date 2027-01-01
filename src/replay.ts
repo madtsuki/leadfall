@@ -42,8 +42,14 @@ export class Tape {
     while (this.marks.length && this.marks[0].t < w.time - KEEP) this.marks.shift();
   }
   /** A piece of the record that stays put while the tape rolls on. */
-  cut(from: number, to: number): Film | null {
-    const stills = this.stills.filter(s => s.t >= from && s.t <= to);
+  cut(from: number, to: number, by = -1): Film | null {
+    let stills = this.stills.filter(s => s.t >= from && s.t <= to);
+    // Online, whoever got you may have been out of sight before. It starts when they came into view.
+    for (let i = stills.length - 1; i >= 0; i--)
+      if (stills[i].players[by]?.hidden) {
+        stills = stills.slice(i + 1);
+        break;
+      }
     return stills.length > 20
       ? new Film(
           stills,
@@ -85,7 +91,7 @@ export class Film {
       k = b.t > a.t ? Math.min(1, Math.max(0, (this.t - a.t) / (b.t - a.t))) : 1;
     return b.players.map((q, n) => {
       const p = a.players[n];
-      if (p.life !== q.life) return q;
+      if (p.life !== q.life || p.hidden !== q.hidden) return q;
       return {
         ...p,
         yaw: p.yaw + wrapAngle(q.yaw - p.yaw) * k,

@@ -1,5 +1,6 @@
 import { randomBytes, randomInt } from 'node:crypto';
-import { Host, type Link } from '../src/net/host';
+import type { NavGrid } from '../src/ai/nav';
+import { Reader, unwrap } from '../src/net/bits';
 import type { Lanes } from '../src/net/lanes';
 import {
   BREAK,
@@ -8,6 +9,7 @@ import {
   cleanName,
   type Look,
   type MatchOptions,
+  mapOf,
   matchRules,
   readLook,
   readOptions,
@@ -19,24 +21,35 @@ import {
 } from '../src/net/protocol';
 import { EARSHOT, MAX_PIECE, packVoice, VOICE } from '../src/net/voice';
 import { load, type MatchMode } from '../src/settings';
-import { type Arena, FOUNDRY } from '../src/sim/arena';
-import { DT } from '../src/sim/config';
+import type { Arena } from '../src/sim/arena';
 import { decent } from './names';
+import type { FromPit } from './pit';
+import type { Pool, Ring } from './pool';
 
 /** One player's connection, whatever it is made of. */
 export interface Conn {
   say: (m: ToClient) => void;
   lanes: Lanes;
   close: () => void;
+  /** The address it comes from, for sharing the server out. */
+  place?: string;
 }
-export type MapMaker = (seed: number, players: number, teams: number) => Promise<Arena>;
+/** A finished map, and where bots can walk on it. */
+export interface Plan {
+  arena: Arena;
+  grid: NavGrid;
+}
+export type MapMaker = (seed: number, players: number, teams: number) => Promise<Plan>;
 
-const STEP_MS = DT * 1000;
 /** A dropped player's body stands still this long, then a bot looks after it until they return. */
 const STANDIN = 4000,
   /** After this long away their place is given up. */
   GONE = 60_000,
-  MAX_ROOMS = 300;
+  MAX_ROOMS = Number(process.env.MAX_ROOMS) || 500,
+  /** Rooms one address may have open. Everyone in a house or a school can share one, so it isn't just one or two. */
+  MAX_PER_PLACE = Number(process.env.MAX_ROOMS_PER_IP) || 8,
+  /** Maps being built for one address at a time. */
+  MAX_BUILDS = 2;
 
 interface Member {
   id: number;
@@ -47,7 +60,7 @@ interface Member {
   room: Room | null;
   team: number;
   seat: number;
-  link: Link | null;
+  link: Line | null;
   awayAt: number;
   askedAt: number;
   voice: boolean;
@@ -57,9 +70,54 @@ interface Member {
   breathAt: number;
 }
 
+/** One player's line to the match they are in: what was sent down it and what is known to have arrived. */
+class Line {
+  rtt = 60;
+  private sent = new Map<number, number>();
+  private newest = 0;
+  private got = -1;
+  private mask = 0;
+  /** Nothing is passed on until the match has said how it stands. */
+  open = false;
+  constructor(readonly match: number) {}
+
+  send(lanes: Lanes, n: number, b: Uint8Array, now: number) {
+    this.newest = Math.max(this.newest, n);
+    this.sent.set(n, now);
+    if (this.sent.size > 300) this.sent.delete(this.sent.keys().next().value!);
+    lanes.send(n, b, now, this.rtt * 1.25 + 25);
+  }
+  /** Every message from a player starts with what has reached them. */
+  heard(b: Uint8Array, lanes: Lanes, now: number) {
+    const r = new Reader(b);
+    if (r.u(4) !== this.match || !r.flag()) return;
+    const got = unwrap(r.u(16), this.newest, 16),
+      mask = r.u(32);
+    if (got <= this.got || got > this.newest) return;
+    const at = this.sent.get(got);
+    if (at !== undefined) this.rtt += (now - at - this.rtt) * 0.1;
+    this.got = got;
+    this.mask = mask;
+    lanes.got(
+      n =>
+        n === this.got ||
+        (n < this.got && (this.got - n > 32 || ((this.mask >>> (this.got - 1 - n)) & 1) === 1)),
+    );
+  }
+}
+
+/** A match being played somewhere else, as its room sees it. */
+interface Playing {
+  id: number;
+  ring: Ring;
+  over: boolean;
+  seats: number;
+  where: Float32Array;
+}
+
 /** What Quick match puts people into. */
 const QUICK: Record<MatchMode, Partial<MatchOptions>> = {
-  duel: { mode: 'duel', map: 'new' },
+  duel: { mode: 'duel' },
   ffa: { mode: 'ffa', ffa: 8, kills: 15 },
   teams: { mode: 'teams', teams: 2, team: 4, goal: 'kills', teamKills: 30 },
 };
@@ -68,17 +126,18 @@ class Room {
   phase: RoomState['phase'] = 'lobby';
   members: Member[] = [];
   host: Member | null = null;
-  match: Host | null = null;
+  match: Playing | null = null;
   number = 0;
-  due = 0;
   endAt = 0;
   nextAt = 0;
   emptyAt = 0;
+  private byeAt = 0;
   constructor(
     readonly code: string,
     readonly open: boolean,
     public options: MatchOptions,
     private all: Rooms,
+    readonly place: string,
   ) {}
 
   get size() {
@@ -142,7 +201,7 @@ class Room {
   }
   private unseat(m: Member) {
     if (this.match && m.link) {
-      this.match.leave(m.seat);
+      this.match.ring.send({ t: 'leave', id: this.match.id, seat: m.seat });
       m.link = null;
       m.seat = -1;
       this.tellSeats();
@@ -154,74 +213,126 @@ class Room {
 
   async begin(now: number) {
     if (this.phase === 'building' || this.phase === 'playing') return;
+    const stop = (what: 'restarting' | 'busy') => {
+      for (const m of this.members) m.conn?.say({ t: 'problem', what });
+      if (this.open) this.nextAt = now + 5000;
+    };
+    if (this.all.closing) return stop('restarting');
+    const { players, teams, rules } = matchRules(this.options),
+      ring = this.all.building(this.place) >= MAX_BUILDS ? null : this.all.pool.pick(players);
+    if (!ring) return stop('busy');
     this.phase = 'building';
     this.nextAt = 0;
     this.tell();
-    const { players, teams, rules } = matchRules(this.options),
-      seed = randomInt(1, 1e9);
+    const seed = randomInt(1, 1e9);
     try {
-      const arena =
-        this.options.mode === 'duel' && this.options.map === 'foundry'
-          ? FOUNDRY
-          : await this.all.makeMap(seed, players, this.options.mode === 'ffa' ? 0 : teams);
+      // Strangers take turns on the two duel maps.
+      const made =
+        this.open && this.options.mode === 'duel'
+          ? (['foundry', 'anvil'] as const)[this.number % 2]
+          : mapOf(this.options);
+      const plan = made
+        ? null
+        : await this.all.build(this.place, seed, players, this.options.mode === 'ffa' ? 0 : teams);
       // Everyone may have left meanwhile.
       if (!this.members.length) return;
+      if (this.all.closing) return this.goodbye();
       this.number = (this.number + 1) % 15;
-      this.match = new Host({
+      const where = new Float32Array(new SharedArrayBuffer(players * 16)),
+        id = this.all.register(this);
+      ring.send({
+        t: 'open',
+        id,
         match: this.number,
         seed,
-        rules: { ...rules, arena },
+        rules,
         skill: this.options.skill,
-        onEnd: (winner, stats) => {
-          this.endAt = this.all.clock() + 1500;
-          for (const m of this.members) m.conn?.say({ t: 'end', winner, stats, next: this.open ? BREAK : 0 });
-        },
+        arena: made ?? plan!.arena,
+        grid: plan?.grid ?? null,
+        where,
       });
+      this.match = { id, ring, over: false, seats: players, where };
       this.endAt = 0;
-      this.due = this.all.clock();
       this.phase = 'playing';
       for (const m of this.members) {
         m.link = null;
         m.seat = -1;
       }
-      for (const m of this.members) if (m.conn) this.seat(m, this.due, true);
+      for (const m of this.members) if (m.conn) this.seat(m, now, true);
       this.tellSeats();
     } catch (e) {
-      console.error('map', e);
-      this.phase = 'lobby';
-      for (const m of this.members) m.conn?.say({ t: 'problem', what: 'buildFailed' });
-      if (this.open) this.nextAt = now + 5000;
+      console.error(JSON.stringify({ at: 'map', error: String((e as Error)?.stack ?? e) }));
+      this.broke(now);
+      return;
     }
     this.tell();
   }
+  /** The match can't go on. */
+  broke(now: number) {
+    this.shut();
+    this.phase = 'lobby';
+    for (const m of this.members) m.conn?.say({ t: 'problem', what: 'buildFailed' });
+    if (this.open) this.nextAt = now + 5000;
+    this.tell();
+  }
+  /** Stops playing, whatever happens to the room. */
+  shut() {
+    if (this.match) this.all.unregister(this.match);
+    this.match = null;
+    this.endAt = 0;
+    for (const m of this.members) {
+      m.link = null;
+      m.seat = -1;
+    }
+  }
   /** Gives someone a body: their own again if they had one, else one a bot was using, in their team. */
-  private seat(m: Member, now: number, quiet = false) {
+  private seat(m: Member, _now: number, quiet = false) {
     const g = this.match!,
       { each } = this.teams,
-      conn = m.conn,
       back = m.seat >= 0;
-    if (!conn || g.over) return;
+    if (!m.conn || g.over) return;
     if (m.seat < 0) {
-      const free = (i: number) => !g.seats[i].link && !this.members.some(q => q !== m && q.seat === i),
-        list = g.seats.map((_, i) => i).filter(free);
+      const list = Array.from({ length: g.seats }, (_, i) => i).filter(
+        i => !this.members.some(q => q !== m && q.seat === i),
+      );
       m.seat = list.find(i => Math.floor(i / each) === m.team) ?? list[0] ?? -1;
       if (m.seat < 0) return;
       m.team = Math.floor(m.seat / each);
-    } else g.leave(m.seat);
-    conn.lanes.clear();
-    const link: Link = g.join(
-      m.seat,
-      now,
-      (n, b, at) => (m.conn ? m.conn.lanes.send(n, b, at, link.rtt * 1.25 + 25) : false),
-      l => m.conn?.lanes.got(n => g.arrived(l, n)),
-      back,
-    );
-    m.link = link;
-    conn.say({ t: 'start', start: g.start(link), seats: this.seats(), options: this.options });
+    }
+    m.link = new Line(this.number);
+    g.ring.send({ t: 'join', id: g.id, seat: m.seat, who: m.id, back });
     if (!quiet) this.tellSeats();
   }
+  /** Something about this room's match, from wherever it is played. */
+  hear(m: Exclude<FromPit, { t: 'snaps' | 'load' }>, now: number) {
+    if (m.t === 'broke') return this.broke(now);
+    if (m.t === 'end') {
+      this.match!.over = true;
+      this.endAt = now + 1500;
+      const next = this.open && !this.all.closing ? BREAK : 0;
+      for (const q of this.members) q.conn?.say({ t: 'end', winner: m.winner, stats: m.stats, next });
+      return;
+    }
+    const to = this.members.find(q => q.id === m.who);
+    if (!to?.conn || !to.link) return;
+    if (m.t === 'stats') return to.conn.say({ t: 'stats', stats: m.stats });
+    to.conn.lanes.clear();
+    to.link = new Line(this.number);
+    to.link.open = true;
+    to.conn.say({ t: 'start', start: m.start, seats: this.seats(), options: this.options });
+  }
+  snap(who: number, n: number, b: Uint8Array, now: number) {
+    const m = this.members.find(q => q.id === who);
+    if (m?.conn && m.link?.open) m.link.send(m.conn.lanes, n, b, now);
+  }
+  play(m: Member, b: Uint8Array, now: number) {
+    const g = this.match;
+    if (!g || !m.link || !m.conn) return;
+    m.link.heard(b, m.conn.lanes, now);
+    g.ring.send({ t: 'play', id: g.id, seat: m.seat, who: m.id, b });
+  }
   private seats(): Seated[] {
-    return this.match!.seats.map((_, i) => {
+    return Array.from({ length: this.match!.seats }, (_, i) => {
       const m = this.members.find(q => q.seat === i && q.link);
       return { id: m?.id ?? -1, name: m?.name ?? null, look: m?.look ?? null };
     });
@@ -243,40 +354,32 @@ class Room {
     m.breathAt = now;
     if (m.breath < 1) return;
     m.breath--;
-    const from = g.world.players[m.seat];
-    if (!from.alive) return;
+    const at = (q: Member) => g.where.subarray(q.seat * 4, q.seat * 4 + 4),
+      from = at(m);
+    if (!from[3]) return;
+    g.ring.send({ t: 'loud', id: g.id, seat: m.seat });
     const out = packVoice(b[1] | (b[2] << 8), b.subarray(3), m.seat);
     for (const q of this.members) {
       if (q === m || !q.conn || !q.link || !q.voice || q.mute.has(m.id)) continue;
-      const to = g.world.players[q.seat].pos;
-      if (Math.hypot(to.x - from.pos.x, to.y - from.pos.y, to.z - from.pos.z) < EARSHOT)
+      const to = at(q);
+      if (Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2]) < EARSHOT)
         q.conn.lanes.loose(out, now);
     }
   }
 
-  /** Runs the match up to now. Returns when it next needs attention. */
-  run(now: number) {
-    const g = this.match;
-    if (!g) return Infinity;
-    // Too far behind to make up: let that time go instead of falling further back.
-    if (now - this.due > 250) this.due = now - STEP_MS;
-    while (this.due <= now) {
-      g.step(now);
-      this.due += STEP_MS;
-    }
-    for (const m of this.members) if (m.link && m.conn && g.adrift(m.link)) this.seat(m, now);
-    if (this.endAt && now >= this.endAt) {
-      this.match = null;
-      this.endAt = 0;
-      this.phase = this.open ? 'results' : 'lobby';
-      for (const m of this.members) {
-        m.link = null;
-        m.seat = -1;
-      }
-      this.nextAt = this.open ? now + (BREAK - 1.5) * 1000 : 0;
-      this.tell();
-    }
-    return this.due;
+  /** Moves on once the end of a match has been seen. */
+  wind(now: number) {
+    if (!this.endAt || now < this.endAt) return;
+    this.shut();
+    this.phase = this.open && !this.all.closing ? 'results' : 'lobby';
+    this.nextAt = this.phase === 'results' ? now + (BREAK - 1.5) * 1000 : 0;
+    // Long enough to read the results.
+    if (this.all.closing) this.byeAt = now + 15_000;
+    this.tell();
+  }
+  /** Sends everyone off, to come back on a server that is staying. */
+  goodbye() {
+    for (const m of [...this.members]) this.all.goodbye(m);
   }
   /** A few times a second: who has been away too long, and what is due to start. */
   tend(now: number) {
@@ -285,7 +388,7 @@ class Room {
       if (now - m.awayAt > GONE) this.all.forget(m);
       else if (this.match && m.link && now - m.awayAt > STANDIN) {
         // Their seat stays theirs: only the body is looked after.
-        this.match.leave(m.seat);
+        this.match.ring.send({ t: 'leave', id: this.match.id, seat: m.seat });
         m.link = null;
         this.tellSeats();
       }
@@ -297,6 +400,7 @@ class Room {
         this.tell();
       }
     }
+    if (this.byeAt && now >= this.byeAt) return this.goodbye();
     const here = this.members.some(m => m.conn);
     if (here) this.emptyAt = 0;
     else this.emptyAt ||= now;
@@ -316,9 +420,66 @@ export class Rooms {
   private base = load(null, false);
 
   constructor(
-    readonly makeMap: MapMaker,
+    private makeMap: MapMaker,
     readonly clock: () => number,
-  ) {}
+    readonly pool: Pool,
+  ) {
+    pool.hear = m => {
+      const now = this.clock();
+      if (m.t === 'snaps') for (const [id, who, n, b] of m.list) this.playing.get(id)?.snap(who, n, b, now);
+      else if (m.t !== 'load') this.playing.get(m.id)?.hear(m, now);
+    };
+  }
+
+  private playing = new Map<number, Room>();
+  private matches = 0;
+  register(r: Room) {
+    this.playing.set(++this.matches, r);
+    return this.matches;
+  }
+  unregister(g: Playing) {
+    this.playing.delete(g.id);
+    g.ring.send({ t: 'close', id: g.id });
+  }
+  /** Matches being played. */
+  get live() {
+    return this.playing.size;
+  }
+
+  private builds = new Map<string, number>();
+  building(place: string) {
+    return this.builds.get(place) ?? 0;
+  }
+  async build(place: string, seed: number, players: number, teams: number) {
+    this.builds.set(place, this.building(place) + 1);
+    try {
+      return await this.makeMap(seed, players, teams);
+    } finally {
+      const left = this.building(place) - 1;
+      if (left) this.builds.set(place, left);
+      else this.builds.delete(place);
+    }
+  }
+
+  /** The server is about to be replaced: matches being played finish, and no more start. */
+  closing = false;
+  close() {
+    if (this.closing) return;
+    this.closing = true;
+    for (const m of [...this.members.values()])
+      if (m.room?.phase === 'playing') m.conn?.say({ t: 'closing' });
+      else if (m.room?.phase !== 'building') this.goodbye(m);
+  }
+  /** The last thing one player hears, or everyone. */
+  goodbye(only?: Member) {
+    for (const m of only ? [only] : [...this.members.values()]) {
+      const { conn } = m;
+      m.conn = null;
+      conn?.say({ t: 'problem', what: 'restarted' });
+      conn?.close();
+      this.forget(m);
+    }
+  }
 
   /** A new connection. What it returns handles everything that arrives on it. */
   connect(conn: Conn) {
@@ -381,8 +542,7 @@ export class Rooms {
           if (me?.conn === conn) me.room?.voice(me, b, this.clock());
           return;
         }
-        const g = me?.room?.match;
-        if (g && me!.link && me!.conn === conn) g.receive(me!.link, b, this.clock());
+        if (me?.conn === conn) me.room?.play(me, b, this.clock());
       },
       gone: () => {
         if (!me || me.conn !== conn) return;
@@ -401,19 +561,21 @@ export class Rooms {
     switch (m.t) {
       case 'quick': {
         if (!(m.mode in QUICK)) return;
+        if (this.closing) return say({ t: 'problem', what: 'restarting' });
         this.leave(me);
         // The busiest match that still has a place, so people end up together.
         const best = [...this.rooms.values()]
           .filter(r => r.open && r.options.mode === m.mode && r.members.length < r.size)
           .sort((a, b) => b.members.length - a.members.length)[0];
-        const to = best ?? this.make(true, readOptions(QUICK[m.mode], this.base));
+        const to = best ?? this.make(true, readOptions(QUICK[m.mode], this.base), me);
         if (to) to.enter(me, now);
         else say({ t: 'problem', what: 'busy' });
         return;
       }
       case 'create': {
+        if (this.closing) return say({ t: 'problem', what: 'restarting' });
         this.leave(me);
-        const r = this.make(false, readOptions(m.options, this.base));
+        const r = this.make(false, readOptions(m.options, this.base), me);
         if (r) r.enter(me, now);
         else say({ t: 'problem', what: 'busy' });
         return;
@@ -456,7 +618,7 @@ export class Rooms {
       case 'stats':
         if (room?.match && now - me.askedAt > 500) {
           me.askedAt = now;
-          say({ t: 'stats', stats: room.match.world.stats });
+          room.match.ring.send({ t: 'stats', id: room.match.id, who: me.id });
         }
         return;
       case 'voice':
@@ -472,41 +634,36 @@ export class Rooms {
     }
   }
 
-  private make(open: boolean, options: MatchOptions) {
-    if (this.rooms.size >= MAX_ROOMS) return null;
+  private make(open: boolean, options: MatchOptions, by: Member) {
+    const place = by.conn?.place ?? '',
+      theirs = place ? [...this.rooms.values()].filter(r => r.place === place).length : 0;
+    if (this.rooms.size >= MAX_ROOMS || theirs >= MAX_PER_PLACE) return null;
     let code;
     do code = Array.from({ length: 5 }, () => CODE_LETTERS[randomInt(CODE_LETTERS.length)]).join('');
     while (this.rooms.has(code));
-    const r = new Room(code, open, options, this);
+    const r = new Room(code, open, options, this, place);
     this.rooms.set(code, r);
     return r;
   }
   private leave(m: Member) {
     const r = m.room;
     r?.exit(m);
-    if (r && !r.members.length) this.rooms.delete(r.code);
+    if (r && !r.members.length) this.drop(r);
+  }
+  private drop(r: Room) {
+    r.shut();
+    this.rooms.delete(r.code);
   }
   forget(m: Member) {
     this.leave(m);
     this.members.delete(m.token);
   }
 
-  /** Steps every match that is due. Returns the time the next one is, or Infinity. */
+  /** Plays what is due here, if anything is. Returns when that is next, or Infinity. */
   run() {
-    const now = this.clock();
-    let next = Infinity;
-    for (const r of this.rooms.values()) {
-      try {
-        next = Math.min(next, r.run(now));
-      } catch (e) {
-        // One broken match must not take the others down with it.
-        console.error('match', r.code, e);
-        r.match = null;
-        r.phase = 'lobby';
-        for (const m of r.members) m.conn?.say({ t: 'problem', what: 'buildFailed' });
-        r.tell();
-      }
-    }
+    const next = this.pool.run(),
+      now = this.clock();
+    for (const r of this.rooms.values()) r.wind(now);
     return next;
   }
   tend() {
@@ -515,7 +672,7 @@ export class Rooms {
       r.tend(now);
       if (!r.done(now)) continue;
       for (const m of [...r.members]) this.forget(m);
-      this.rooms.delete(r.code);
+      this.drop(r);
     }
   }
   get people() {

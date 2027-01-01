@@ -4,8 +4,9 @@ import { type Frame, poseAt } from '../src/net/frame';
 import { Host, type Link } from '../src/net/host';
 import { Lanes } from '../src/net/lanes';
 import { DT } from '../src/sim/config';
-import { rng } from '../src/sim/math';
-import { emptyInput, type Input, type WorldOptions } from '../src/sim/world';
+import { raycast } from '../src/sim/arena';
+import { dist, norm, rng, sub, v3 } from '../src/sim/math';
+import { emptyInput, eyeOf, type Input, type WorldOptions } from '../src/sim/world';
 
 /** What a connection is like, one way. Times in ms, loss from 0 to 1. */
 export interface Weather {
@@ -65,6 +66,10 @@ export interface Seat {
   wrong: number[];
   /** How far behind the server others were shown, ms. */
   behind: number[];
+  /** Moments someone was kept from this player, moments they weren't, and moments they shouldn't have been. */
+  unseen: number;
+  shownN: number;
+  missed: number;
   /** Frame-to-frame jumps of others beyond their own movement. */
   jerks: number[];
   events: Record<string, number>;
@@ -86,6 +91,7 @@ export class Lab {
   seats: Seat[] = [];
   t = 0; // ms
   steps = 0;
+  private settled: { mine: number; theirs: number; at: number }[] = [];
   cpu = 0;
   private rand;
   constructor(private o: LabOptions) {
@@ -140,6 +146,9 @@ export class Lab {
       wrong: [],
       behind: [],
       jerks: [],
+      unseen: 0,
+      shownN: 0,
+      missed: 0,
       events: {},
       drive: o.drive,
     };
@@ -182,6 +191,25 @@ export class Lab {
       const p = w.players[i],
         real = poseAt(frames, c.remote(i), c.view, w.arena.half)?.pose;
       if (!real?.alive || !p.alive || real.life !== p.life) continue;
+      if (p.hidden) {
+        s.unseen++;
+        // Nothing may stand between the two and still be kept from you.
+        const a = eyeOf(w.players[0]),
+          b = v3(real.x, real.y + 1.5, real.z),
+          l = dist(a, b);
+        // Right after either has come back, word of it is still on the way.
+        const settled = (this.settled[s.id * 32 + i] ??= { mine: 0, theirs: 0, at: 0 });
+        if (settled.mine !== w.players[0].life || settled.theirs !== p.life)
+          this.settled[s.id * 32 + i] = { mine: w.players[0].life, theirs: p.life, at: this.steps };
+        else if (
+          this.steps - settled.at > 60 &&
+          w.players[0].alive &&
+          !raycast(w.arena.boxes, a, norm(sub(b, a)), l)
+        )
+          s.missed++;
+        continue;
+      }
+      s.shownN++;
       s.wrong.push(Math.hypot(real.x - p.pos.x, real.y - p.pos.y, real.z - p.pos.z));
       if (was[i].life === p.life && !p.mantle)
         s.jerks.push(Math.hypot(p.pos.x - was[i].x - p.vel.x / 60, p.pos.z - was[i].z - p.vel.z / 60));
@@ -199,6 +227,8 @@ export function report(lab: Lab) {
     fixes = all(s => s.client.net.fixes);
   return {
     hits,
+    hidden: +((100 * sum(s => s.unseen)) / (sum(s => s.unseen + s.shownN) || 1)).toFixed(1),
+    missed: sum(s => s.missed),
     agreed: +((100 * sum(s => s.client.tally.agreed)) / (hits || 1)).toFixed(2),
     ghosts: sum(s => s.client.tally.ghosts),
     behind: +at(

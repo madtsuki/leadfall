@@ -39,6 +39,7 @@ const FLAG = {
   healing: 256,
   safe: 512,
   mantle: 1024,
+  hidden: 2048,
 } as const;
 const Y_LOW = 4,
   Y_STEP = 512,
@@ -52,6 +53,14 @@ export interface Frame {
   poses: Int32Array;
   /** Scores and clocks. */
   score: Int32Array;
+}
+
+/** What is sent of someone a player has no way to see: that they are alive, and which life it is. */
+export function maskPose(out: Int32Array, from: Int32Array, i: number) {
+  const o = i * POSE;
+  out.fill(0, o, o + POSE);
+  out[o + LIFE] = from[o + LIFE];
+  out[o + FLAGS] = (from[o + FLAGS] & FLAG.alive) | FLAG.hidden;
 }
 
 const span = (half: number) => half + 2;
@@ -95,38 +104,32 @@ const ahead = (b: Int32Array, o: number, k: number, snaps: number, half: number)
   return b[o + k] + Math.round((b[o + k + 3] / V_STEP) * dt * s);
 };
 
-export function writePoses(w: Writer, base: Frame | null, now: Frame, half: number) {
-  const n = now.poses.length / POSE,
-    from = base?.poses ?? new Int32Array(now.poses.length),
-    gone = base ? now.n - base.n : 0;
-  for (let i = 0; i < n; i++) {
-    const o = i * POSE,
-      a = from,
-      b = now.poses,
-      r = [X, Y, Z].map(k => b[o + k] - ahead(a, o, k, gone, half));
-    const same = (k: number) => a[o + k] === b[o + k];
-    let still = !r[0] && !r[1] && !r[2];
-    for (let k = 0; still && k < POSE; k++) still = (k >= X && k <= Z) || same(k);
-    if (w.flag(!still)) {
-      if (w.flag(!!(r[0] || r[1] || r[2]))) w.s(r[0], 4).s(r[1], 3).s(r[2], 4);
-      if (w.flag(!(same(VX) && same(VY) && same(VZ))))
-        w.s(b[o + VX] - a[o + VX], 4)
-          .s(b[o + VY] - a[o + VY], 3)
-          .s(b[o + VZ] - a[o + VZ], 4);
-      if (w.flag(!same(YAW) || !same(PITCH))) {
-        const d = (((b[o + YAW] - a[o + YAW]) % YAWS) + YAWS) % YAWS;
-        w.s(d >= YAWS / 2 ? d - YAWS : d, 4).s(b[o + PITCH] - a[o + PITCH], 3);
-      }
-      if (w.flag(!same(WHEN))) w.s(b[o + WHEN] - a[o + WHEN], 2);
-      if (w.flag(!(same(LIFE) && same(FLAGS) && same(HP) && same(HEAT) && same(HANDS)))) {
-        if (w.flag(!same(LIFE))) w.u(b[o + LIFE], 8);
-        if (w.flag(!same(FLAGS))) w.u(b[o + FLAGS], 11);
-        if (w.flag(!same(HP))) w.u(b[o + HP], 7);
-        if (w.flag(!same(HEAT))) w.u(b[o + HEAT], 4);
-        if (w.flag(!same(HANDS))) w.u(b[o + HANDS], 5);
-      }
-      if (w.flag(!same(CLIMB) || !same(LEDGE))) w.u(b[o + CLIMB], 5).u(b[o + LEDGE], 14);
+/** One player's pose, as what changed since `a`, which is `gone` snapshots old. */
+export function writeOne(w: Writer, a: Int32Array, b: Int32Array, i: number, gone: number, half: number) {
+  const o = i * POSE,
+    r = [X, Y, Z].map(k => b[o + k] - ahead(a, o, k, gone, half));
+  const same = (k: number) => a[o + k] === b[o + k];
+  let still = !r[0] && !r[1] && !r[2];
+  for (let k = 0; still && k < POSE; k++) still = (k >= X && k <= Z) || same(k);
+  if (w.flag(!still)) {
+    if (w.flag(!!(r[0] || r[1] || r[2]))) w.s(r[0], 4).s(r[1], 3).s(r[2], 4);
+    if (w.flag(!(same(VX) && same(VY) && same(VZ))))
+      w.s(b[o + VX] - a[o + VX], 4)
+        .s(b[o + VY] - a[o + VY], 3)
+        .s(b[o + VZ] - a[o + VZ], 4);
+    if (w.flag(!same(YAW) || !same(PITCH))) {
+      const d = (((b[o + YAW] - a[o + YAW]) % YAWS) + YAWS) % YAWS;
+      w.s(d >= YAWS / 2 ? d - YAWS : d, 4).s(b[o + PITCH] - a[o + PITCH], 3);
     }
+    if (w.flag(!same(WHEN))) w.s(b[o + WHEN] - a[o + WHEN], 2);
+    if (w.flag(!(same(LIFE) && same(FLAGS) && same(HP) && same(HEAT) && same(HANDS)))) {
+      if (w.flag(!same(LIFE))) w.u(b[o + LIFE], 8);
+      if (w.flag(!same(FLAGS))) w.u(b[o + FLAGS], 12);
+      if (w.flag(!same(HP))) w.u(b[o + HP], 7);
+      if (w.flag(!same(HEAT))) w.u(b[o + HEAT], 4);
+      if (w.flag(!same(HANDS))) w.u(b[o + HANDS], 5);
+    }
+    if (w.flag(!same(CLIMB) || !same(LEDGE))) w.u(b[o + CLIMB], 5).u(b[o + LEDGE], 14);
   }
 }
 export function readPoses(r: Reader, base: Frame | null, n: number, players: number, half: number) {
@@ -155,7 +158,7 @@ export function readPoses(r: Reader, base: Frame | null, n: number, players: num
     if (r.flag()) b[o + WHEN] += r.s(2);
     if (r.flag()) {
       if (r.flag()) b[o + LIFE] = r.u(8);
-      if (r.flag()) b[o + FLAGS] = r.u(11);
+      if (r.flag()) b[o + FLAGS] = r.u(12);
       if (r.flag()) b[o + HP] = r.u(7);
       if (r.flag()) b[o + HEAT] = r.u(4);
       if (r.flag()) b[o + HANDS] = r.u(5);
@@ -282,6 +285,8 @@ export function poseAt(
     k = tb > ta ? Math.min(1, Math.max(0, (at - ta) / (tb - ta))) : 1;
   if (lifeOf(a, id) !== lifeOf(b, id)) return { pose, guess: 0 };
   const q = unpack(b, id, half);
+  // Just out of sight, or just back in it: there is nothing to move between.
+  if (has(pose, 'hidden') || has(q, 'hidden')) return { pose, guess: 0 };
   pose.x = lerp(pose.x, q.x, k);
   pose.y = lerp(pose.y, q.y, k);
   pose.z = lerp(pose.z, q.z, k);

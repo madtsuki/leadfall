@@ -4,8 +4,10 @@ import { navFor } from '../src/ai/nav';
 import { type Arena, FOUNDRY, isFree, liveBoxes, mk, raycast } from '../src/sim/arena';
 import { DT, HZ } from '../src/sim/config';
 import { generate, measure } from '../src/sim/mapgen';
+import { madeFor, type MapId, MAPS } from '../src/sim/maps';
+import { CHOICES } from '../src/settings';
 import { dist, norm, rng, sub, v3 } from '../src/sim/math';
-import { World } from '../src/sim/world';
+import { emptyInput, World } from '../src/sim/world';
 
 const LOBBIES = [
   { players: 2, teams: 2 },
@@ -80,6 +82,78 @@ describe('generated maps', () => {
     });
 });
 
+describe('hand-made maps', () => {
+  const LAPS: Record<MapId, 2 | 4> = {
+    foundry: 2,
+    anvil: 2,
+    crucible: 4,
+    smelter: 4,
+    causeway: 2,
+    railyard: 2,
+    quarry: 4,
+  };
+  for (const id of Object.keys(MAPS) as MapId[])
+    it(`${id}: fair, open and every place can be walked to`, () => {
+      const a = MAPS[id],
+        m = measure(a),
+        nav = navFor(a);
+      console.log(id, show(a));
+      expect(m.reach).toBeGreaterThan(0.995);
+      expect(m.open).toBeGreaterThan(0.8);
+      expect(m.long).toBeLessThan(0.13);
+      const spots = [...a.spawns, ...(a.open ?? [])].map(s => s.pos),
+        from = spots[0];
+      for (const p of [...spots, ...a.scrap]) {
+        expect(isFree(a.boxes, p.x, p.y + 0.02, p.z, 0.32, 1.78), `${p.x},${p.y},${p.z}`).toBe(true);
+        // Something to stand on, not a drop.
+        expect(isFree(a.boxes, p.x, p.y - 0.1, p.z, 0.05, 0.05), `${p.x},${p.y},${p.z}`).toBe(false);
+        if (dist(p, from) > 0.5)
+          expect(nav.findPath(from, p, []).length, `${p.x},${p.y},${p.z}`).toBeGreaterThan(0);
+      }
+      // The point may have cover in its middle, but there is room around it.
+      for (const c of a.points ?? []) {
+        let room = 0;
+        for (let k = 0; k < 24; k++) {
+          const q = v3(c.x + Math.cos(k) * (1 + (k % 3)), c.y, c.z + Math.sin(k) * (1 + (k % 3)));
+          if (isFree(a.boxes, q.x, q.y + 0.02, q.z, 0.32, 1.78)) room++;
+        }
+        expect(room, `${c.x},${c.z}`).toBeGreaterThan(11);
+      }
+      const half = LAPS[id] === 2;
+      const key = (b: Arena['boxes'][0], turned: boolean) =>
+        (turned
+          ? half
+            ? [-b.max.x, b.min.y, -b.max.z, -b.min.x, b.max.y, -b.min.z]
+            : [-b.max.z, b.min.y, b.min.x, -b.min.z, b.max.y, b.max.x]
+          : [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z]
+        )
+          .map(v => (Math.round(v * 100) / 100 + 0).toFixed(2))
+          .join();
+      const all = new Set(a.boxes.map(b => key(b, false)));
+      for (const b of a.boxes) if (b.kind !== 'bound') expect(all.has(key(b, true))).toBe(true);
+      for (const s of a.spawns)
+        for (const q of a.spawns) {
+          if (s.team < 0 || q.team <= s.team) continue;
+          const e = v3(s.pos.x, 1.6, s.pos.z),
+            f = v3(q.pos.x, 1.6, q.pos.z);
+          expect(raycast(a.boxes, e, norm(sub(f, e)), dist(e, f))).not.toBeNull();
+        }
+    });
+  it('every lobby gets a map with enough starts for it', () => {
+    for (const ffa of CHOICES.ffa) {
+      const a = MAPS[madeFor(ffa, 0)!];
+      expect(a.spawns.length).toBeGreaterThanOrEqual(ffa * 2);
+    }
+    for (const teams of CHOICES.teams)
+      for (const size of CHOICES.team) {
+        const id = madeFor(teams * size, teams);
+        if (!id) continue;
+        for (let t = 0; t < teams; t++)
+          expect(MAPS[id].spawns.filter(s => s.team === t).length).toBeGreaterThanOrEqual(size);
+      }
+  });
+});
+
 describe('bot matches', () => {
   for (const o of LOBBIES.slice(1))
     it(
@@ -144,6 +218,39 @@ describe('bot matches', () => {
         expect(quick / kills).toBeLessThan(0.1);
       },
     );
+});
+
+describe('a wall over a pile of lead', () => {
+  it('does not leave bots waiting beside it', () => {
+    const w = new World(3, { rules: 'practice' }),
+      bot = new Bot(0, SKILLS.normal, 5, []),
+      me = w.players[0],
+      pile = FOUNDRY.scrap[4];
+    w.players[1].alive = false;
+    w.walls.push({
+      id: 900,
+      owner: 1,
+      box: { ...mk('wall', pile.x, 0, pile.z, 3, 1.9, 3), wallId: 900 },
+      hp: 1e9,
+      yaw: 0,
+      born: 0,
+      mined: 0,
+    });
+    w.boxes = liveBoxes(
+      FOUNDRY,
+      w.walls.map(q => q.box),
+    );
+    me.pos = v3(pile.x - 3, 0, pile.z);
+    me.infiniteLead = false;
+    let moved = 0;
+    for (let t = 0; t < HZ * 12; t++) {
+      me.lead = 20;
+      w.players[1].alive = false;
+      w.step([bot.update(w, DT), emptyInput()]);
+      moved = Math.max(moved, dist(me.pos, pile));
+    }
+    expect(moved).toBeGreaterThan(8);
+  });
 });
 
 describe('the collision grid', () => {

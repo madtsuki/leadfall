@@ -113,6 +113,8 @@ export interface Player {
   digging: boolean;
   digT: number;
   infiniteLead: boolean;
+  /** Online: out of your sight, so the server hasn't said where they are. */
+  hidden?: boolean;
 }
 
 export interface Slug {
@@ -303,6 +305,8 @@ export class World {
   private lives = 0;
   private nextId = 1;
   private respawnT = 0;
+  /** On the practice range you get better by yourself. */
+  mends = true;
 
   constructor(seed = 1, o: WorldOptions = {}) {
     this.rand = rng(seed);
@@ -501,7 +505,10 @@ export class World {
     if (top >= this.target || (this.timeLeft <= 0 && lead === 1))
       this.setPhase('matchOver', 0, this.points.indexOf(top));
   }
-  /** One team alone on the point scores a point a second. Anyone else in there stops it. */
+  /**
+   * A team alone on the point scores a point a second. With two teams anyone else in there stops it. With more, somebody
+   * nearly always is in there, so it goes to whoever has the most people on it, and stays theirs until outnumbered.
+   */
   private stepZone(z: Zone, dt: number) {
     if ((z.t -= dt) <= 0) {
       if (z.open) z.i = (z.i + 1) % (this.arena.points?.length ?? 1);
@@ -513,15 +520,24 @@ export class World {
     }
     if (!z.open) return;
     const inside = this.players.filter(p => p.alive && this.inZone(p)),
-      sides = new Set(inside.map(p => p.team)),
-      team = sides.size === 1 ? [...sides][0] : -1;
-    if (sides.size > 1 && !z.contested) this.events.push({ t: 'zone', did: 'contested', team: -1 });
+      count = Array<number>(this.teams).fill(0);
+    for (const p of inside) count[p.team]++;
+    const most = Math.max(...count),
+      top =
+        count.filter(n => n === most).length === 1
+          ? count.indexOf(most)
+          : most && count[z.team] === most
+            ? z.team
+            : -1,
+      team = this.teams > 2 || most === inside.length ? top : -1,
+      stuck = inside.length > 0 && team < 0;
+    if (stuck && !z.contested) this.events.push({ t: 'zone', did: 'contested', team: -1 });
     else if (team >= 0 && team !== z.team) this.events.push({ t: 'zone', did: 'held', team });
-    z.contested = sides.size > 1;
+    z.contested = stuck;
     z.team = team;
     if (team < 0) return;
     this.points[team] += dt;
-    for (const p of inside) this.stats[p.id].held += dt;
+    for (const p of inside) if (p.team === team) this.stats[p.id].held += dt;
   }
   /** Seconds until this player is back. */
   backIn(id: number) {
@@ -601,7 +617,7 @@ export class World {
 
   private stepPractice(dt: number) {
     const [me, target] = this.players;
-    me.hp = Math.min(100, me.hp + 20 * dt);
+    if (this.mends) me.hp = Math.min(100, me.hp + 20 * dt);
     if (!target.alive && (this.respawnT -= dt) <= 0) {
       this.players[1] = { ...this.spawn(1, 0), pos: v3((this.rand() - 0.5) * 8, 0, 9.5) };
       this.players[1].prev = copy(this.players[1].pos);
@@ -730,7 +746,7 @@ export class World {
     const s = this.stats[p.id],
       g = this.phase === 'live' ? s.guns[w.id] : null;
     if (g) g.shots++;
-    if (!this.practice || p.id !== 0) {
+    if (!p.infiniteLead) {
       p.lead -= w.perShot;
       if (g) s.leadShot += w.perShot;
     }

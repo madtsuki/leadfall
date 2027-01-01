@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { Reader, unwrap, Writer } from '../src/net/bits';
 import { readUpload, round, writeUpload } from '../src/net/commands';
 import { codec, type Entry } from '../src/net/journal';
+import { liveBoxes, turned } from '../src/sim/arena';
 import { generate } from '../src/sim/mapgen';
 import { rng } from '../src/sim/math';
 import { emptyInput } from '../src/sim/world';
@@ -320,3 +321,60 @@ describe('when things go wrong', () => {
   }, 60_000);
 });
 const DT = 1 / 120;
+
+describe('cheating', () => {
+  test('claiming never to have heard of a wall does not make it go away', () => {
+    const lab = new Lab({
+      rules: { rules: 'ffa', players: 4, respawn: 2, time: 0, target: 999 },
+      people: [0],
+      weather: near,
+    }).run(4);
+    const h = lab.host as unknown as {
+        play: (l: unknown, p: unknown, c: unknown) => void;
+        cover: () => unknown[];
+      },
+      w = lab.host.world,
+      p = w.players[0],
+      { link } = lab.seats[0];
+    const box = { ...turned(0, 0, 0, 1, 2, 0.2, 0), wallId: 777 };
+    w.walls.push({ id: 777, owner: 1, box, hp: 160, yaw: 0, born: w.time - 2, mined: 0 });
+    w.boxes = liveBoxes(
+      w.arena,
+      w.walls.map(q => q.box),
+    );
+    h.play(link, p, {
+      seq: link.done + 1,
+      life: p.life & 15,
+      view: lab.host.tick,
+      known: 0,
+      input: emptyInput(),
+    });
+    (lab.host as unknown as { actor: unknown }).actor = { p, known: link.known, human: true };
+    expect(h.cover()).toContain(w.boxes.find(b => b.wallId === 777) ?? w.walls.at(-1)!.box);
+  });
+
+  test('players out of sight are not sent, and never go missing in plain view', () => {
+    for (const [players, teams, weather] of [
+      [10, 0, { delay: 90, jitter: 15, loss: 0.02, kind: 'udp' }],
+      [20, 4, near],
+    ] as [number, number, Weather][]) {
+      const lab = new Lab({
+        rules: {
+          rules: teams ? 'kills' : 'ffa',
+          players,
+          teams: teams || players,
+          arena: generate(4, { players, teams }),
+          respawn: 2,
+          time: 0,
+          target: 999,
+        },
+        people: [0, 1, 2, 3, 4],
+        weather,
+      }).run(25);
+      const r = report(lab);
+      console.log(players, 'players:', JSON.stringify(r));
+      expect(r.hidden).toBeGreaterThan(8);
+      expect(r.missed / (lab.seats.length * 25 * 60 * players)).toBeLessThan(0.0008);
+    }
+  }, 60000);
+});

@@ -5,20 +5,25 @@ import { WEAPONS } from '../sim/config';
 import type { Player } from '../sim/world';
 
 const V = THREE.Vector3;
+/** The view the guns' own numbers were made for. */
+const USUAL = 74;
+const half = (deg: number) => Math.tan((deg * Math.PI) / 360);
 
 /** Over-the-shoulder follow camera. */
 export class Rig {
-  readonly camera = new THREE.PerspectiveCamera(74, 1, 0.05, 420);
+  /** The player's choice, in degrees from top to bottom. */
+  view = USUAL;
+  readonly camera = new THREE.PerspectiveCamera(USUAL, 1, 0.05, 420);
   shakeScale = 1;
   /** 0 to 1: how far into a scope the view is. */
   scoped = 0;
   /** View size from aiming alone, for mouse sensitivity. Speed effects must never change how the mouse feels. */
-  aimFov = 74;
+  aimFov = USUAL;
   private y = 0;
   private lift = 1.5;
   private side = 0.5;
   private back = 3;
-  private fov = 74;
+  private fov = USUAL;
   private ads = 0;
   private trauma = 0;
   private time = 0;
@@ -107,8 +112,12 @@ export class Rig {
       'YXZ',
     );
     const fast = clamp((Math.hypot(p.vel.x, p.vel.z) - 6) / 5, 0, 1);
-    this.aimFov = lerp(74, w.adsFov, this.ads);
-    this.setFov(lerp(74 + fast * 6, w.adsFov, this.ads), dt);
+    // Aiming over the shoulder magnifies as much whatever the view. A scope always shows the same.
+    const near = w.scope
+      ? w.adsFov
+      : (Math.atan((half(w.adsFov) * half(this.view)) / half(USUAL)) * 360) / Math.PI;
+    this.aimFov = lerp(this.view, near, this.ads);
+    this.setFov(lerp(this.view + fast * 6, near, this.ads), dt);
     this.fresh = false;
   }
 
@@ -138,6 +147,10 @@ export class Rig {
     this.camera.updateProjectionMatrix();
   }
 
+  /** How much bigger things look because of aiming, for the mouse. 1 when not aiming, whatever the view. */
+  get zoom() {
+    return half(this.aimFov) / half(this.view);
+  }
   /** 0 when the camera is inside the player's back, 1 at normal distance. */
   get clearance() {
     return clamp((this.back - 0.55) / 0.5, 0, 1);

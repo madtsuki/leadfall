@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'vitest';
+import { OnePool } from '../server/pool';
 import { type Conn, Rooms } from '../server/rooms';
+import { navGrid } from '../src/ai/nav';
 import { Client } from '../src/net/client';
 import { Lanes } from '../src/net/lanes';
 import { cleanName, readOptions, type ToClient, type ToServer, VERSION } from '../src/net/protocol';
@@ -13,17 +15,23 @@ const DEFAULTS = load(null, false),
 /** A server with a clock the test turns, and people on perfect connections. */
 function place() {
   let now = 1000;
-  const rooms = new Rooms(
-    async (seed, players, teams) => generate(seed, { players, teams }),
-    () => now,
-  );
-  const person = (name: string, token?: string) => {
+  const pool = new OnePool(() => now),
+    rooms = new Rooms(
+      async (seed, players, teams) => {
+        const arena = generate(seed, { players, teams });
+        return { arena, grid: navGrid(arena) };
+      },
+      () => now,
+      pool,
+    );
+  const person = (name: string, token?: string, at?: string) => {
     const got: ToClient[] = [],
       lanes = new Lanes();
     let client: Client | null = null,
       shut = false;
     const conn: Conn = {
       lanes,
+      place: at,
       close: () => (shut = true),
       say: m => {
         got.push(JSON.parse(JSON.stringify(m)));
@@ -65,7 +73,7 @@ function place() {
       }
     }
   };
-  return { rooms, person, pass };
+  return { rooms, person, pass, pool };
 }
 
 describe('rooms', () => {
@@ -147,7 +155,7 @@ describe('rooms', () => {
   });
 
   test('quick match puts people together, and goes on to another match by itself', async () => {
-    const { person, pass, rooms } = place(),
+    const { person, pass, rooms, pool } = place(),
       a = person('A');
     a.say({ t: 'quick', mode: 'duel' });
     await settle();
@@ -161,7 +169,7 @@ describe('rooms', () => {
     await settle();
     expect(rooms.rooms.size).toBe(2);
     // End the first match by hand.
-    const g = [...rooms.rooms.values()][0].match!,
+    const g = [...pool.pit.matches.values()][0].host,
       number = a.last('start')!.start.match;
     (g.world as unknown as { setPhase: (p: string, t: number, w: number) => void }).setPhase(
       'matchOver',
@@ -201,6 +209,49 @@ describe('rooms', () => {
     ])
       if (m) a.say(m as ToServer);
     expect(a.last('problem')!.what).toBe('notFound');
+  });
+
+  test('one address can not fill the server, and others still get in', () => {
+    const { person } = place(),
+      crowd = Array.from({ length: 10 }, (_, i) => person(`P${i}`, undefined, '1.1.1.1'));
+    for (const p of crowd) p.say({ t: 'create', options: DEFAULTS });
+    expect(crowd.filter(p => p.last('problem')?.what === 'busy').length).toBe(2);
+    const other = person('Zed', undefined, '2.2.2.2');
+    other.say({ t: 'create', options: DEFAULTS });
+    expect(other.room().code).toHaveLength(5);
+  });
+
+  test('a restart waits for matches being played and starts no more', async () => {
+    const { person, pass, rooms, pool } = place(),
+      a = person('A'),
+      b = person('B');
+    a.say({ t: 'create', options: DEFAULTS });
+    a.say({ t: 'begin' });
+    b.say({ t: 'create', options: DEFAULTS });
+    await settle();
+    pass(1, [a]);
+    rooms.close();
+    expect(a.last('closing')).toBeTruthy();
+    // Nothing to wait for, so they are sent to the new server at once.
+    expect(b.last('problem')!.what).toBe('restarted');
+    expect(b.shut).toBe(true);
+    const c = person('C');
+    c.say({ t: 'quick', mode: 'duel' });
+    expect(c.last('problem')!.what).toBe('restarting');
+    expect(rooms.live).toBe(1);
+    const g = [...pool.pit.matches.values()][0].host;
+    (g.world as unknown as { setPhase: (p: string, t: number, w: number) => void }).setPhase(
+      'matchOver',
+      0,
+      0,
+    );
+    pass(3, [a]);
+    expect(a.last('end')!.winner).toBe(0);
+    expect(rooms.live).toBe(0);
+    expect(pool.pit.matches.size).toBe(0);
+    expect(a.shut).toBe(false);
+    pass(16, [a]);
+    expect(a.last('problem')!.what).toBe('restarted');
   });
 
   test('an old version is told to reload', () => {

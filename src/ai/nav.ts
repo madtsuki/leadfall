@@ -8,8 +8,8 @@ interface Node {
   x: number;
   y: number;
   z: number;
-  links: { to: number; cost: number }[];
 }
+type Linked = Node & { links: { to: number; cost: number }[] };
 
 export type Nav = ReturnType<typeof buildNav>;
 const built = new WeakMap<Arena, Nav>();
@@ -22,8 +22,14 @@ export function navFor(a: Arena): Nav {
 
 /** The slow part, on its own so a server can have it worked out on another thread. */
 export interface NavGrid {
-  nodes: Node[];
-  columns: number[][];
+  /** x, y, z of each place to stand, one after the other. */
+  spots: Float32Array;
+  /** Which spots each grid square holds: square `c` has those from `first[c]` up to `first[c + 1]`. */
+  first: Int32Array;
+  /** Where each spot leads and what it costs, likewise. */
+  from: Int32Array;
+  to: Int32Array;
+  cost: Float32Array;
 }
 export const giveNav = (a: Arena, grid: NavGrid) => void built.set(a, buildNav(a, grid));
 
@@ -31,7 +37,7 @@ export function navGrid(arena: Arena): NavGrid {
   const ARENA = arena.boxes,
     HALF = arena.half,
     N = Math.floor((HALF * 2) / CELL);
-  const nodes: Node[] = [];
+  const nodes: Linked[] = [];
   const columns: number[][] = Array.from({ length: N * N }, () => []);
   const col = (ix: number, iz: number) =>
     ix < 0 || iz < 0 || ix >= N || iz >= N ? [] : columns[iz * N + ix];
@@ -100,15 +106,33 @@ export function navGrid(arena: Arena): NavGrid {
           }
         }
       }
-  return { nodes, columns };
+  // Spots are numbered square by square already, so each square's are a run.
+  const spots = new Float32Array(nodes.length * 3),
+    first = new Int32Array(N * N + 1),
+    from = new Int32Array(nodes.length + 1),
+    links = nodes.flatMap(n => n.links),
+    to = new Int32Array(links.length),
+    cost = new Float32Array(links.length);
+  columns.forEach((c, i) => (first[i + 1] = first[i] + c.length));
+  nodes.forEach((n, i) => {
+    spots.set([n.x, n.y, n.z], i * 3);
+    from[i + 1] = from[i] + n.links.length;
+  });
+  links.forEach((l, i) => {
+    to[i] = l.to;
+    cost[i] = l.cost;
+  });
+  return { spots, first, from, to, cost };
 }
 
 function buildNav(arena: Arena, grid = navGrid(arena)) {
-  const { nodes, columns } = grid,
+  const { spots, first, to, cost } = grid,
     HALF = arena.half,
-    N = Math.floor((HALF * 2) / CELL);
-  const col = (ix: number, iz: number) =>
-    ix < 0 || iz < 0 || ix >= N || iz >= N ? [] : columns[iz * N + ix];
+    N = Math.floor((HALF * 2) / CELL),
+    count = spots.length / 3;
+  const nodes: Node[] = Array.from({ length: count }, (_, i) =>
+    v3(spots[i * 3], spots[i * 3 + 1], spots[i * 3 + 2]),
+  );
   const cellOf = (v: number) => Math.floor((v + HALF) / CELL);
 
   function nearestNode(p: V3): number {
@@ -120,7 +144,9 @@ function buildNav(arena: Arena, grid = navGrid(arena)) {
     for (let r = 0; r <= 3 && bd > 6; r++) {
       for (let iz = cz - r; iz <= cz + r; iz++)
         for (let ix = cx - r; ix <= cx + r; ix++) {
-          for (const id of col(ix, iz)) {
+          if (ix < 0 || iz < 0 || ix >= N || iz >= N) continue;
+          const c = iz * N + ix;
+          for (let id = first[c]; id < first[c + 1]; id++) {
             const n = nodes[id],
               dy = p.y - n.y;
             const d = Math.hypot(n.x - p.x, n.z - p.z) + (dy < -0.5 ? 6 : Math.abs(dy) * 1.5);
@@ -139,17 +165,18 @@ function buildNav(arena: Arena, grid = navGrid(arena)) {
     return walls.some(w => overlaps(w.box, n.x, n.y + 0.1, n.z, 0.34, 1.6));
   };
 
-  const g = new Float32Array(nodes.length),
-    from = new Int32Array(nodes.length),
-    seen = new Uint8Array(nodes.length);
+  const g = new Float32Array(count),
+    from = new Int32Array(count),
+    /** Which search last set a spot's cost, and which last settled it, so nothing needs clearing between searches. */
+    set = new Int32Array(count),
+    done = new Int32Array(count);
+  let run = 0;
 
   function findPath(a: V3, b: V3, walls: Wall[]): V3[] {
     const s = nearestNode(a),
       e = nearestNode(b);
     if (s < 0 || e < 0) return [];
-    g.fill(Infinity);
-    from.fill(-1);
-    seen.fill(0);
+    run++;
     const goal = nodes[e];
     const h = (id: number) => Math.hypot(nodes[id].x - goal.x, nodes[id].z - goal.z);
     const heap: [number, number][] = [];
@@ -181,22 +208,26 @@ function buildNav(arena: Arena, grid = navGrid(arena)) {
       return top[1];
     };
     g[s] = 0;
+    from[s] = -1;
+    set[s] = run;
     push(h(s), s);
     while (heap.length) {
       const id = pop();
-      if (seen[id]) continue;
-      seen[id] = 1;
+      if (done[id] === run) continue;
+      done[id] = run;
       if (id === e) break;
-      for (const l of nodes[id].links) {
-        if (seen[l.to]) continue;
-        const c = g[id] + l.cost;
-        if (c >= g[l.to] || (walls.length && blocked(l.to, walls))) continue;
-        g[l.to] = c;
-        from[l.to] = id;
-        push(c + h(l.to), l.to);
+      for (let l = grid.from[id]; l < grid.from[id + 1]; l++) {
+        const n = to[l];
+        if (done[n] === run) continue;
+        const c = g[id] + cost[l];
+        if ((set[n] === run && c >= g[n]) || (walls.length && blocked(n, walls))) continue;
+        g[n] = c;
+        set[n] = run;
+        from[n] = id;
+        push(c + h(n), n);
       }
     }
-    if (from[e] < 0 && e !== s) return [];
+    if (done[e] !== run) return [];
     const out: V3[] = [];
     for (let id = e; id >= 0; id = from[id]) out.push(v3(nodes[id].x, nodes[id].y, nodes[id].z));
     return out.reverse();
@@ -210,8 +241,13 @@ function buildNav(arena: Arena, grid = navGrid(arena)) {
     for (let i = 1; i <= n; i++) {
       const x = a.x + ((b.x - a.x) * i) / n,
         z = a.z + ((b.z - a.z) * i) / n;
-      const id = col(cellOf(x), cellOf(z)).find(q => Math.abs(nodes[q].y - y) <= 0.45);
-      if (id === undefined || blocked(id, walls)) return false;
+      const ix = cellOf(x),
+        iz = cellOf(z);
+      if (ix < 0 || iz < 0 || ix >= N || iz >= N) return false;
+      const c = iz * N + ix;
+      let id = first[c];
+      while (id < first[c + 1] && Math.abs(nodes[id].y - y) > 0.45) id++;
+      if (id === first[c + 1] || (walls.length && blocked(id, walls))) return false;
       y = nodes[id].y;
     }
     return true;

@@ -1,3 +1,4 @@
+import { madeFor, type MapId } from '../sim/maps';
 import { HAT_COLORS, HAT_WAYS, HATS } from '../hats';
 import { CHOICES, type MatchMode, type Settings } from '../settings';
 import type { Stats } from '../sim/stats';
@@ -5,7 +6,7 @@ import type { WorldOptions } from '../sim/world';
 import type { Start } from './host';
 
 /** Goes up whenever the game and the server would no longer understand each other. */
-export const VERSION = 3;
+export const VERSION = 4;
 /** Marks a packed message among the game's own. Matches are numbered 0 to 14, so no snapshot starts this way. */
 export const PACKED = 0xff;
 /** WebSocket connections each player uses, so a lost packet holds up only some of the traffic. */
@@ -16,6 +17,7 @@ export const BREAK = 12;
 const SHARED = [
   'mode',
   'map',
+  'field',
   'ffa',
   'teams',
   'team',
@@ -67,6 +69,13 @@ export function matchRules(s: MatchOptions): { players: number; teams: number; r
   };
 }
 
+/** The hand-made map these settings ask for, or null for one that has yet to be built. */
+export function mapOf(s: MatchOptions): MapId | null {
+  if (s.mode === 'duel') return s.map === 'new' ? null : s.map;
+  const { players, teams } = matchRules(s);
+  return s.field === 'new' ? null : madeFor(players, s.mode === 'ffa' ? 0 : teams);
+}
+
 export type Look = Pick<Settings, 'hat' | 'hatColor' | 'hatWay'>;
 export const readLook = (f: Record<string, unknown> | undefined): Look => {
   const pick = <T extends string>(list: readonly T[], v: unknown) =>
@@ -111,7 +120,16 @@ export interface RoomState {
   options: MatchOptions;
 }
 export type Problem =
-  'version' | 'notFound' | 'full' | 'busy' | 'tooSmall' | 'buildFailed' | 'replaced' | 'name';
+  | 'version'
+  | 'notFound'
+  | 'full'
+  | 'busy'
+  | 'tooSmall'
+  | 'buildFailed'
+  | 'replaced'
+  | 'name'
+  | 'restarting'
+  | 'restarted';
 
 export type ToServer =
   | { t: 'hello'; v: number; name: string; look: Look; token?: string; rtc: boolean }
@@ -134,4 +152,5 @@ export type ToClient =
   | { t: 'stats'; stats: Stats[] }
   | { t: 'end'; winner: number; stats: Stats[]; next: number }
   | { t: 'problem'; what: Problem }
+  | { t: 'closing' } // the server restarts once this match is over
   | { t: 'rtc'; type?: string; sdp?: string; candidate?: string; mid?: string };

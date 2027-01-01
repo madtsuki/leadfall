@@ -126,20 +126,21 @@ describe('responsiveness', () => {
 });
 
 describe('sniper', () => {
-  it('costs 120 to forge and 10 a shot, and a scoped headshot kills', () => {
+  it('costs 100 to forge and 10 a shot, and a scoped headshot kills', () => {
     const w = live(),
       [a, b] = w.players;
+    a.lead = 99;
     run(w, 0.1, i => ({ select: i === 0 ? 'sniper' : null }));
-    expect(a.forge).toBeNull(); // 100 lead is not enough
+    expect(a.forge).toBeNull();
     a.lead = 150;
     run(w, 1.8, i => ({ select: i === 0 ? 'sniper' : null }));
     expect(a.weapon).toBe('sniper');
-    expect(a.lead).toBe(30);
+    expect(a.lead).toBe(50);
     place(w, 0, -22, 0, 21);
     place(w, 1, -22, 0, -1);
     run(w, 0.2, { ads: true, aim: headOf(b) });
     run(w, 0.1, i => ({ ads: true, aim: headOf(b), fire: i === 0 }));
-    expect(a.lead).toBe(20);
+    expect(a.lead).toBe(40);
     expect(b.alive).toBe(false);
   });
 });
