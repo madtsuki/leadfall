@@ -3,6 +3,9 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.9"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -10,7 +13,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "format": "prettier --write .",
-    "server": "vite build --config vite.server.config.ts --logLevel warn && node build/index.js",
+    "server": "vite build --config vite.server.config.ts --logLevel warn && node --env-file-if-exists=.env build/index.js",
     "start": "node build/index.js",
     "simulate": "vite build --config vite.tools.config.ts --logLevel warn && node build/tools/simulate.js",
     "build:server": "vite build --config vite.server.config.ts"

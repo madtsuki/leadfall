@@ -8,6 +8,6 @@ parentPort!.on('message', ({ id, seed, players, teams }) => {
     const arena = generate(seed, { players, teams });
     parentPort!.postMessage({ id, arena, grid: navGrid(arena) });
   } catch (e) {
-    parentPort!.postMessage({ id, error: String(e) });
+    parentPort!.postMessage({ id, error: e });
   }
 });

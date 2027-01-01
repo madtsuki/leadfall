@@ -1,70 +1,63 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { Worker } from 'node:worker_threads';
+import type { AddressInfo } from 'node:net';
 import { deflateRawSync } from 'node:zlib';
 import { WebSocket, WebSocketServer } from 'ws';
 import { Lanes, type Lane } from '../src/net/lanes';
 import { LANES, PACKED, type ToClient, type ToServer } from '../src/net/protocol';
+import { ConfigError, readConfig } from './config';
 import { files } from './files';
-import { log, meter, placeOf, readReport } from './guard';
+import { meter, placeOf, readReport } from './guard';
+import { makeLog } from './log';
+import { mapThread } from './maps';
 import { Threads } from './pool';
-import { type Conn, type MapMaker, type Plan, Rooms } from './rooms';
-import { openRtc, readyRtc } from './rtc';
+import { type Conn, Rooms } from './rooms';
+import { readyRtc, type Rtc } from './rtc';
+import { Tally } from './tally';
 import { keepTime } from './time';
 
-const PORT = Number(process.env.PORT) || 8787;
+const config = settings(),
+  log = makeLog(config.logLevel);
+const pool = new Threads(config.matchThreads, log),
+  rooms = new Rooms(mapThread(), () => performance.now(), pool, config.rooms, log),
+  openRtc = await readyRtc(config.udp, log);
 
-// ------------------------------------------------------------------ maps, on another thread
-
-let jobs = 0;
-const waiting = new Map<number, { ok: (p: Plan) => void; no: (e: Error) => void }>();
-let mapper: Worker | null = null;
-function thread() {
-  if (mapper) return mapper;
-  const w = new Worker(new URL(/* @vite-ignore */ './mapper.js', import.meta.url));
-  const fail = (e: Error) => {
-    if (mapper === w) mapper = null;
-    for (const j of waiting.values()) j.no(e);
-    waiting.clear();
-  };
-  w.on('message', (m: { id: number; error?: string } & Partial<Plan>) => {
-    const j = waiting.get(m.id);
-    waiting.delete(m.id);
-    if (!m.arena) return j?.no(new Error(m.error));
-    j?.ok({ arena: m.arena, grid: m.grid! });
-  });
-  w.on('error', fail);
-  w.on('exit', () => fail(new Error('map thread stopped')));
-  return (mapper = w);
+/** Nothing can be done with settings that make no sense, so they are said and that is all. */
+function settings() {
+  try {
+    return readConfig(process.env);
+  } catch (e) {
+    if (!(e instanceof ConfigError)) throw e;
+    makeLog('error').error('bad settings', { problems: e.problems });
+    process.exit(1);
+  }
 }
-const makeMap: MapMaker = (seed, players, teams) =>
-  new Promise((ok, no) => {
-    const id = ++jobs;
-    waiting.set(id, { ok, no });
-    thread().postMessage({ id, seed, players, teams });
-  });
-
-const pool = new Threads(),
-  rooms = new Rooms(makeMap, () => performance.now(), pool);
 
 // ------------------------------------------------------------------ the game's own files, if they are here
 
-const serve = files(process.env.STATIC ?? 'dist');
+const serve = files(config.staticDir);
 /** Crash reports taken from everyone together. */
 const reports = meter(0.5, 30);
-const web = createServer((req, res) => {
-  let path = '/';
+/** What a request asks for. An address that makes no sense counts as the front page. */
+function asked(req: IncomingMessage) {
   try {
-    path = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname);
+    const { pathname, searchParams } = new URL(req.url ?? '/', 'http://x');
+    return { path: decodeURIComponent(pathname), search: searchParams };
   } catch {
-    /* treat it as the front page */
+    return { path: '/', search: new URLSearchParams() };
   }
+}
+const web = createServer((req, res) => {
+  const { path } = asked(req);
   if (path === '/health') {
     res.setHeader('content-type', 'application/json');
     res.setHeader('cache-control', 'no-store');
     return res.end(JSON.stringify(health()));
   }
   if (path === '/report' && req.method === 'POST') return report(req, res);
-  serve(path, req, res).catch(() => res.destroy());
+  serve(path, req, res).catch(error => {
+    log.error('file not served', { path, error });
+    res.destroy();
+  });
 });
 web.headersTimeout = 10_000;
 web.requestTimeout = 15_000;
@@ -95,20 +88,14 @@ function report(req: IncomingMessage, res: ServerResponse) {
     res.statusCode = 204;
     res.end();
     const r = readReport(text);
-    if (r && reports()) log('player-crash', r);
+    if (r && reports()) log.warn('player crash', r);
   });
 }
 
 // ------------------------------------------------------------------ connections
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024, perMessageDeflate: false });
-const perPlace = new Map<string, number>();
-const MAX_EACH = Number(process.env.MAX_PER_IP) || 240;
-/** Sites whose pages may connect, such as https://example.com. Any, unless set. */
-const ORIGINS = (process.env.ALLOWED_ORIGINS ?? '')
-  .split(',')
-  .map(o => o.trim().replace(/\/+$/, ''))
-  .filter(Boolean);
+const perPlace = new Tally();
 
 /** Players waiting for their other lanes, by their secret. */
 const byToken = new Map<string, { hear: (b: Uint8Array) => void; lanes: Lanes; extra: Set<WebSocket> }>();
@@ -122,25 +109,34 @@ const bytesOf = (d: unknown) =>
   Array.isArray(d) ? new Uint8Array(Buffer.concat(d)) : new Uint8Array(d as Buffer);
 
 web.on('upgrade', (req, socket, head) => {
-  const url = new URL(req.url ?? '/', 'http://x'),
-    place = placeOf(req.socket.remoteAddress ?? '', String(req.headers['x-forwarded-for'] ?? '')),
-    n = perPlace.get(place) ?? 0;
-  if (url.pathname !== '/play' || n >= MAX_EACH) return socket.destroy();
-  if (ORIGINS.length && !ORIGINS.includes(req.headers.origin ?? '')) return socket.destroy();
+  const { path, search } = asked(req),
+    { origin = '' } = req.headers,
+    place = placeOf(
+      req.socket.remoteAddress ?? '',
+      String(req.headers['x-forwarded-for'] ?? ''),
+      config.trustProxy,
+    );
+  const refuse = (why: string, details?: object) => {
+    log.debug('connection refused', { why, ...details });
+    socket.destroy();
+  };
+  if (path !== '/play') return refuse('path', { path });
+  if (perPlace.of(place) >= config.maxPerIp) return refuse('too many from one address');
+  if (config.allowedOrigins.length && !config.allowedOrigins.includes(origin))
+    return refuse('origin', { origin });
   wss.handleUpgrade(req, socket, head, ws => {
-    perPlace.set(place, (perPlace.get(place) ?? 0) + 1);
+    perPlace.add(place);
     alive.add(ws);
-    heard.set(ws, performance.now());
-    ws.on('pong', () => heard.set(ws, performance.now()));
+    const hear = () => heard.set(ws, performance.now());
+    hear();
+    ws.on('pong', hear);
+    ws.on('message', hear);
     ws.on('error', () => ws.terminate());
     ws.on('close', () => {
       alive.delete(ws);
-      const left = (perPlace.get(place) ?? 1) - 1;
-      if (left) perPlace.set(place, left);
-      else perPlace.delete(place);
+      perPlace.drop(place);
     });
-    const lane = url.searchParams.has('lane');
-    if (lane) extraLane(ws);
+    if (search.has('lane')) extraLane(ws);
     else player(ws, place);
   });
 });
@@ -159,7 +155,7 @@ function player(ws: WebSocket, place: string) {
     talk = meter(20),
     data = meter(300);
   lanes.add(laneOf(ws));
-  let rtc: ReturnType<typeof openRtc> = null,
+  let rtc: Rtc | null = null,
     token = '';
   const conn: Conn = {
     lanes,
@@ -183,7 +179,6 @@ function player(ws: WebSocket, place: string) {
     }
   };
   ws.on('message', (d, binary) => {
-    heard.set(ws, performance.now());
     if (binary) return hear(bytesOf(d));
     if (!talk()) return;
     let m: ToServer;
@@ -198,7 +193,7 @@ function player(ws: WebSocket, place: string) {
     if (m.t === 'hello' && !token && me.token()) {
       token = me.token()!;
       byToken.set(token, { hear, lanes, extra: new Set() });
-      if (m.rtc)
+      if (m.rtc && openRtc)
         rtc = openRtc(
           s => conn.say({ t: 'rtc', ...s }),
           hear,
@@ -220,7 +215,6 @@ function extraLane(ws: WebSocket) {
   const timer = setTimeout(() => ws.terminate(), 5000);
   let whose: ReturnType<typeof byToken.get>;
   ws.on('message', (d, binary) => {
-    heard.set(ws, performance.now());
     if (whose) return binary ? whose.hear(bytesOf(d)) : undefined;
     whose = binary ? undefined : byToken.get(String(d));
     clearTimeout(timer);
@@ -242,26 +236,35 @@ function extraLane(ws: WebSocket) {
 keepTime(() => rooms.run());
 setInterval(() => rooms.tend(), 250);
 // Something to look back at when a host says it was slow.
-setInterval(() => rooms.people && log('load', health()), 60_000);
+setInterval(() => rooms.people && log.info('load', health()), 60_000);
 
-process.on('uncaughtException', e => log('crash', { error: String(e.stack ?? e) }));
-process.on('unhandledRejection', e => log('crash', { error: String((e as Error)?.stack ?? e) }));
-const udp = await readyRtc();
-web.listen(PORT, () => log('ready', { port: PORT, udp: udp ? process.env.UDP_PORT : undefined }));
+// One player's bad luck must not end everyone else's match, so it carries on.
+for (const sort of ['uncaughtException', 'unhandledRejection'])
+  process.on(sort, error => log.error('crash', { error }));
+web.on('error', error => {
+  // Such as a port already in use. Without it there is no server.
+  log.error('web server failed', { error });
+  process.exit(1);
+});
+web.listen(config.port, () =>
+  log.info('ready', {
+    ...config,
+    // As they turned out, which may not be as they were set.
+    port: (web.address() as AddressInfo).port,
+    udp: openRtc ? config.udp : null,
+  }),
+);
 
-/**
- * A host stops the old server when a new one is up. Matches being played get to finish, for as long as the host allows
- * before it cuts the power: Railway says how long in its own setting.
- */
-const host = Number(process.env.RAILWAY_DEPLOYMENT_DRAINING_SECONDS),
-  patience = Number(process.env.DRAIN_SECONDS) || (host > 5 ? host - 3 : 600);
+/** A host stops the old server when a new one is up. Matches being played get to finish, for as long as it allows. */
 process.on('SIGTERM', () => {
   if (rooms.closing) return;
-  log('closing', { matches: rooms.live, patience });
+  log.info('closing', { matches: rooms.live, drainSeconds: config.drainSeconds });
   rooms.close();
-  const end = performance.now() + patience * 1000;
-  setInterval(() => {
+  const end = performance.now() + config.drainSeconds * 1000;
+  const done = setInterval(() => {
     if (rooms.people && performance.now() < end) return;
+    clearInterval(done);
+    log.info('closed', { playersLeft: rooms.people });
     rooms.goodbye();
     // A moment for the last words to get out.
     setTimeout(() => process.exit(0), 300);

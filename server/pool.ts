@@ -1,5 +1,5 @@
-import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
+import type { Log } from './log';
 import { type FromPit, Pit, type ToPit } from './pit';
 
 /** Somewhere matches are played. */
@@ -50,8 +50,8 @@ export class Threads implements Pool {
   hear: Pool['hear'] = () => {};
   private rings: (Ring & { new: { cost: number; at: number }[]; matches: Set<number> })[] = [];
   constructor(
-    private most = Number(process.env.MATCH_THREADS) ||
-      (process.platform === 'win32' ? 2 : Math.min(8, Math.max(1, availableParallelism() - 1))),
+    private most: number,
+    private log: Log,
   ) {}
 
   private busy(r: Threads['rings'][number]) {
@@ -97,13 +97,15 @@ export class Threads implements Pool {
       if (m.t === 'load') ring.load = m.load;
       else this.hear(m, ring);
     });
-    w.on('error', e => console.error(JSON.stringify({ at: 'thread', error: String(e.stack ?? e) })));
+    w.on('error', e => this.log.error('match thread crashed', { error: e }));
     // Whatever it was playing is over. The next match starts a new one.
     w.on('exit', () => {
       this.rings = this.rings.filter(r => r !== ring);
-      for (const id of ring.matches) this.hear({ t: 'broke', id }, ring);
+      for (const id of ring.matches)
+        this.hear({ t: 'broke', id, error: new Error('match thread stopped') }, ring);
     });
     this.rings.push(ring);
+    this.log.debug('match thread started', { threads: this.rings.length });
     return ring;
   }
 }

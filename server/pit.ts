@@ -35,7 +35,7 @@ export type FromPit =
   | { t: 'snaps'; list: Snap[] }
   | { t: 'stats'; id: number; who: number; stats: Stats[] }
   | { t: 'end'; id: number; winner: number; stats: Stats[] }
-  | { t: 'broke'; id: number }
+  | { t: 'broke'; id: number; error: Error }
   | { t: 'load'; load: number };
 /** Match, player, snapshot number, and the snapshot. */
 export type Snap = [id: number, who: number, n: number, b: Uint8Array];
@@ -147,9 +147,8 @@ export class Pit {
         next = Math.min(next, g.due);
       } catch (e) {
         // One broken match must not take the others down with it.
-        console.error(JSON.stringify({ at: 'match', id, error: String((e as Error)?.stack ?? e) }));
         this.matches.delete(id);
-        this.say({ t: 'broke', id });
+        this.say({ t: 'broke', id, error: e as Error });
       }
     }
     if (this.snaps.length) {

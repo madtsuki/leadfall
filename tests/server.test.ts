@@ -4,21 +4,103 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { ConfigError, readConfig } from '../server/config';
 import { files } from '../server/files';
 import { meter, placeOf, readReport } from '../server/guard';
+import { makeLog } from '../server/log';
+import { Tally } from '../server/tally';
+
+describe('settings', () => {
+  test('left out or empty, each has a default', () => {
+    const c = readConfig({ PORT: '', MAX_ROOMS: ' ' });
+    expect(c).toMatchObject({
+      port: 8787,
+      staticDir: 'dist',
+      logLevel: 'info',
+      trustProxy: 'auto',
+      udp: null,
+    });
+    expect(c).toMatchObject({ maxPerIp: 240, rooms: { max: 500, perIp: 8 }, drainSeconds: 600 });
+    expect(c.allowedOrigins).toEqual([]);
+    expect(c.matchThreads).toBeGreaterThan(0);
+  });
+  test('are read from the environment', () => {
+    const c = readConfig({
+      PORT: '9000',
+      LOG_LEVEL: 'debug',
+      TRUST_PROXY: '1',
+      ALLOWED_ORIGINS: 'https://a.example/, https://B.example',
+      UDP_PORT: '40000',
+      UDP_IP: '203.0.113.9',
+    });
+    expect(c).toMatchObject({ port: 9000, logLevel: 'debug', trustProxy: 'always' });
+    expect(c.allowedOrigins).toEqual(['https://a.example', 'https://b.example']);
+    expect(c.udp).toEqual({ port: 40000, ip: '203.0.113.9' });
+  });
+  test('matches finish just inside the time the host allows, unless told otherwise', () => {
+    const host = { RAILWAY_DEPLOYMENT_DRAINING_SECONDS: '120' };
+    expect(readConfig(host).drainSeconds).toBe(117);
+    expect(readConfig({ ...host, DRAIN_SECONDS: '0' }).drainSeconds).toBe(0);
+  });
+  test('that make no sense are all named at once', () => {
+    const bad = {
+      PORT: '99999',
+      MAX_ROOMS: '-1',
+      MATCH_THREADS: '1.5',
+      TRUST_PROXY: 'toString',
+      LOG_LEVEL: 'loud',
+      ALLOWED_ORIGINS: 'example.com',
+      UDP_IP: 'my-host',
+    };
+    let e: unknown;
+    try {
+      readConfig(bad);
+    } catch (x) {
+      e = x;
+    }
+    expect(e).toBeInstanceOf(ConfigError);
+    const { problems } = e as ConfigError;
+    expect(problems.length).toBe(Object.keys(bad).length);
+    for (const name of Object.keys(bad)) expect(problems.some(p => p.startsWith(name))).toBe(true);
+  });
+});
+
+test('the log is a line of JSON for each event, from the level asked for', () => {
+  const lines: string[] = [],
+    log = makeLog('warn', l => lines.push(l));
+  log.info('ready');
+  log.error('crash', { error: new Error('a\nb'), match: 3 });
+  expect(lines.length).toBe(1);
+  expect(lines[0]).not.toContain('\n');
+  const said = JSON.parse(lines[0]);
+  expect(said).toMatchObject({ level: 'error', message: 'crash', match: 3 });
+  expect(said.error).toContain('Error: a\nb');
+  expect(Date.parse(said.time)).not.toBeNaN();
+});
+
+test('a tally forgets what is back at none', () => {
+  const t = new Tally();
+  t.add('a');
+  t.add('a');
+  t.drop('a');
+  expect([t.of('a'), t.of('b')]).toEqual([1, 0]);
+  t.drop('a');
+  t.drop('a');
+  expect(t.of('a')).toBe(0);
+});
 
 describe('who a connection is from', () => {
   test('a forwarded address counts only when a proxy passed it on', () => {
-    expect(placeOf('203.0.113.9', '1.2.3.4', undefined)).toBe('203.0.113.9');
-    expect(placeOf('::ffff:100.64.0.2', '9.9.9.9, 1.2.3.4', undefined)).toBe('1.2.3.4');
-    expect(placeOf('10.0.0.1', 'nonsense', undefined)).toBe('10.0.0.1');
-    expect(placeOf('10.0.0.1', '1.2.3.4', '0')).toBe('10.0.0.1');
-    expect(placeOf('203.0.113.9', '1.2.3.4', '1')).toBe('1.2.3.4');
+    expect(placeOf('203.0.113.9', '1.2.3.4', 'auto')).toBe('203.0.113.9');
+    expect(placeOf('::ffff:100.64.0.2', '9.9.9.9, 1.2.3.4', 'auto')).toBe('1.2.3.4');
+    expect(placeOf('10.0.0.1', 'nonsense', 'auto')).toBe('10.0.0.1');
+    expect(placeOf('10.0.0.1', '1.2.3.4', 'never')).toBe('10.0.0.1');
+    expect(placeOf('203.0.113.9', '1.2.3.4', 'always')).toBe('1.2.3.4');
   });
   test('one home on IPv6 is one place', () => {
-    const a = placeOf('2001:db8:1:2:aaaa::1', '', undefined);
-    expect(placeOf('2001:0db8:1:2::9', '', undefined)).toBe(a);
-    expect(placeOf('2001:db8:1:3::1', '', undefined)).not.toBe(a);
+    const a = placeOf('2001:db8:1:2:aaaa::1', '', 'auto');
+    expect(placeOf('2001:0db8:1:2::9', '', 'auto')).toBe(a);
+    expect(placeOf('2001:db8:1:3::1', '', 'auto')).not.toBe(a);
   });
 });
 

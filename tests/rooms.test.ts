@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'vitest';
+import { readConfig } from '../server/config';
+import { makeLog } from '../server/log';
 import { OnePool } from '../server/pool';
 import { type Conn, Rooms } from '../server/rooms';
 import { navGrid } from '../src/ai/nav';
@@ -23,6 +25,8 @@ function place() {
       },
       () => now,
       pool,
+      readConfig({}).rooms,
+      makeLog('error'),
     );
   const person = (name: string, token?: string, at?: string) => {
     const got: ToClient[] = [],

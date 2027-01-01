@@ -1,4 +1,5 @@
 import { isIP } from 'node:net';
+import type { TrustProxy } from './config';
 
 /** An address on a private network, where a host's own proxy lives. */
 export function inside(ip: string) {
@@ -21,9 +22,9 @@ export function inside(ip: string) {
  * Who a connection is from. Behind a host's proxy everyone seems to come from the same place, and the last address it
  * adds is the real one. Anyone can write that header themselves, so it only counts when a proxy is what connected.
  */
-export function placeOf(socket: string, forwarded: string | undefined, trust = process.env.TRUST_PROXY) {
+export function placeOf(socket: string, forwarded: string | undefined, trust: TrustProxy) {
   const last = (forwarded ?? '').split(',').pop()!.trim(),
-    believe = trust === '1' || (trust !== '0' && inside(socket));
+    believe = trust === 'always' || (trust === 'auto' && inside(socket));
   let ip = believe && isIP(last) ? last : socket;
   ip = ip.replace(/^::ffff:/i, '');
   // One home gets a whole block of these, so it counts as one address.
@@ -53,10 +54,6 @@ export function meter(perSecond: number, most = perSecond * 2) {
     return true;
   };
 }
-
-/** One line for the host's log. */
-export const log = (at: string, more: object = {}) =>
-  console.log(JSON.stringify({ time: new Date().toISOString(), at, ...more }));
 
 /** What a page may say about a crash. Nothing about who is playing is asked for, and anything odd is cut. */
 export function readReport(text: string) {

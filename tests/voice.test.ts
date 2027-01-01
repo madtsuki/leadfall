@@ -1,4 +1,6 @@
 import { expect, test } from 'vitest';
+import { readConfig } from '../server/config';
+import { makeLog } from '../server/log';
 import { OnePool } from '../server/pool';
 import { type Conn, Rooms } from '../server/rooms';
 import { navGrid } from '../src/ai/nav';
@@ -82,6 +84,8 @@ test('the server passes speech only to those near, willing and not muting', asyn
       },
       () => now,
       pool,
+      readConfig({}).rooms,
+      makeLog('error'),
     ),
     look = load(null, false);
   const person = (name: string) => {

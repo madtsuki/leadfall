@@ -33,10 +33,16 @@ static files with relative paths, so it works at the top of a site, in a folder,
 Sites like itch.io only host files, so online play needs one Node server running somewhere else:
 `npm ci`, `npm run build`, `npm run build:server`, then `npm start`. It also serves the game itself from `dist/`.
 
+All of its settings are environment variables, read and checked once in `server/config.ts`. Each is optional. One that
+makes no sense stops the server from starting, and the log names every such setting. On your own machine, copy
+`.env.example` to `.env` for `npm run server`; `npm start` only reads the real environment.
+
 | Setting            | Where              | What it does                                                                                               |
 | ------------------ | ------------------ | ---------------------------------------------------------------------------------------------------------- |
 | `VITE_SERVER_URL`  | building the game  | Where the match server is, such as `wss://play.example.com`. Needed when the game is hosted somewhere else |
-| `PORT`             | running the server | Web port. Most hosts set it themselves                                                                     |
+| `PORT`             | running the server | Web port (8787). Most hosts set it themselves                                                              |
+| `STATIC`           | running the server | Folder with the built game (`dist`)                                                                        |
+| `LOG_LEVEL`        | running the server | The least that is logged: `debug`, `info`, `warn` or `error` (`info`)                                      |
 | `UDP_PORT`         | running the server | Turns UDP on, through this one port, which must be open to the internet. Without it, WebSocket only        |
 | `UDP_IP`           | running the server | The server's public IP address, if the machine doesn't have it itself. Most cloud machines don't           |
 | `MAX_PER_IP`       | running the server | Connections allowed from one address (240). Each player uses six                                           |
@@ -45,7 +51,7 @@ Sites like itch.io only host files, so online play needs one Node server running
 | `MATCH_THREADS`    | running the server | Threads that play the matches. One fewer than the processor has, up to 8 (2 on Windows)                    |
 | `TRUST_PROXY`      | running the server | Whether to take a player's address from the proxy in front: `1` always, `0` never. Worked out if left out  |
 | `ALLOWED_ORIGINS`  | running the server | Sites whose pages may connect, separated by commas. Any, if left out                                       |
-| `DRAIN_SECONDS`    | running the server | How long matches get to finish when the server is told to stop                                             |
+| `DRAIN_SECONDS`    | running the server | How long matches get to finish when the server is told to stop (600, or just inside what Railway allows)   |
 
 A page on `https` can only reach a server on `wss`, and browsers only allow the microphone on `https` or `localhost`.
 
@@ -55,6 +61,12 @@ matches are refused and running ones stay smooth.
 Told to stop (`SIGTERM`), the server takes no new matches, tells everyone, and lets running ones finish. The host has to
 wait for that: on Railway set
 `RAILWAY_DEPLOYMENT_DRAINING_SECONDS`, and the server finishes just inside it.
+
+The log goes to standard output, one line of JSON for each event with `time`, `level`, `message` and details, for the host
+to collect. `debug` adds each match and every refused connection.
+
+Rooms and matches live in the memory of one server, and nothing is kept on disk. Two servers don't know each other's
+rooms, so grow with `MATCH_THREADS` and a bigger machine, not with more copies behind one address.
 
 Crashes in a player's browser are sent to `/report` and written to the server's log: the error and the browser, no names.
 

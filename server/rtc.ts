@@ -1,4 +1,6 @@
 import type { Lane } from '../src/net/lanes';
+import type { Udp } from './config';
+import type { Log } from './log';
 
 interface Signal {
   type?: string;
@@ -7,41 +9,40 @@ interface Signal {
   mid?: string;
 }
 type Lib = typeof import('node-datachannel');
-let lib: Lib | null = null;
+/** Opens UDP to one player. */
+export type OpenRtc = (...to: Parameters<typeof open> extends [Lib, Udp, ...infer R] ? R : never) => Rtc;
+export type Rtc = ReturnType<typeof open>;
 
-/** UDP to browsers, through WebRTC. Every player shares one port. Off unless UDP_PORT is set. */
-const PORT = Number(process.env.UDP_PORT) || 0,
-  /** The address players reach this machine at, when it doesn't know that itself. Most cloud machines don't. */
-  IP = process.env.UDP_IP ?? '';
-
-export async function readyRtc() {
-  if (!PORT) return false;
+/** UDP to browsers, through WebRTC. Every player shares one port. Null when it is off, or can't be used here. */
+export async function readyRtc(udp: Udp | null, log: Log): Promise<OpenRtc | null> {
+  if (!udp) return null;
   try {
-    lib = await import('node-datachannel');
-    return true;
-  } catch (e) {
-    console.error('UDP is not available here, using WebSocket only.', e);
-    return false;
+    const lib = await import('node-datachannel');
+    return (...to) => open(lib, udp, ...to);
+  } catch (error) {
+    log.warn('udp unavailable, using WebSocket only', { error });
+    return null;
   }
 }
 
-export function openRtc(
+function open(
+  lib: Lib,
+  { port, ip }: Udp,
   say: (s: Signal) => void,
   hear: (b: Uint8Array) => void,
   opened: (lane: Lane) => void,
   closed: (lane: Lane) => void,
 ) {
-  if (!lib) return null;
   const pc = new lib.PeerConnection('player', {
     iceServers: [],
     enableIceUdpMux: true,
-    portRangeBegin: PORT,
-    portRangeEnd: PORT,
+    portRangeBegin: port,
+    portRangeEnd: port,
     maxMessageSize: 16384,
   });
-  pc.onLocalDescription((sdp, type) => say({ sdp: strip(sdp), type }));
+  pc.onLocalDescription((sdp, type) => say({ sdp: strip(sdp, ip), type }));
   pc.onLocalCandidate((candidate, mid) => {
-    const c = address(candidate);
+    const c = address(candidate, ip);
     if (c) say({ candidate: c, mid });
   });
   const ch = pc.createDataChannel('game', { unordered: true, maxRetransmits: 0 });
@@ -97,18 +98,19 @@ export function openRtc(
 }
 
 /** Candidates are sent one by one, each with the address players can really reach. */
-const strip = (sdp: string) =>
-  IP
-    ? sdp
-        .split('\r\n')
-        .filter(l => !l.startsWith('a=candidate') || address(l.slice(2)))
-        .map(l => (l.startsWith('a=candidate') ? `a=${address(l.slice(2))}` : l))
-        .join('\r\n')
-    : sdp;
-function address(c: string) {
-  if (!IP) return c;
+const strip = (sdp: string, ip: string) =>
+  sdp
+    .split('\r\n')
+    .flatMap(l => {
+      if (!l.startsWith('a=candidate')) return l;
+      const c = address(l.slice(2), ip);
+      return c ? `a=${c}` : [];
+    })
+    .join('\r\n');
+function address(c: string, ip: string) {
+  if (!ip) return c;
   const part = c.split(' ');
   if (part[7] !== 'host' || part[4].includes(':')) return null;
-  part[4] = IP;
+  part[4] = ip;
   return part.join(' ');
 }
