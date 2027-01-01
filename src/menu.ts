@@ -247,6 +247,8 @@ function rulesOf(s: MatchOptions, changed: (o: Partial<MatchOptions>) => void) {
   return Object.assign(root, { paint });
 }
 
+/** Milliseconds a panel after a match takes nothing: at least, since the last press, and at most. */
+const SETTLE = { least: 1000, quiet: 600, most: 3000 };
 /** Pages can't open or link to this address, so the player has to paste it. Only Chrome and Edge have one. */
 const RESTART = /Edg\//.test(navigator.userAgent)
   ? 'edge://restart'
@@ -278,6 +280,8 @@ export class Menus {
         this.closeSheet();
       }
     });
+    for (const t of ['keydown', 'pointerdown'] as const)
+      addEventListener(t, () => this.stir(), { capture: true });
     const b = el(
       `<button class="btn full" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 2H2v5M13 2h5v5M7 18H2v-5M13 18h5v-5"/></svg></button>`,
     );
@@ -319,7 +323,8 @@ export class Menus {
     return w < innerWidth * 0.6 ? w : 0;
   }
 
-  private show(html: string, focus: string, acts: Record<string, () => void>) {
+  /** `focus`: the button that has the keyboard from the start, or null when players may still be fighting. */
+  private show(html: string, focus: string | null, acts: Record<string, () => void>) {
     this.closeSheet(false);
     const s = el(html);
     for (const [q, f] of Object.entries(acts))
@@ -329,8 +334,35 @@ export class Menus {
       });
     this.side = s;
     this.root.replaceChildren(s);
-    s.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true });
+    if (focus) s.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true });
+    else this.settle(s);
     return s;
+  }
+
+  /**
+   * For panels that come up in the middle of a fight. They take nothing until the keys from it have gone quiet, and
+   * then no button has the focus, so a jump or a shot too many never starts the next match.
+   */
+  private settle(s: HTMLElement) {
+    const from = performance.now();
+    this.stirred = from;
+    s.inert = true;
+    s.tabIndex = -1;
+    s.classList.add('settling');
+    const wait = window.setInterval(() => {
+      const now = performance.now(),
+        ready = now - from > SETTLE.least && now - this.stirred > SETTLE.quiet;
+      if (s.isConnected && !ready && now - from < SETTLE.most) return;
+      clearInterval(wait);
+      s.inert = false;
+      s.classList.remove('settling');
+      if (s.isConnected) s.focus({ preventScroll: true });
+    }, 50);
+  }
+  private stirred = 0;
+  /** Something was pressed. */
+  stir() {
+    this.stirred = performance.now();
   }
 
   /** What can be played with has changed: the first screen may say so. */
@@ -689,7 +721,7 @@ export class Menus {
             ? `<p class="waiting" role="timer">${fill(S.nextIn, { n: left() })}</p>`
             : `<button class="btn main" id="go">${S.backToRoom}</button>`
         }<div class="pair"><button class="btn" id="stats">${S.matchStats}</button><button class="btn" id="leave">${S.leave}</button></div></div></div>`,
-      after.next ? '#stats' : '#go',
+      null,
       { '#go': after.go, '#stats': () => this.openStats(r.stats), '#leave': this.on.leave },
     );
     if (!after.next) return;
@@ -704,7 +736,7 @@ export class Menus {
     this.show(
       `<div class="side" role="dialog" aria-modal="true" aria-label="${r.title}">${this.report(r)}
         <form class="stack"><button class="btn main play" type="submit"><i></i><span>${S.rematch}</span></button><div class="pair"><button class="btn" type="button" id="stats">${S.matchStats}</button><button class="btn" type="button" id="leave">${S.menu}</button></div><p class="problem" role="alert"></p></form></div>`,
-      '.play',
+      null,
       { '#stats': () => this.openStats(r.stats), '#leave': this.on.leave },
     )
       .querySelector('.play')!
@@ -720,7 +752,7 @@ export class Menus {
     this.show(
       `<div class="side" role="dialog" aria-modal="true" aria-label="${S.taughtTitle}"><header><h2>${S.taughtTitle}</h2><p>${S.taughtNote}</p></header>
         <div class="stack"><button class="btn main" id="duel">${S.taughtDuel}</button><div class="pair"><button class="btn" id="go">${S.taughtStay}</button><button class="btn" id="leave">${S.menu}</button></div></div></div>`,
-      '#duel',
+      null,
       { '#duel': duel, '#go': stay, '#leave': this.on.leave },
     );
   }

@@ -1,9 +1,21 @@
 import type { V3 } from '../sim/math';
 import { clamp, damp, dist, lerp, v3 } from '../sim/math';
-import type { World } from '../sim/world';
+import type { Player, World } from '../sim/world';
 
 /** How long the camera stays with one fight before it may leave for a better one, in seconds. */
 const STAY = 6;
+
+/**
+ * Who you see once you are out: a teammate still in it, or anyone once your whole team is out and the others play on.
+ * Stays with `last` while it can.
+ */
+export function toWatch(w: World, last: number): Player | undefined {
+  const me = w.players[0],
+    mates = w.players.filter(p => p.team === me.team),
+    out = w.teams > 2 && mates.every(p => !p.alive && (!w.comesBack || w.outOf(p.id))),
+    up = (out ? w.players : mates).filter(p => p.alive && !p.hidden);
+  return up.find(p => p.id === last) ?? up[0];
+}
 
 /** Decides what the menu's camera looks at: wherever the match is being decided, without darting about. */
 export class Onlooker {

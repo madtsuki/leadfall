@@ -4,7 +4,7 @@ import { Sound } from './audio';
 import { type Cast, Hud, type Tag, type Spot } from './hud';
 import { Controls } from './input';
 import { Rig } from './render/camera';
-import { Onlooker } from './render/onlooker';
+import { Onlooker, toWatch } from './render/onlooker';
 import { Effects } from './render/effects';
 import { COLOR, Stage } from './render/scene';
 import { Stickman } from './render/stickman';
@@ -186,6 +186,7 @@ controls.onPad = (code, down) => {
     return;
   }
   if (!down) return;
+  menus.stir();
   sound.start();
   if (code === 'Pad9' && paused && !ended) return resume();
   padMenu(overlay, code);
@@ -1114,15 +1115,13 @@ function tick(real: number) {
     rig.follow(me, shown[0], controls.yaw, controls.pitch, world.boxes, dt);
     men[0].setOpacity(rig.clearance * (me.safe > 0 ? 0.55 : 1));
   } else {
-    // Watch your own fall, then a teammate who is still in it.
+    // Watch your own fall, then somebody who is still in it.
     deadFor += dt;
     if (fell && deadFor > 0.45) startFilm();
     const alone = world.solo && world.players.length > 2,
       mate =
         (mode === 'teams' || alone) && !film && deadFor > 1.8 && (!world.comesBack || world.outOf(0))
-          ? // On your own there is nobody left on your side: stay with one of the others until they go down.
-            (world.players.find(p => p.id === watched && p.alive && !p.hidden && alone) ??
-            world.players.find(p => p.alive && !p.hidden && (alone || p.team === me.team)))
+          ? toWatch(world, watched)
           : undefined;
     watched = mate?.id ?? -1;
     if (!film && !mate && drowned) rig.watch(men[0].joints[2], dt);

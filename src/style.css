@@ -348,6 +348,16 @@ fieldset {
 .btn:active {
   background: #c7b698;
 }
+/* Just after a match, while the keys from it are still going. */
+.side .stack {
+  transition: opacity 0.2s;
+}
+.side.settling .stack {
+  opacity: 0.4;
+}
+.side[tabindex='-1']:focus {
+  outline: none;
+}
 .btn.main {
   position: relative;
   overflow: hidden;

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Bot, dealStyles, SKILLS } from '../src/ai/bot';
 import { navFor } from '../src/ai/nav';
 import { DT, FLAG, ROUND, ZONE } from '../src/sim/config';
+import { toWatch } from '../src/render/onlooker';
 import { generate } from '../src/sim/mapgen';
 import { madeFor, MAPS } from '../src/sim/maps';
 import { copy, v3 } from '../src/sim/math';
@@ -31,6 +32,33 @@ const down = (w: World, v: number, by: number) => {
 const wait = (w: World, s: number) => {
   for (let t = 0; t < s; t += DT) idle(w);
 };
+
+describe('who you watch once you are out', () => {
+  const three = generate(3, { players: 6, teams: 3 });
+  it('is a teammate first, then anyone still in it, until they go down', () => {
+    const w = start({ players: 6, teams: 3, arena: three });
+    down(w, 0, 2);
+    expect(toWatch(w, -1)?.id).toBe(1);
+    down(w, 1, 2);
+    expect(w.phase).toBe('live');
+    expect(toWatch(w, 1)?.id).toBe(2);
+    expect(toWatch(w, 4)?.id).toBe(4);
+    down(w, 2, 4);
+    expect(toWatch(w, 2)?.id).toBe(3);
+  });
+  it('is nobody else while a teammate is only waiting to come back', () => {
+    const w = start({ rules: 'kills', lives: 2, respawn: 3, target: 50, players: 6, teams: 3, arena: three });
+    for (const i of [0, 1]) down(w, i, 2);
+    expect(toWatch(w, -1)).toBeUndefined();
+  });
+  it('is anyone once the whole team has used its only life', () => {
+    const w = start({ rules: 'kills', lives: 1, respawn: 3, target: 50, players: 6, teams: 3, arena: three });
+    for (const i of [0, 1]) down(w, i, 2);
+    idle(w);
+    expect(w.phase).toBe('live');
+    expect(toWatch(w, -1)?.id).toBe(2);
+  });
+});
 
 describe('team kills', () => {
   it('adds up the team, brings you back, and ends at the target', () => {
