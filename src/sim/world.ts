@@ -1082,6 +1082,17 @@ export class World {
       return;
     }
     this.events.push({ t: 'swing', p: p.id, hit: true, end: null });
+    // Step into it, so the blow looks as near as it was and the next one is in reach too.
+    const lx = at.x - from.x,
+      lz = at.z - from.z,
+      gap = Math.hypot(lx, lz);
+    if (p.grounded && !p.sliding && gap > MELEE.lunge) {
+      const more = MOVE.sprint * this.weight(p) - (p.vel.x * lx + p.vel.z * lz) / gap;
+      if (more > 0) {
+        p.vel.x += (lx / gap) * more;
+        p.vel.z += (lz / gap) * more;
+      }
+    }
     const dir = near > 0.01 ? norm(sub(at, from)) : ahead,
       dealt = this.damage(foe, p.id, MELEE.damage, false, add(at, dir, -0.2), dir, MELEE.push, 'melee');
     if (!g || !dealt) return;

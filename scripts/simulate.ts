@@ -200,6 +200,8 @@ function play(r: Row, seed: number): Sums {
   if (r.players === 2 && styleOf(0) !== styleOf(1)) for (const i of [0, 1]) plus(`sp_${styleOf(i)}`);
   for (const q of w.stats) {
     plus('healed', q.healed);
+    plus('shots_melee', q.melee.shots);
+    plus('hits_melee', q.melee.hits);
     plus('shot', q.leadShot);
     plus('guns', q.leadGuns);
     plus('wallLead', q.leadWalls);
@@ -277,6 +279,8 @@ function read(s: Sums, teams: number) {
     out[`acc_${g}`] = per(s[`hits_${g}`], s[`shots_${g}`]);
   }
   out.k_melee = per(s.kill_melee, kills);
+  out.acc_melee = per(s.hits_melee, s.shots_melee);
+  out.blows = per(s.shots_melee, kills);
   for (const k of Object.keys(STYLES)) out[`kd_${k}`] = per(s[`sk_${k}`], s[`sd_${k}`]);
   return out;
 }
@@ -317,6 +321,8 @@ const SHOWN = [
   'k_shotgun',
   'k_sniper',
   'k_melee',
+  'acc_melee',
+  'blows',
   'kd_rusher',
   'kd_marksman',
   'kd_builder',
@@ -345,6 +351,7 @@ const SHARE = new Set([
   'k_shotgun',
   'k_sniper',
   'k_melee',
+  'acc_melee',
 ]);
 const show = (k: string, v: number | undefined) =>
   v === undefined

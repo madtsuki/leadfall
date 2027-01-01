@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { FOUNDRY, liveBoxes, mk } from '../src/sim/arena';
-import { HZ, LEAD, MELEE, WEAPONS, type WeaponId } from '../src/sim/config';
+import { Bot, type Skill, SKILLS } from '../src/ai/bot';
+import { HZ, LEAD, MELEE, MOVE, WEAPONS, type WeaponId } from '../src/sim/config';
 import { v3 } from '../src/sim/math';
 import { addMatch, loadCareer, shotsOf } from '../src/sim/stats';
 import { emptyInput, type Ev, type Input, World } from '../src/sim/world';
@@ -51,6 +52,48 @@ describe('melee', () => {
       expect(count(seen, 'hit')).toBe(0);
       expect(w.players[1].hp).toBe(100);
     }
+  });
+  it('carries you in when it lands from a distance, no faster than a sprint, and not when it misses', () => {
+    const moved = (gap: number) => {
+      const w = pair(gap);
+      act(w, { melee: true }, 0.25);
+      return -w.players[0].pos.z;
+    };
+    expect(moved(MELEE.reach - 0.1)).toBeGreaterThan(0.2);
+    expect(moved(MELEE.reach - 0.1)).toBeLessThan(MELEE.reach - MELEE.lunge);
+    expect(moved(MELEE.lunge - 0.1)).toBeCloseTo(0);
+    expect(moved(MELEE.reach + 0.3)).toBeCloseTo(0);
+    const w = pair(MELEE.reach - 0.1);
+    w.players[0].vel = v3(0, 0, -MOVE.sprint);
+    act(w, { melee: true, mz: 1, sprint: true });
+    expect(Math.hypot(w.players[0].vel.x, w.players[0].vel.z)).toBeLessThanOrEqual(MOVE.sprint + 1e-6);
+  });
+  it('can be missed by bots, the better ones less', () => {
+    const rate = (skill: Skill) => {
+      let shots = 0,
+        hits = 0;
+      for (let seed = 1; seed <= 40; seed++) {
+        const w = pair(3),
+          bot = new Bot(0, skill, seed),
+          foe = w.players[1];
+        w.players[0].weapon = 'pistol';
+        for (let t = 0; t < 6 * HZ; t++) {
+          w.players[0].hp = foe.hp = 100;
+          w.players[0].lead = 0;
+          // In and out of reach, as someone fighting up close is.
+          foe.pos = v3(w.players[0].pos.x, 0, w.players[0].pos.z - 2.1 - 0.9 * Math.sin((t / HZ) * 5));
+          w.step([bot.update(w, 1 / HZ), emptyInput()]);
+          w.events = [];
+        }
+        shots += w.stats[0].melee.shots;
+        hits += w.stats[0].melee.hits;
+      }
+      expect(shots).toBeGreaterThan(40);
+      return hits / shots;
+    };
+    const [easy, hard] = [rate(SKILLS.easy), rate(SKILLS.hard)];
+    expect(easy).toBeLessThan(0.85);
+    expect(hard).toBeGreaterThan(easy);
   });
   it('held down, lands again and again until it kills, and the kill says how it was made', () => {
     const w = pair(1),

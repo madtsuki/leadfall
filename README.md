@@ -144,12 +144,12 @@ enough, and that every start and pile of lead can be walked to.
 ## Health, heat and melee
 
 - Bodies thin to 77% of full width as health drops, and so does the area bullets hit. The head never shrinks. See `THIN` in `src/sim/config.ts`.
-- G (or the right stick pressed in) hits with the gun in hand: no lead, 30 damage, 1.6 m. It waits a moment after a shot, and the gun waits after it, so the two never land as one. See `MELEE`.
+- G (or the right stick pressed in) hits with the gun in hand: no lead, 30 damage, 2.2 m, and a blow that lands from arm's length carries you in. It waits a moment after a shot, and the gun waits after it, so the two never land as one. See `MELEE`.
 - Long SMG bursts heat the barrel and widen the spread. It never locks. See `HEAT`.
 
 ## Bots
 
-`src/ai/bot.ts` splits bots in two: `SKILLS` is how well one plays (aim, reaction, and `tech`, how often it crouches mid-fight and slides), and `STYLES` is how it likes to play.
+`src/ai/bot.ts` splits bots in two: `SKILLS` is how well one plays (aim, reaction, and `tech`, how often it crouches mid-fight and slides, and how well it times a blow: `jab` and `gauge`), and `STYLES` is how it likes to play.
 
 - **Rusher**: mostly shotgun, sprints and slides in, heals late.
 - **Marksman**: keeps far away, ducks between shots, saves for a sniper.

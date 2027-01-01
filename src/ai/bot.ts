@@ -35,6 +35,8 @@ export interface Skill {
   swing: number; // the fastest it can turn, radians a second
   lost: number; // seconds to work out that it is being shot from somewhere it can't see
   guess: number; // how wrong its first idea of where from can be, radians
+  jab: number; // seconds from deciding to hit out to the blow, give or take
+  gauge: number; // how far out it can be about what is in arm's reach, as a share of it
 }
 export const SKILLS: Record<'easy' | 'normal' | 'hard', Skill> = {
   easy: {
@@ -53,6 +55,8 @@ export const SKILLS: Record<'easy' | 'normal' | 'hard', Skill> = {
     swing: 3.4,
     lost: 0.75,
     guess: 0.95,
+    jab: 0.3,
+    gauge: 0.3,
   },
   normal: {
     reaction: 0.5,
@@ -70,6 +74,8 @@ export const SKILLS: Record<'easy' | 'normal' | 'hard', Skill> = {
     swing: 4.6,
     lost: 0.5,
     guess: 0.65,
+    jab: 0.16,
+    gauge: 0.2,
   },
   hard: {
     reaction: 0.26,
@@ -87,6 +93,8 @@ export const SKILLS: Record<'easy' | 'normal' | 'hard', Skill> = {
     swing: 8,
     lost: 0.25,
     guess: 0.3,
+    jab: 0.09,
+    gauge: 0.1,
   },
 };
 
@@ -292,6 +300,9 @@ export class Bot {
   private side = 1;
   private clickT = 0;
   private jabT = 0;
+  /** Time left until a blow it has decided on, and how near it wants them first, rightly or not. */
+  private windup: number | null = null;
+  private armsLength = MELEE.reach * 0.85;
   private duck = 0;
   private slideHold = 0;
   private slideT = 0;
@@ -598,6 +609,7 @@ export class Bot {
     this.wallIn = 0;
     this.mode = 'hunt';
     this.duck = this.slideHold = this.charge = 0;
+    this.windup = null;
     this.plan = this.style.guns[Math.floor(this.rand() * this.style.guns.length)];
     // Underground nearly every fight starts within arm's reach. The better its aim, the less it needs one for that.
     if (this.tiles && this.rand() < 0.85 * (1 - this.skill.tech)) this.plan = 'shotgun';
@@ -1426,20 +1438,29 @@ export class Bot {
     inp.pitch = this.pitch;
     inp.aim = add(o, dirFrom(this.yaw, this.pitch), 40);
 
+    if (!tracking || w.phase !== 'live' || inp.heal) this.windup = null;
     if (!(tracking || cut) || w.phase !== 'live' || inp.heal) return;
     // Near enough to touch, a blow finishes off the weak for nothing. Otherwise a loaded shotgun or SMG does more.
     const gun = WEAPONS[me.weapon],
       better =
         (me.weapon === 'shotgun' || me.weapon === 'smg') && me.cooldown <= 0.2 && me.lead >= gun.perShot;
-    if (me.swung > 0) this.jabT = (1 - k.trigger) * 1.1 * this.rand();
-    else if (
+    if (me.swung > 0) {
+      this.windup = null;
+      this.jabT = (1 - k.trigger) * 1.1 * this.rand();
+      this.armsLength = MELEE.reach * (0.85 + k.gauge * (this.rand() * 2 - 1));
+    } else if (this.windup !== null) {
+      // Once decided it goes through with it, so whoever steps back in time is missed. Nobody hits out at someone long gone.
+      if (d > MELEE.reach * 1.4) this.windup = null;
+      else inp.melee = (this.windup -= dt) <= 0;
+      return;
+    } else if (
       tracking &&
-      d < MELEE.reach - 0.15 &&
+      d < this.armsLength &&
       Math.abs(wrapAngle(anglesOf(sub(foe.pos, me.pos)).yaw - this.yaw)) < 0.7 &&
       (!better || foe.hp <= MELEE.damage) &&
       (this.jabT -= dt) <= 0
     ) {
-      inp.melee = true;
+      this.windup = k.jab * (0.6 + 0.8 * this.rand());
       return;
     }
     // Firing stops a sprint, so a charge holds its shots until the slide.
