@@ -14,7 +14,7 @@ import { Voice } from './voice';
 import { cardOf, Perf } from './perf';
 import { load, type MatchMode } from './settings';
 import { tier } from './render/surface';
-import { type Arena, FOUNDRY, raycast } from './sim/arena';
+import { type Arena, FOUNDRY, isDeep, raycast } from './sim/arena';
 import { DT, HEAT, LEAD, ROUND, type WeaponId, WEAPONS, ZONE } from './sim/config';
 import { addMatch, loadCareer, newStats } from './sim/stats';
 import { MAPS } from './sim/maps';
@@ -287,7 +287,7 @@ const css = (c: number) => `#${c.toString(16).padStart(6, '0')}`;
 const colorOf = (id: number) =>
   world.teamOf(id) === world.teamOf(0)
     ? COLOR.you
-    : world.rules === 'ffa'
+    : world.solo
       ? RIVALS[(id - 1) % RIVALS.length]
       : TEAMS[world.teamOf(id)];
 
@@ -301,7 +301,7 @@ async function play() {
     menus.building(made ? 1 : 0);
     await breathe();
     if (made) {
-      navFor(MAPS[made]);
+      if (!isDeep(MAPS[made])) navFor(MAPS[made]);
       return begin(next, MAPS[made], players);
     }
     const job = generateSteps((Math.random() * 1e9) | 0, { players, teams: next === 'ffa' ? 0 : teams });
@@ -409,11 +409,14 @@ function enter(next: Mode, w: World, seats: Seated[]) {
     menus.close();
     capture();
   }
-  if (world.rules === 'rounds' && next !== 'menu') hud.banner(fill(S.round, { n: 1 }), S.forgeNow, 2.6);
+  if (world.rules === 'rounds' && next !== 'menu') hud.banner(fill(S.round, { n: 1 }), roundNote(), 2.6);
   if (world.comesBack) hud.banner(next === 'ffa' ? S.ffa : text(`rules_${world.rules}`), aimOf(), 2.6);
   if (next === 'range') hud.banner(S.range, S.rangeNote, 2.2);
   layout();
 }
+
+/** On a floor that breaks, the first round says so. */
+const roundNote = () => (isDeep(world.arena) && world.round === 1 ? S.floorNote : S.forgeNow);
 
 /** Names and hats. Online they change as people come and go. */
 function seated(seats: Seated[]) {
@@ -613,23 +616,26 @@ function present(e: Ev) {
       men[e.to].hit(e.dir, e.dmg);
       fx.burst(e.pos, e.dir, colorOf(e.to), e.head ? 12 : 7, 3.4);
       if (quiet) break;
-      if (e.from === 0) {
+      if (e.from === 0 && e.to) {
         hud.hit(e.head ? 'head' : '', e.dmg);
         sound.hit(e.head, world.players[e.to].hp / 100);
       } else if (e.to === 0) {
         hud.hurt(e.dmg);
-        hud.cues.hit(e.from, world.players[e.from].pos, e.dmg);
+        if (e.from) hud.cues.hit(e.from, world.players[e.from].pos, e.dmg);
         rig.shake(0.16 + e.dmg / 130);
         sound.hurt();
       }
       break;
     case 'death': {
       men[e.p].die(vec(e.pos), vec(e.dir), e.force, DT);
-      fx.burst(e.pos, e.dir, colorOf(e.p), 26, 5.5);
+      if (e.p === 0) drowned = !!e.fall;
+      if (e.fall) splash(e.pos);
+      else fx.burst(e.pos, e.dir, colorOf(e.p), 26, 5.5);
       if (quiet) break;
-      sound.death(e.p === 0 ? null : e.pos);
+      if (e.fall) sound.quench(e.p === 0 ? null : e.pos);
+      else sound.death(e.p === 0 ? null : e.pos);
       if (world.players.length > 2) hud.kill(e.by, e.p, e);
-      if (e.by === 0) {
+      if (e.by === 0 && e.p) {
         hud.hit('kill', 0);
         sound.kill(e.run);
         if (e.badges.length) {
@@ -640,7 +646,9 @@ function present(e: Ev) {
       } else if (e.p === 0) {
         deadFor = 0;
         rig.shake(0.6);
-        if (ghosts.length) fell = { by: e.by, at: world.time };
+        // Nobody else's eyes to see it through when it was your own doing.
+        if (ghosts.length && e.by) fell = { by: e.by, at: world.time };
+        if (e.fall && !e.by && world.phase === 'live') hud.banner(S.fellIn, '', 2);
         if (world.comesBack)
           hud.banner(fill(S.killedBy, { name: cast[e.by].name }), ' ', world.outOf(0) ? 2.5 : world.respawn);
       }
@@ -660,6 +668,17 @@ function present(e: Ev) {
       fx.burst({ ...e.pos, y: e.pos.y + 1 }, { x: 0, y: 0.4, z: 0 }, 0x59616e, 16, 3);
       if (!quiet) sound.wallGone(e.pos, e.mined);
       break;
+    case 'tile':
+      rubble(e.pos);
+      if (!quiet) sound.tile(e.pos);
+      break;
+    case 'crumble':
+      if (quiet) break;
+      hud.banner(S.crumble, S.crumbleNote, 2.4);
+      news = world.time + 2.4;
+      rig.shake(0.4);
+      sound.tick(true);
+      break;
     case 'zone':
       if (quiet) break;
       if (e.did === 'open') {
@@ -673,7 +692,7 @@ function present(e: Ev) {
         if (e.phase === 'matchOver') begin('menu', world.arena);
         break;
       }
-      if (e.phase === 'countdown') hud.banner(fill(S.round, { n: world.round }), S.forgeNow, 2.6);
+      if (e.phase === 'countdown') hud.banner(fill(S.round, { n: world.round }), roundNote(), 2.6);
       if (e.phase === 'live') {
         hud.banner(S.go, '', 0.7);
         sound.tick(true);
@@ -686,7 +705,7 @@ function present(e: Ev) {
             won
               ? S.roundWon
               : world.teams > 2
-                ? fill(S.roundTo, { name: S.teamNames[e.winner] })
+                ? fill(S.roundTo, { name: world.solo ? cast[e.winner].name : S.teamNames[e.winner] })
                 : S.roundLost,
             won ? S.roundWonNote : S.roundLostNote,
             3,
@@ -702,6 +721,22 @@ function present(e: Ev) {
       }
       break;
   }
+}
+
+/** Broken floor, hot from the lead in it. */
+function rubble(at: V3) {
+  const spot = () => ({
+    x: at.x + (Math.random() - 0.5) * 1.3,
+    y: at.y + Math.random() * 2,
+    z: at.z + (Math.random() - 0.5) * 1.3,
+  });
+  for (let i = 0; i < 12; i++) fx.puff(spot(), { x: 0, y: -0.4, z: 0 }, 0.13, 1.6);
+  for (let i = 0; i < 6; i++) fx.burst(spot(), { x: 0, y: -0.2, z: 0 }, COLOR.platform, 3, 2.4);
+  for (let i = 0; i < 8; i++) fx.ember(spot(), 0.8);
+}
+function splash(at: V3) {
+  for (let i = 0; i < 5; i++) fx.burst({ ...at, y: 0.5 }, { x: 0, y: 1.1, z: 0 }, COLOR.hot, 9, 5);
+  for (let i = 0; i < 20; i++) fx.ember({ ...at, y: 0.5 + Math.random() }, 2.4);
 }
 
 /** The match goes on behind a replay. Only what must not be missed gets through. */
@@ -777,8 +812,16 @@ function showFilm(dt: number) {
       if (e.from === filmBy) sound.hit(e.head, cast[e.to].hp / 100);
     } else if (e.t === 'death') {
       ghosts[e.p].die(vec(e.pos), vec(e.dir), e.force, DT);
-      fx.burst(e.pos, e.dir, colorOf(e.p), 26, 5.5);
-      sound.death(e.pos);
+      if (e.fall) {
+        splash(e.pos);
+        sound.quench(e.pos);
+      } else {
+        fx.burst(e.pos, e.dir, colorOf(e.p), 26, 5.5);
+        sound.death(e.pos);
+      }
+    } else if (e.t === 'tile') {
+      rubble(e.pos);
+      sound.tile(e.pos);
     } else if (e.t === 'jump') ghosts[e.p].jump();
     else if (e.t === 'land') ghosts[e.p].land(e.speed);
     else if (e.t === 'slide') fx.landing(cast[e.p].pos, 0.5);
@@ -907,7 +950,10 @@ function tick(real: number) {
     // High and wide enough to read as a match, leaning towards whoever is fighting.
     const mid = shown[0].clone().lerp(shown[1], 0.5);
     mid.lerp(project.set(0, 1, 0), clamp(shown[0].distanceTo(shown[1]) / 40, 0.2, 0.8));
-    rig.orbit(mid, clamp(shown[0].distanceTo(shown[1]) * 0.8, 11, 19), 8.5, 0.07, [], dt);
+    const { arena } = world;
+    // Over the dividing wall rather than through it, and never down a shaft after someone.
+    if (isDeep(arena)) rig.orbit(arena.centre, arena.half * 0.8, 15, 0.07, [], dt);
+    else rig.orbit(mid, clamp(shown[0].distanceTo(shown[1]) * 0.8, 11, 19), 8.5, 0.07, [], dt);
     men[0].setOpacity(1);
   } else if (me.alive) {
     rig.follow(me, shown[0], controls.yaw, controls.pitch, world.boxes, dt);
@@ -916,11 +962,16 @@ function tick(real: number) {
     // Watch your own fall, then a teammate who is still in it.
     deadFor += dt;
     if (fell && deadFor > 0.45) startFilm();
-    const mate =
-      mode === 'teams' && !film && deadFor > 1.8 && (!world.comesBack || world.outOf(0))
-        ? world.players.find(p => p.alive && p.team === me.team)
-        : undefined;
-    if (!film)
+    const alone = world.solo && world.players.length > 2,
+      mate =
+        (mode === 'teams' || alone) && !film && deadFor > 1.8 && (!world.comesBack || world.outOf(0))
+          ? // On your own there is nobody left on your side: stay with one of the others until they go down.
+            (world.players.find(p => p.id === watched && p.alive && !p.hidden && alone) ??
+            world.players.find(p => p.alive && !p.hidden && (alone || p.team === me.team)))
+          : undefined;
+    watched = mate?.id ?? -1;
+    if (!film && !mate && drowned) rig.watch(men[0].joints[2], dt);
+    else if (!film)
       rig.orbit(
         mate ? shown[mate.id] : men[0].joints[2],
         mate ? 5 : 3.6,
@@ -929,7 +980,8 @@ function tick(real: number) {
         world.boxes,
         dt,
       );
-    if (mate && world.phase === 'live') hud.banner(' ', fill(S.watching, { name: cast[mate.id].name }), 0.4);
+    if (mate && world.phase === 'live' && world.time > news)
+      hud.banner(' ', fill(S.watching, { name: cast[mate.id].name }), 0.4);
     if (world.comesBack && world.phase === 'live' && !world.outOf(0))
       hud.note(fill(S.backIn, { n: Math.max(1, Math.ceil(world.backIn(0))) }));
     men[0].setOpacity(1);
@@ -962,6 +1014,7 @@ function tick(real: number) {
           slugs: world.slugs.filter(s => s.born <= reel.t),
           pickups: world.pickups.filter(q => q.born <= reel.t),
           walls: reel.walls,
+          tiles: reel.tiles,
         }
       : world,
     dt,
@@ -1120,6 +1173,13 @@ function updateAim(cam: THREE.PerspectiveCamera) {
   return { x: ((project.x + 1) / 2) * canvas.clientWidth, y: ((1 - project.y) / 2) * canvas.clientHeight };
 }
 
+/** Who you are watching while you are out. */
+let watched = -1;
+/** Until when the banner has something better to say than who you are watching. */
+let news = 0;
+/** You went into the melt. */
+let drowned = false;
+
 let drip: number[] = [];
 function ambient(i: number, dt: number) {
   const p = world.players[i],
@@ -1178,7 +1238,13 @@ function loops(me: World['players'][0]) {
 function report(title: string, sub: string): Report {
   const order = world.players
     .map(p => p.id)
-    .sort((a, b) => world.kills[b] - world.kills[a] || world.deaths[a] - world.deaths[b] || a - b);
+    .sort(
+      (a, b) =>
+        (world.solo && !world.comesBack ? world.wins[b] - world.wins[a] : 0) ||
+        world.kills[b] - world.kills[a] ||
+        world.deaths[a] - world.deaths[b] ||
+        a - b,
+    );
   const rows = world.players.length > 2 ? order : [];
   return {
     title,
@@ -1193,9 +1259,11 @@ function report(title: string, sub: string): Report {
 }
 /** What wins this match, in a few words. */
 const aimOf = () =>
-  fill(world.rules === 'point' ? (world.teams > 2 ? S.pointMostStart : S.pointStart) : S.ffaStart, {
-    n: world.target,
-  });
+  world.rules === 'rounds'
+    ? fill(S.rulesRounds, { n: world.winsNeeded })
+    : fill(world.rules === 'point' ? (world.teams > 2 ? S.pointMostStart : S.pointStart) : S.ffaStart, {
+        n: world.target,
+      });
 const text = (k: string) => (S as unknown as Record<string, string>)[k];
 const score = () =>
   mode === 'teams'

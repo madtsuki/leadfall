@@ -233,6 +233,14 @@ fieldset {
   background: none;
   color: #736a5d;
 }
+/* Map names differ in length, so each takes the room it needs. */
+.seg:has([name='map'], [name='field']) {
+  grid-auto-columns: auto;
+}
+.row .seg:has([name='map'], [name='field']) span {
+  padding: 0 3px;
+  font-size: 14px;
+}
 .seg.small span {
   min-height: 28px;
   font-size: 14px;
@@ -1686,6 +1694,10 @@ input[role='switch']:checked {
 .prompt.show {
   opacity: 1;
 }
+/* Nothing can be pressed before you have control. */
+.grab.show ~ .prompt {
+  opacity: 0;
+}
 
 .sides {
   position: absolute;
@@ -1755,6 +1767,12 @@ input[role='switch']:checked {
 .board li.you {
   background: var(--ink);
   color: var(--paper);
+}
+.board li.out > * {
+  opacity: 0.45;
+}
+.board li.out span {
+  text-decoration: line-through;
 }
 .board i {
   width: 10px;
@@ -1911,6 +1929,16 @@ input[role='switch']:checked {
 }
 #hud.scoped .clock {
   color: var(--paper);
+}
+#hud.deep:not(.scoped) :is(.score, .clock) {
+  top: 14px;
+  padding: 6px 14px;
+  border-radius: 5px;
+  background: #f4ede1d8;
+}
+#hud.deep:not(.scoped) .clock {
+  top: 12px;
+  padding: 2px 14px;
 }
 .perf {
   position: fixed;
@@ -2384,6 +2412,17 @@ input[role='switch']:checked {
   justify-content: center;
   gap: 20px;
   translate: -50% 0;
+}
+/* Above the slots wherever a full row would reach them. */
+@media (max-width: 1280px) {
+  .earned {
+    bottom: 108px;
+  }
+}
+@media (max-width: 1280px) and (max-height: 760px) {
+  .prompt {
+    top: 64%;
+  }
 }
 .earned div {
   display: grid;

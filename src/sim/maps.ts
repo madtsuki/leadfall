@@ -1,4 +1,5 @@
-import { type Arena, type Box, FOUNDRY, mk, raycast, type Spawn } from './arena';
+import { type Arena, type Box, FOUNDRY, mk, raycast, type Spawn, tileId } from './arena';
+import { TILE } from './config';
 import { dirFrom, type V3, v3 } from './math';
 
 /**
@@ -399,6 +400,151 @@ function quarry(): Arena {
   };
 }
 
+/**
+ * After Counter-Strike's breakfloor maps: deep ground you can shoot away, over molten lead. A steel wall cuts it in two,
+ * or two walls in four. It is too high to climb and goes a couple of layers down, so the only way across is to tunnel
+ * under it. Steel piers go all the way down. Played in rounds, one life each. Everything is counted in blocks from the
+ * middle one, and `n` is how many it is across.
+ */
+const DEPTH = 2,
+  TOP = DEPTH + TILE.tall * TILE.layers,
+  WALL = { deep: 2, high: 9 };
+type Cell = [x: number, z: number];
+const turned = ([x, z]: Cell, k: number): Cell => {
+  for (; k > 0; k--) [x, z] = [-z + 0, x];
+  return [x, z];
+};
+function breakfloor(n: number, cross: boolean, piers: Cell[], crates: Cell[], starts: Cell[][]): Arena {
+  const S = TILE.size,
+    half = (n * S) / 2,
+    w = half * 2,
+    high = TOP + WALL.high,
+    mid = (n - 1) / 2,
+    all = (list: Cell[]) =>
+      new Set(list.flatMap(c => (cross ? [0, 1, 2, 3] : [0, 2]).map(k => turned(c, k).join()))),
+    steel = all(piers),
+    stacked = all(crates),
+    boxes = [
+      mk('melt', 0, -1, 0, w, 1, w),
+      mk('bound', 0, 0, half + 0.5, w + 2, high, 1),
+      mk('bound', 0, 0, -half - 0.5, w + 2, high, 1),
+      mk('bound', half + 0.5, 0, 0, 1, high, w),
+      mk('bound', -half - 0.5, 0, 0, 1, high, w),
+    ],
+    tiles: Box[] = [],
+    lay = (x: number, y: number, z: number, h: number, on?: number) => {
+      const b = { ...mk('tile', x * S, y, z * S, S, h, S), wallId: tileId(tiles.length), on };
+      return tiles.push(b) - 1;
+    };
+  for (let z = -mid; z <= mid; z++)
+    for (let x = -mid; x <= mid; x++) {
+      const wall = !z || (cross && !x),
+        key = [x, z].join();
+      if (!wall && steel.has(key)) {
+        boxes.push(mk('block', x * S, 0, z * S, S, TOP + 3.2, S));
+        continue;
+      }
+      const layers = TILE.layers - (wall ? WALL.deep : 0);
+      let top = 0;
+      for (let k = 0; k < layers; k++) top = lay(x, DEPTH + k * TILE.tall, z, TILE.tall);
+      if (wall) {
+        const foot = DEPTH + layers * TILE.tall;
+        boxes.push(mk('block', x * S, foot, z * S, S, high - foot, S));
+      } else if (stacked.has(key)) lay(x, TOP, z, 1.2, top);
+    }
+  return {
+    half,
+    boxes: [...boxes, ...tiles],
+    tiles,
+    melt: 0.3,
+    spawns: starts.flatMap((list, team) =>
+      list.map(([x, z]) => ({ pos: v3(x * S, TOP, z * S), yaw: Math.atan2(x, z), team })),
+    ),
+    scrap: [], // the floor is the lead
+    centre: v3(S * 2, TOP, S * 2),
+  };
+}
+const around = (list: Cell[], quarters: number[]) => quarters.map(k => list.map(c => turned(c, k)));
+/** Duels and two against two. */
+const small = () =>
+  breakfloor(
+    17,
+    false,
+    [
+      [0, 4],
+      [5, 4],
+      [-5, 4],
+    ],
+    [
+      [2, 2],
+      [-2, 2],
+      [7, 6],
+      [-7, 6],
+    ],
+    around(
+      [
+        [3, 7],
+        [-3, 7],
+      ],
+      [0, 2],
+    ),
+  );
+/** Two bigger teams, either side of one wall. */
+const wide = () =>
+  breakfloor(
+    25,
+    false,
+    [
+      [0, 5],
+      [6, 4],
+      [-6, 4],
+      [10, 7],
+      [-10, 7],
+    ],
+    [
+      [3, 3],
+      [-3, 3],
+      [9, 3],
+      [-9, 3],
+      [5, 9],
+      [-5, 9],
+    ],
+    around(
+      [
+        [0, 10],
+        [-2, 10],
+        [2, 10],
+        [-1, 11],
+        [1, 11],
+      ],
+      [0, 2],
+    ),
+  );
+/** Two walls, four parts. Steel keeps the three starts in each part out of sight of one another. */
+const quarters = (starts: Cell[][]) =>
+  breakfloor(
+    25,
+    true,
+    [
+      [5, 5],
+      [5, 6],
+      [6, 5],
+      [6, 9],
+      [7, 9],
+      [9, 6],
+      [9, 7],
+    ],
+    [
+      [3, 3],
+      [11, 4],
+      [4, 11],
+    ],
+    starts,
+  );
+const CORNER: Cell = [10, 10],
+  LEFT: Cell = [3, 8],
+  RIGHT: Cell = [8, 3];
+
 /** Coming back with your nose against a wall is no start: face the longest view that isn't away from the middle. */
 function facing(a: Arena): Arena {
   for (const p of a.open ?? a.spawns) {
@@ -424,10 +570,17 @@ export const MAPS = {
   causeway: facing(causeway()),
   railyard: facing(railyard()),
   quarry: facing(quarry()),
+  breakfloor: small(),
+  breakfloorWide: wide(),
+  breakfloorFour: quarters(around([CORNER, [8, 10], [10, 8], [8, 11], [11, 8]], [0, 2, 1, 3])),
+  breakfloorAll: quarters([CORNER, LEFT, RIGHT].flatMap(c => [0, 2, 1, 3].map(k => [turned(c, k)]))),
 };
 export type MapId = keyof typeof MAPS;
 /** Its name, if it is one of these. */
 export const nameOf = (a: Arena) => (Object.keys(MAPS) as MapId[]).find(k => MAPS[k] === a) ?? null;
+/** Breakfloor for a lobby of this size. `teams` is 0 when everyone is on their own. */
+export const breakfloorFor = (players: number, teams: number): MapId =>
+  !teams ? 'breakfloorAll' : teams > 2 ? 'breakfloorFour' : players <= 4 ? 'breakfloor' : 'breakfloorWide';
 /** What was made for a lobby of this size. `teams` is 0 when everyone is on their own. Duels choose for themselves. */
 export function madeFor(players: number, teams: number): MapId | null {
   if (!teams) return players <= 6 ? 'crucible' : 'smelter';

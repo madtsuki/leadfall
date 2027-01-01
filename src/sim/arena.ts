@@ -3,8 +3,12 @@ import { type V3, v3 } from './math';
 export interface Box {
   min: V3;
   max: V3;
-  kind: 'floor' | 'bound' | 'block' | 'platform' | 'stair' | 'wall';
+  kind: 'floor' | 'bound' | 'block' | 'platform' | 'stair' | 'wall' | 'tile' | 'melt';
   wallId?: number;
+  /** For a tile: the one it stands on, and goes down with. */
+  on?: number;
+  /** For a tile: a thin wall with a way behind it, which bots may go through. */
+  plug?: boolean;
   /** Set on boxes that aren't square to the map. `min` and `max` are then only the space around it. */
   turn?: Turn;
 }
@@ -62,6 +66,12 @@ export function facing(b: Box, x: number, z: number, dx: number, dz: number) {
   return Math.abs(out) < 0.05 ? Math.max(byU, byW) : out > 0 ? byU : byW;
 }
 
+/** Tiles are numbered far above any wall, so lead stuck in either can say where it is in one number. */
+const TILES = 0xc0000000;
+export const tileId = (i: number) => TILES + i;
+/** Which tile a wall number means, or -1. */
+export const tileOf = (id: number | undefined) => (id !== undefined && id >= TILES ? id - TILES : -1);
+
 export interface Spawn {
   pos: V3;
   yaw: number;
@@ -76,7 +86,15 @@ export interface Arena {
   /** Where team players come back, and the spots a rotating point moves between. Only on maps made for teams. */
   open?: Spawn[];
   points?: V3[];
+  /** The boxes that can be shot away, by tile number: a whole floor over a melt, or a few marked patches. In `boxes` too. */
+  tiles?: Box[];
+  /** Anyone lower than this is gone. */
+  melt?: number;
 }
+/** The ground itself is made to be dug through, not just a patch here and there. */
+export const isDeep = (a: Pick<Arena, 'melt'>) => a.melt !== undefined;
+/** As much of a map as standing and shooting need. */
+export type Ground = Pick<Arena, 'half' | 'boxes'>;
 
 const HALF = 24;
 
@@ -102,10 +120,13 @@ function build(): Box[] {
     mk('bound', 0, 0, -HALF - 0.5, HALF * 2 + 2, 6, 1),
     mk('bound', HALF + 0.5, 0, 0, 1, 6, HALF * 2),
     mk('bound', -HALF - 0.5, 0, 0, 1, 6, HALF * 2),
-    mk('platform', 0, 0, 0, 8, 2.4, 8),
+    // The middle has a passage through it from side to side, closed off until somebody shoots their way in.
+    mk('platform', 0, 2.1, 0, 2.5, 0.3, 2),
     mk('block', 0, 2.4, 0, 1.5, 3.2, 1.5),
   ];
   const half: Box[] = [
+    mk('platform', 0, 0, 2.5, 8, 2.4, 3),
+    mk('platform', 3.625, 2.1, 0, 0.75, 0.3, 2),
     // centre: parapet and a crate to hop up from
     mk('block', 2.75, 2.4, 3.8, 2.5, 1.2, 0.4),
     mk('block', 5, 0, -1.5, 2, 1.2, 2),
@@ -136,10 +157,19 @@ function build(): Box[] {
   return out;
 }
 
+/** Patches that can be shot out: a way into the passage at each end, and a piece of its roof that somebody may be standing on. */
+const PATCHES: Box[] = [1, -1]
+  .flatMap(k => [
+    { ...mk('tile', k * 3.8, 0, 0, 0.4, 2.1, 2), plug: true },
+    mk('tile', k * 2.25, 2.1, 0, 2, 0.3, 2),
+  ])
+  .map((b, i) => ({ ...b, wallId: tileId(i) }));
+
 /** The hand-made duel arena, and the yardstick for generated ones. */
 export const FOUNDRY: Arena = {
   half: HALF,
-  boxes: build(),
+  boxes: [...build(), ...PATCHES],
+  tiles: PATCHES,
   spawns: [
     { pos: v3(0, 0, 19), yaw: 0, team: 0 },
     { pos: v3(0, 0, -19), yaw: Math.PI, team: 1 },
@@ -180,19 +210,37 @@ const CELL = 4,
   PAD = 1;
 const grids = new WeakMap<Box[], Grid>();
 
-/** The box list for a live match: a copy that walls can be added to, sharing the map's grid. */
-export function liveBoxes(a: Arena, walls: Box[] = []): Box[] {
+function gridOf(a: Ground): Grid {
   let g = grids.get(a.boxes);
   if (!g) {
     const n = Math.ceil((a.half * 2) / CELL);
     g = { half: a.half, n, cells: Array.from({ length: n * n }, () => []), fixed: a.boxes.length };
-    const at = (v: number) => Math.min(n - 1, Math.max(0, Math.floor((v + a.half) / CELL)));
-    for (const b of a.boxes)
-      for (let j = at(b.min.z - PAD); j <= at(b.max.z + PAD); j++)
-        for (let i = at(b.min.x - PAD); i <= at(b.max.x + PAD); i++) g.cells[j * n + i].push(b);
+    for (const b of a.boxes) for (const c of cellsOf(g, b)) g.cells[c].push(b);
     grids.set(a.boxes, g);
   }
-  const out = [...a.boxes, ...walls];
+  return g;
+}
+function cellsOf({ half, n }: Grid, b: Box) {
+  const at = (v: number) => Math.min(n - 1, Math.max(0, Math.floor((v + half) / CELL))),
+    out: number[] = [];
+  for (let j = at(b.min.z - PAD); j <= at(b.max.z + PAD); j++)
+    for (let i = at(b.min.x - PAD); i <= at(b.max.x + PAD); i++) out.push(j * n + i);
+  return out;
+}
+/** The same ground with one box gone. Only the cells it was in are filed again. */
+export function without(a: Ground, gone: Box): Ground {
+  const g = gridOf(a),
+    cells = g.cells.slice(),
+    boxes = a.boxes.filter(b => b !== gone);
+  for (const c of cellsOf(g, gone)) cells[c] = cells[c].filter(b => b !== gone);
+  grids.set(boxes, { ...g, cells, fixed: boxes.length });
+  return { half: a.half, boxes };
+}
+
+/** The box list for a live match: a copy that walls can be added to, sharing the map's grid. */
+export function liveBoxes(a: Ground, walls: Box[] = []): Box[] {
+  const g = gridOf(a),
+    out = [...a.boxes, ...walls];
   grids.set(out, g);
   return out;
 }
@@ -257,8 +305,13 @@ function rayList(
   max: number,
   best: RayHit | null,
 ): RayHit | null {
+  // Most of a deep floor is far below a level shot.
+  const end = o.y + dir.y * (best ? best.t : max),
+    low = Math.min(o.y, end),
+    high = Math.max(o.y, end);
   for (let q = start; q < list.length; q++) {
     const b = list[q];
+    if (b.max.y < low || b.min.y > high) continue;
     const w = b.turn;
     let lo = b.min,
       hi = b.max,

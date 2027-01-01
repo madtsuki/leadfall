@@ -1,7 +1,8 @@
-import { badgeIcon, flameIcon, gunIcon, headIcon } from './badges';
+import { badgeIcon, fallIcon, flameIcon, gunIcon, headIcon } from './badges';
 import type { Badge } from './sim/badges';
 import type { Finish } from './sim/world';
 import type { Action } from './binds';
+import { isDeep } from './sim/arena';
 import { LEAD, type WeaponId, WEAPONS, WEAPON_ORDER } from './sim/config';
 import { emoteWheel } from './emotesUi';
 import { EMOTES } from './sim/emotes';
@@ -150,17 +151,21 @@ export class Hud {
   /** Lays out the scoreboard for a match. */
   setCast(w: World, cast: Cast[]) {
     const e = this.el,
-      ffa = w.rules === 'ffa',
-      teams = w.rules === 'rounds' && cast.length > 2,
+      // Last one standing is a free-for-all too, scored by rounds.
+      last = w.rules === 'rounds' && w.solo && cast.length > 2,
+      ffa = w.rules === 'ffa' || last,
+      teams = w.rules === 'rounds' && cast.length > 2 && !last,
       many = teams && w.teams > 2;
     this.cast = cast;
-    e.score.hidden = w.rules !== 'rounds' || many;
+    // Underground there is no sky behind the score.
+    this.root.classList.toggle('deep', isDeep(w.arena));
+    e.score.hidden = w.rules !== 'rounds' || many || last;
     for (const p of e.score.querySelectorAll('.pips')) p.innerHTML = '<i></i>'.repeat(w.winsNeeded);
     e.score.children[0].textContent = teams ? S.teamNames[0] : S.you;
     e.score.children[3].textContent = teams ? S.teamNames[1] : (cast[1]?.name ?? S.bot);
     e.sides.hidden = !teams;
     e.board.hidden = !ffa;
-    e.clock.hidden = !w.comesBack;
+    e.clock.hidden = !w.comesBack && !last;
     // Teams that come back: each side's score and how near it is to winning.
     const tally = w.comesBack && !ffa;
     e.tally.hidden = !tally;
@@ -190,15 +195,15 @@ export class Hud {
   kill(by: number, of: number, how: Finish) {
     const d = document.createElement('div');
     d.className = by === 0 || of === 0 ? 'mine' : '';
-    const names = [by, of].map(i => {
+    const names = (by === of ? [of] : [by, of]).map(i => {
       const b = document.createElement('b');
       b.textContent = this.cast[i].name;
       b.style.setProperty('--c', this.cast[i].color);
       return b;
     });
     const way = document.createElement('span');
-    way.innerHTML = `${how.run > 1 ? `<em class="${how.run >= 5 ? 'hot' : ''}">${flameIcon}${how.run}</em>` : ''}${gunIcon(how.weapon)}${how.head ? headIcon : ''}`;
-    d.append(names[0], way, names[1]);
+    way.innerHTML = `${how.run > 1 ? `<em class="${how.run >= 5 ? 'hot' : ''}">${flameIcon}${how.run}</em>` : ''}${how.fall ? fallIcon : gunIcon(how.weapon)}${how.head ? headIcon : ''}`;
+    d.append(...(by === of ? [way, names[0]] : [names[0], way, names[1]]));
     this.el.feed.prepend(d);
     while (this.el.feed.children.length > 4) this.el.feed.lastChild!.remove();
     setTimeout(() => d.remove(), 5000);
@@ -234,23 +239,27 @@ export class Hud {
     }
   }
   private standings(w: World) {
+    const rounds = w.rules === 'rounds',
+      won = rounds ? w.wins : w.kills;
     const order = w.kills
       .map((_, i) => i)
-      .sort((a, b) => w.kills[b] - w.kills[a] || w.deaths[a] - w.deaths[b] || a - b);
+      .sort((a, b) => won[b] - won[a] || w.kills[b] - w.kills[a] || w.deaths[a] - w.deaths[b] || a - b);
     const top = order.slice(0, BOARD);
     if (!top.includes(0)) top[top.length - 1] = 0;
     const rows = this.el.board.children;
     top.forEach((id, k) => {
       const [dot, name, n] = rows[k].children as unknown as HTMLElement[];
-      const key = `${id}:${w.kills[id]}`;
+      const out = rounds && !w.players[id].alive,
+        key = `${id}:${won[id]}:${out}`;
       if ((rows[k] as HTMLElement).dataset.k === key) return;
       (rows[k] as HTMLElement).dataset.k = key;
-      rows[k].className = id ? '' : 'you';
+      rows[k].className = `${id ? '' : 'you'} ${out ? 'out' : ''}`;
       dot.style.background = this.cast[id].color;
       name.textContent = this.cast[id].name;
-      n.textContent = String(w.kills[id]);
+      n.textContent = String(won[id]);
     });
-    this.el.clock.textContent = clock(w.timeLeft);
+    const line = rounds ? fill(S.standing, { n: w.players.filter(p => p.alive).length }) : clock(w.timeLeft);
+    if (this.el.clock.textContent !== line) this.el.clock.textContent = line;
   }
   private tally(w: World) {
     [...this.el.tally.children].forEach((d, t) => {
@@ -496,7 +505,7 @@ export class Hud {
       (s.children[3] as HTMLElement).style.transform = `scaleX(${making ? me.forge!.t / LEAD.forgeTime : 0})`;
     });
 
-    if (w.rules === 'ffa') this.standings(w);
+    if (!e.board.hidden) this.standings(w);
     else if (w.comesBack) this.tally(w);
     if (!e.sides.hidden)
       [...e.sides.children].forEach((d, t) => {

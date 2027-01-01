@@ -21,11 +21,26 @@ export const TOWARDS_SUN = new THREE.Vector3(33, 37, 21).normalize();
 const vertexShader = `
   uniform mat4 fixedMatrix, movingMatrix;
   uniform vec3 towardsSun, sunColor, skyColor, groundColor;
-  varying vec3 vAlbedo, vSun, vShade, vWorld, vNormalW, vFixed, vMoving;
-  varying float vDepth;
+  varying vec3 vAlbedo, vSun, vShade, vWorld, vNormalW, vFixed, vMoving, vIn, vSize;
+  varying float vDepth, vHurt;
+  #ifdef USE_INSTANCING
+    attribute float hurt;
+  #endif
   void main() {
-    vec4 w = modelMatrix * vec4(position, 1.0);
     vAlbedo = color;
+    #ifdef USE_INSTANCING
+      vec4 w = modelMatrix * instanceMatrix * vec4(position, 1.0);
+      vec3 at = instanceMatrix[3].xyz;
+      // No two blocks quite alike, and a little lighter one way than the other: out of the sun it is all there is to see by.
+      vAlbedo *= instanceColor * (0.95 + 0.1 * fract(sin(dot(at, vec3(12.99, 78.23, 37.72))) * 437.58)) * (0.94 + 0.12 * abs(normal.x));
+      vHurt = hurt;
+      vIn = position;
+      vSize = vec3(instanceMatrix[0].x, instanceMatrix[1].y, instanceMatrix[2].z);
+    #else
+      vec4 w = modelMatrix * vec4(position, 1.0);
+      vHurt = 0.0;
+      vIn = vSize = vec3(0.0);
+    #endif
     vNormalW = normal;
     vWorld = w.xyz;
     // The sun never moves and faces are flat, so lighting is worked out per corner, not per pixel.
@@ -41,11 +56,16 @@ const vertexShader = `
 
 const fragmentShader = `
   uniform sampler2DShadow fixedMap, movingMap;
-  uniform float fixedTexel, movingTexel;
+  uniform float fixedTexel, movingTexel, glow;
   uniform vec3 fogColor, flashPos, flashColor;
   uniform vec2 fogRange;
-  varying vec3 vAlbedo, vSun, vShade, vWorld, vNormalW, vFixed, vMoving;
-  varying float vDepth;
+  varying vec3 vAlbedo, vSun, vShade, vWorld, vNormalW, vFixed, vMoving, vIn, vSize;
+  varying float vDepth, vHurt;
+  /** Dark veins that spread as a tile weakens. */
+  float cracks(vec2 p, float k) {
+    float n = abs(sin(p.x * 3.1 + 2.0 * sin(p.y * 2.3)) + sin(p.y * 3.7 + 1.7 * sin(p.x * 2.9)));
+    return 1.0 - smoothstep(0.03, 0.06 + 0.2 * k, n);
+  }
   float gridLine(vec2 p, vec2 w, float width) {
     vec2 g = abs(fract(p - 0.5) - 0.5);
     vec2 a = 1.0 - smoothstep(vec2(width), vec2(width) + w * 1.5, g);
@@ -67,6 +87,12 @@ const fragmentShader = `
       vec2 w = fwidth(vWorld.xz);
       c *= 1.0 - gridLine(vWorld.xz, w, 0.006) * 0.05 - gridLine(vWorld.xz * 0.25, w * 0.25, 0.0035) * 0.09;
     } else c *= 0.86 + 0.14 * smoothstep(0.0, 2.2, vWorld.y);
+    if (vSize.x > 0.0) {
+      // Worn edges, so each block can be told from the next.
+      vec3 d = (0.5 - abs(vIn)) * vSize, n = abs(vNormalW);
+      float e = n.y > 0.5 ? min(d.x, d.z) : n.x > 0.5 ? min(d.y, d.z) : min(d.x, d.y);
+      c *= 1.0 - 0.3 * (1.0 - smoothstep(0.015, 0.075, e)) * (1.0 - smoothstep(10.0, 30.0, vDepth));
+    }
     vec3 light = vShade;
     // A face turned from the sun is dark whatever stands in front of it: skip the lookups.
     if (vSun.r > 0.0) {
@@ -79,10 +105,40 @@ const fragmentShader = `
       float l = length(d), fall = clamp(1.0 - l / 9.0, 0.0, 1.0);
       light += flashColor * max(dot(vNormalW, d / l), 0.0) * fall * fall / (0.3 + l * l);
     }
-    c = mix(c * light, fogColor, smoothstep(fogRange.x, fogRange.y, vDepth));
+    c *= light;
+    if (vHurt > 0.0) {
+      vec3 n = abs(vNormalW);
+      float k = cracks(n.y > 0.5 ? vWorld.xz : n.x > 0.5 ? vWorld.zy : vWorld.xy, vHurt) * min(1.0, 0.45 + vHurt);
+      c = mix(c, mix(vec3(0.09, 0.075, 0.065), vec3(1.0, 0.25, 0.03), vHurt * vHurt), k);
+    }
+    // Molten lead below lights whatever is near it.
+    c += vAlbedo * vec3(0.95, 0.26, 0.04) * glow * smoothstep(4.6, 0.3, vWorld.y) * (vNormalW.y < -0.5 ? 1.2 : 0.75);
+    c = mix(c, fogColor, smoothstep(fogRange.x, fogRange.y, vDepth));
     gl_FragColor = vec4(c, 1.0);
     #include <colorspace_fragment>
   }`;
+
+/** The pool of molten lead: slow bright veins through a cooling skin. */
+export const molten = () =>
+  new THREE.ShaderMaterial({
+    uniforms: { time: { value: 0 } },
+    vertexShader: `varying vec2 p;
+      void main() { p = position.xz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `varying vec2 p; uniform float time;
+      void main() {
+        vec2 q = p * 0.55;
+        float t = time * 0.22;
+        for (int i = 1; i < 4; i++) {
+          float k = float(i);
+          q += vec2(sin(q.y * 1.3 * k + t * 1.1 + k), cos(q.x * 1.2 * k - t + k * 2.0)) * 0.55 / k;
+        }
+        float n = 0.5 + 0.5 * sin(q.x * 1.7 + q.y * 1.4);
+        vec3 c = mix(vec3(0.55, 0.055, 0.005), vec3(1.0, 0.24, 0.02), smoothstep(0.05, 0.6, n));
+        c = mix(c, vec3(1.0, 0.72, 0.26), smoothstep(0.72, 1.0, n));
+        gl_FragColor = vec4(c, 1.0);
+        #include <colorspace_fragment>
+      }`,
+  });
 
 /** One light-space camera and the depth picture it takes. */
 class DepthMap {
@@ -138,6 +194,7 @@ export class Sunlight {
   private ink = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.BackSide });
   private still = new THREE.Scene();
   private stale = true;
+  private shape: THREE.BufferGeometry | null = null;
   readonly material: THREE.ShaderMaterial;
 
   constructor(fog: THREE.Fog) {
@@ -159,6 +216,7 @@ export class Sunlight {
         groundColor: { value: GROUND },
         fogColor: { value: fog.color },
         fogRange: { value: new THREE.Vector2(fog.near, fog.far) },
+        glow: { value: 0 },
         flashPos: { value: new THREE.Vector3() },
         flashColor: { value: new THREE.Color(0, 0, 0) },
       },
@@ -175,11 +233,28 @@ export class Sunlight {
   }
 
   /** The map's solid shape. Drawn into the kept shadow picture once. */
-  setStill(shape: THREE.BufferGeometry, half: number) {
-    for (const m of this.still.children as THREE.Mesh[]) m.geometry.dispose();
+  setStill(
+    shape: THREE.BufferGeometry,
+    half: number,
+    floor: { mesh: THREE.InstancedMesh; top: number } | null = null,
+  ) {
+    this.shape?.dispose();
+    this.shape = shape;
     this.still.clear();
     this.still.add(new THREE.Mesh(shape, this.ink));
-    this.fixed.aim(new THREE.Vector3(), half * 1.5);
+    if (floor) {
+      // The same tiles in the same places, drawn as shadow.
+      const m = new THREE.InstancedMesh(floor.mesh.geometry, this.ink, floor.mesh.count);
+      m.instanceMatrix = floor.mesh.instanceMatrix;
+      m.frustumCulled = false;
+      this.still.add(m);
+    }
+    const mid = floor ? floor.top * 0.75 : 0;
+    this.fixed.aim(new THREE.Vector3(0, mid, 0), half * 1.5 + mid);
+    this.stale = true;
+  }
+  /** Something in the map's own shape is different: its shadows are drawn once more. */
+  changed() {
     this.stale = true;
   }
 

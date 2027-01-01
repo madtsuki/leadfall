@@ -7,8 +7,8 @@ export interface Settings {
   name: string; // shown to others online, empty until chosen
   mode: MatchMode;
   quick: MatchMode; // what Quick match looks for
-  map: 'foundry' | 'anvil' | 'new'; // for duels
-  field: 'made' | 'new'; // for everything else: the map made for that size, or a new one each time
+  map: 'foundry' | 'anvil' | 'breakfloor' | 'new'; // for duels
+  field: 'made' | 'breakfloor' | 'new'; // for everything else: the map made for that size, or a new one each time
   ffa: number; // players
   teams: number;
   team: number; // players in each
@@ -51,8 +51,8 @@ export interface Settings {
 export const CHOICES = {
   mode: ['duel', 'ffa', 'teams'],
   quick: ['duel', 'ffa', 'teams'],
-  map: ['foundry', 'anvil', 'new'],
-  field: ['made', 'new'],
+  map: ['foundry', 'anvil', 'breakfloor', 'new'],
+  field: ['made', 'breakfloor', 'new'],
   ffa: [4, 6, 8, 10],
   teams: [2, 3, 4],
   team: [2, 3, 4, 5],

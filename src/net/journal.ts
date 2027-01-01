@@ -41,6 +41,8 @@ export type Entry = { tick: number } & (
   | { t: 'zone'; did: 'open' | 'held' | 'contested'; team: number }
   | { t: 'phase'; phase: Phase; winner: number }
   | { t: 'clear' }
+  | { t: 'tile'; id: number; hp: number }
+  | { t: 'crumble' }
 );
 const KINDS = [
   'volley',
@@ -61,11 +63,14 @@ const KINDS = [
   'zone',
   'phase',
   'clear',
+  'tile',
+  'crumble',
 ] as const;
 const DID = ['open', 'held', 'contested'] as const,
   PHASES = ['countdown', 'live', 'over', 'matchOver'] as const;
 
 const LOW = 4,
+  HIGH = 20,
   D = new Float64Array(1),
   DU = new Uint32Array(D.buffer);
 const f64 = (w: Writer, v: number) => {
@@ -87,7 +92,7 @@ export function codec(half: number) {
   // A little past the outer walls, and shots into the sky end 60 m out.
   const R = half + 64;
   const pos = (w: Writer, p: V3) => {
-    const far = Math.max(Math.abs(p.x), Math.abs(p.z)) > half + 2 || p.y > 12 || p.y < -LOW + 0.1;
+    const far = Math.max(Math.abs(p.x), Math.abs(p.z)) > half + 2 || p.y > HIGH || p.y < -LOW + 0.1;
     w.flag(far);
     if (far)
       w.u(q(p.x, -R, R, 14), 14)
@@ -95,14 +100,14 @@ export function codec(half: number) {
         .u(q(p.z, -R, R, 14), 14);
     else
       w.u(q(p.x, -half - 2, half + 2, 14), 14)
-        .u(q(p.y, -LOW, 12, 12), 12)
+        .u(q(p.y, -LOW, HIGH, 12), 12)
         .u(q(p.z, -half - 2, half + 2, 14), 14);
   };
   const rpos = (r: Reader): V3 => {
     const far = r.flag();
     return far
       ? { x: uq(r, -R, R, 14), y: uq(r, -64, 64, 13), z: uq(r, -R, R, 14) }
-      : { x: uq(r, -half - 2, half + 2, 14), y: uq(r, -LOW, 12, 12), z: uq(r, -half - 2, half + 2, 14) };
+      : { x: uq(r, -half - 2, half + 2, 14), y: uq(r, -LOW, HIGH, 12), z: uq(r, -half - 2, half + 2, 14) };
   };
   const dir = (w: Writer, d: V3) => {
     const flat = [d.x, d.y, d.z].findIndex(v => Math.abs(v) > 0.999);
@@ -172,6 +177,7 @@ export function codec(half: number) {
           .u(Math.min(127, e.run), 7);
         gun(w, e.weapon);
         w.flag(e.head);
+        w.flag(!!e.fall);
         if (w.flag(e.badges.length > 0)) w.u(packBadges(e.badges), BADGES.length);
         pos(w, e.pos);
         dir(w, e.dir);
@@ -225,7 +231,11 @@ export function codec(half: number) {
       case 'phase':
         w.u(PHASES.indexOf(e.phase), 2).u(e.winner + 1, 5);
         break;
+      case 'tile':
+        w.v(e.id, 7).u(e.hp, 7);
+        break;
       case 'clear':
+      case 'crumble':
         break;
       default:
         w.u(small, 3).u((e as { p: number }).p, 5);
@@ -271,8 +281,22 @@ export function codec(half: number) {
           run = r.u(7),
           weapon = rgun(r),
           head = r.flag(),
+          fall = r.flag(),
           badges = r.flag() ? unpackBadges(r.u(BADGES.length)) : [];
-        return { tick, t: 'death', p, by, force, run, weapon, head, badges, pos: rpos(r), dir: rdir(r) };
+        return {
+          tick,
+          t: 'death',
+          p,
+          by,
+          force,
+          run,
+          weapon,
+          head,
+          fall,
+          badges,
+          pos: rpos(r),
+          dir: rdir(r),
+        };
       }
       case 'small': {
         const t = SMALL[r.u(3)];
@@ -320,8 +344,11 @@ export function codec(half: number) {
         return { tick, t: 'zone', did: DID[r.u(2)], team: r.u(5) - 1 };
       case 'phase':
         return { tick, t: 'phase', phase: PHASES[r.u(2)], winner: r.u(5) - 1 };
+      case 'tile':
+        return { tick, t: 'tile', id: r.v(7), hp: r.u(7) };
       case 'clear':
-        return { tick, t: 'clear' };
+      case 'crumble':
+        return { tick, t: kind };
       default:
         throw new RangeError('unknown entry');
     }

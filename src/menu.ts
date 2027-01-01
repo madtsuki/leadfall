@@ -8,7 +8,16 @@ import { careerPage, type Entry, headline, matchPage } from './statsUi';
 import { CHOICES, RANGES, type Settings } from './settings';
 import type { Hat } from './hats';
 import { hatsUi } from './hatsUi';
-import { cleanCode, cleanName, mapOf, type MatchOptions, matchRules, type RoomState } from './net/protocol';
+import {
+  breaks,
+  cleanCode,
+  cleanName,
+  goalOf,
+  mapOf,
+  type MatchOptions,
+  matchRules,
+  type RoomState,
+} from './net/protocol';
 import type { Trouble } from './net/online';
 import { fill, S } from './strings';
 
@@ -193,12 +202,21 @@ export class Menus {
     text(`map_${v === 'made' ? (mapOf({ ...s, field: 'made' }) ?? 'none') : v}`);
   /** The biggest lobbies have no map made for them. The row stays, so nothing below it moves, and shows what you get. */
   private paintField(root: HTMLElement, s: MatchOptions) {
-    const [made, fresh] = root.querySelectorAll<HTMLInputElement>('[name=field]');
+    // One life and rounds come with a floor that breaks. What was picked before is kept for other maps.
+    const fixed = s.mode === 'teams' && breaks(s),
+      goals = root.querySelectorAll<HTMLInputElement>('[name=goal]');
+    for (const g of goals) {
+      g.disabled = fixed && g.value !== 'rounds';
+      g.checked = g.value === (fixed ? 'rounds' : s.goal);
+      g.closest('label')!.title = g.disabled ? S.goalFixed : '';
+    }
+    const [made, , fresh] = root.querySelectorAll<HTMLInputElement>('[name=field]');
     if (!made) return;
     made.disabled = !mapOf({ ...s, field: 'made' });
     const tag = made.nextElementSibling as HTMLElement;
     tag.textContent = tag.dataset.name = this.field('made', s);
-    (made.disabled || s.field === 'new' ? fresh : made).checked = true;
+    if (s.field === 'new' || (s.field === 'made' && made.disabled)) fresh.checked = true;
+    else if (s.field === 'made') made.checked = true;
   }
 
   /** Set when the browser is drawing without the graphics card. */
@@ -266,22 +284,26 @@ export class Menus {
         .forEach(r => (r.hidden = r.dataset.for === 'made' ? s.mode === 'duel' : r.dataset.for !== s.mode));
       this.paintField(side, s);
       say('duel', fill(S.duelNote, { n: s.rounds }));
-      say('ffa', fill(S.ffaNote, { n: s.kills }));
+      const goal = goalOf(s),
+        // Every mode's own line, whichever one is picked.
+        ffaFloor = s.field === 'breakfloor';
+      say('ffa', ffaFloor ? fill(S.ffaNote_rounds, { n: s.teamRounds }) : fill(S.ffaNote, { n: s.kills }));
+      const team = ffaFloor ? 'rounds' : s.goal;
       say(
         'teams',
-        fill(text(`teamsNote_${s.goal}`), {
+        fill(text(`teamsNote_${team}`), {
           sizes: Array(s.teams).fill(s.team).join('v'),
-          n: { rounds: s.teamRounds, kills: s.teamKills, point: s.teamPoints }[s.goal],
+          n: { rounds: s.teamRounds, kills: s.teamKills, point: s.teamPoints }[team],
         }),
       );
       side.querySelector('#rules')!.textContent =
-        s.mode === 'ffa'
+        goal === 'ffa'
           ? fill(S.rulesFfa, { n: s.kills, s: s.respawn })
-          : s.mode === 'teams' && s.goal === 'kills'
+          : goal === 'kills'
             ? s.lives === 1
               ? fill(S.rulesOneLife, { n: s.teamKills })
               : fill(s.lives ? S.rulesLives : S.rulesFfa, { n: s.teamKills, l: s.lives, s: s.teamRespawn })
-            : s.mode === 'teams' && s.goal === 'point'
+            : goal === 'point'
               ? fill(S.rulesPoint, { n: s.teamPoints, s: s.stay })
               : fill(S.rulesRounds, { n: s.mode === 'duel' ? s.rounds : s.teamRounds });
     });
@@ -497,8 +519,8 @@ export class Menus {
     return o.mode === 'duel'
       ? `${S.duel}, ${fill(S.rulesRounds, { n: o.rounds }).toLowerCase()}`
       : o.mode === 'ffa'
-        ? `${S.ffa}, ${fill(S.ffaStart, { n: o.kills }).toLowerCase()}`
-        : `${Array(o.teams).fill(o.team).join('v')}, ${text(`goal_${o.goal}`).toLowerCase()}`;
+        ? `${S.ffa}, ${(breaks(o) ? fill(S.rulesRounds, { n: o.teamRounds }) : fill(S.ffaStart, { n: o.kills })).toLowerCase()}`
+        : `${Array(o.teams).fill(o.team).join('v')}, ${text(`goal_${breaks(o) ? 'rounds' : o.goal}`).toLowerCase()}`;
   }
   leftRoom() {
     this.inRoom = null;
@@ -655,7 +677,7 @@ export class Menus {
         : s.mode === 'ffa'
           ? pick('ffa', '')
           : pick('goal', '', v => text(`goal_${v}`)) + pick('teams', '') + pick('team', ''));
-    const now = () => (s.mode === 'teams' ? s.goal : s.mode);
+    const now = () => (s.mode === 'duel' ? 'duel' : goalOf(s));
     this.openSheet(
       room ? S.matchSettings : S.rulesTitle,
       room
@@ -683,7 +705,7 @@ export class Menus {
           }
           room({ [i.name]: valueOf(i) });
           // A different mode has different choices. Keep the keyboard where it was.
-          if (!['mode', 'ffa', 'teams', 'team'].includes(i.name)) return;
+          if (!['mode', 'ffa', 'teams', 'team', 'field'].includes(i.name)) return;
           p.innerHTML = html();
           this.paintField(p, s);
           p.querySelector<HTMLElement>(`[name=${i.name}][value="${i.value}"]`)?.focus();

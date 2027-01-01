@@ -1,9 +1,11 @@
-import { type Arena, isFree, overlaps } from '../sim/arena';
+import { type Arena, type Box, isFree, liveBoxes, overlaps } from '../sim/arena';
 import type { Wall } from '../sim/world';
 import { type V3, v3 } from '../sim/math';
 
 const CELL = 0.5,
   HW = 0.3;
+/** What shooting a way through is worth in metres, for every half metre of it. */
+const THROUGH = 5;
 interface Node {
   x: number;
   y: number;
@@ -34,7 +36,10 @@ export interface NavGrid {
 export const giveNav = (a: Arena, grid: NavGrid) => void built.set(a, buildNav(a, grid));
 
 export function navGrid(arena: Arena): NavGrid {
-  const ARENA = arena.boxes,
+  // Thin walls that can be shot out count as open. Going through one that still stands costs more.
+  const ARENA = arena.tiles
+      ? liveBoxes({ half: arena.half, boxes: arena.boxes.filter(b => !b.plug) })
+      : arena.boxes,
     HALF = arena.half,
     N = Math.floor((HALF * 2) / CELL);
   const nodes: Linked[] = [];
@@ -175,7 +180,7 @@ function buildNav(arena: Arena, grid = navGrid(arena)) {
     done = new Int32Array(count);
   let run = 0;
 
-  function findPath(a: V3, b: V3, walls: Wall[]): V3[] {
+  function findPath(a: V3, b: V3, walls: Wall[], plugs: Box[] = []): V3[] {
     const s = nearestNode(a),
       e = nearestNode(b);
     if (s < 0 || e < 0) return [];
@@ -222,7 +227,8 @@ function buildNav(arena: Arena, grid = navGrid(arena)) {
       for (let l = grid.from[id]; l < grid.from[id + 1]; l++) {
         const n = to[l];
         if (done[n] === run) continue;
-        const c = g[id] + cost[l];
+        let c = g[id] + cost[l];
+        for (const b of plugs) if (overlaps(b, nodes[n].x, nodes[n].y, nodes[n].z, 0, 1)) c += THROUGH;
         if ((set[n] === run && c >= g[n]) || (walls.length && blocked(n, walls))) continue;
         g[n] = c;
         set[n] = run;

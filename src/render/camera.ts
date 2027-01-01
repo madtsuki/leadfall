@@ -138,6 +138,12 @@ export class Rig {
     this.fresh = false;
   }
 
+  /** Stays put and watches: the last look at someone going down a hole. */
+  watch(at: V3, dt: number) {
+    this.camera.lookAt(at.x, at.y + 0.6, at.z);
+    this.setFov(58, dt);
+  }
+
   private setFov(f: number, dt: number) {
     this.fov = damp(this.fov, f, 30, dt);
     this.camera.fov = this.fov;

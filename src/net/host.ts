@@ -71,6 +71,8 @@ export interface Start {
     wallId?: number;
   }[];
   drops: World['pickups'];
+  /** Strength left in each piece of a floor that breaks. */
+  tiles?: number[];
   journal: number;
 }
 
@@ -168,6 +170,7 @@ export class Host {
   private newest = 0;
   private drops = new Map<number, boolean>();
   private walls = new Map<number, string>();
+  private tiles: Uint8Array | null = null; // as last announced
   private w = new Writer();
   // Whose input is being played, for the hooks below.
   private actor: { p: Player; seq: number; view: number; known: number; human: boolean } | null = null;
@@ -179,6 +182,7 @@ export class Host {
     this.styles = dealStyles(n, o.seed);
     this.seats = Array.from({ length: n }, () => ({ link: null, bot: null }));
     this.code = codec(this.world.arena.half);
+    this.tiles = this.world.tiles;
     for (let i = 0; i < n; i++) this.toBot(i);
     this.world.online = {
       decides: true,
@@ -239,6 +243,7 @@ export class Host {
         .filter(s => this.slugs.has(s.id))
         .map(s => ({ id: s.id, pos: s.pos, normal: s.normal, value: s.value, wallId: s.wallId })),
       drops: w.pickups.filter(q => this.drops.has(q.id)),
+      tiles: this.tiles ? [...this.tiles] : undefined,
       journal: link.next,
     };
   }
@@ -263,7 +268,7 @@ export class Host {
     const unseen = a.human && w.walls.some(q => q.owner !== a.p.id && q.born > a.known * DT + 1e-6);
     return unseen
       ? liveBoxes(
-          w.arena,
+          w.ground,
           w.walls.filter(q => q.owner === a.p.id || q.born <= a.known * DT + 1e-6).map(q => q.box),
         )
       : w.boxes;
@@ -456,6 +461,7 @@ export class Host {
             this.slugs.clear();
             this.drops.clear();
             this.walls.clear();
+            this.tiles = w.tiles;
             this.add({ t: 'clear' });
           }
           this.add(e as Omit<Entry, 'tick'>);
@@ -498,6 +504,11 @@ export class Host {
       for (const id of gone) this.drops.delete(id);
       this.add({ t: 'dropsGone', ids: gone } as Omit<Entry, 'tick'>);
     }
+    if (w.tiles && w.tiles !== this.tiles) {
+      const was = this.tiles!;
+      w.tiles.forEach((hp, id) => hp !== was[id] && this.add({ t: 'tile', id, hp } as Omit<Entry, 'tick'>));
+      this.tiles = w.tiles;
+    }
     for (const q of w.walls) {
       const is = `${Math.ceil(q.hp)} ${Math.round(q.mined * 255)}`;
       if (this.walls.get(q.id) === is) continue;
@@ -517,12 +528,15 @@ export class Host {
   }
   /** Works out who one player may be told about, as bits. */
   private inView(link: Link) {
-    const ps = this.world.players,
+    const w = this.world,
+      ps = w.players,
       me = ps[link.id];
     let bits = 0;
     for (const q of ps) {
       const id = q.id;
-      if (q.team === me.team || !q.alive || (this.loudUntil[id] ?? 0) > this.tick) {
+      // Out for the round, with nobody on your side to watch: you see everyone.
+      const over = !me.alive && w.solo && !w.comesBack;
+      if (over || q.team === me.team || !q.alive || (this.loudUntil[id] ?? 0) > this.tick) {
         bits |= 1 << id;
         // Time enough for the next look, so they don't blink out in between.
         link.views[id] = Math.max(link.views[id] ?? 0, this.tick + SIGHT.every + STEP);
@@ -716,4 +730,4 @@ export class Host {
     return n <= link.got && !link.sent.has(n);
   }
 }
-const PLAIN = { death: 1, land: 1, forged: 1, dig: 1, pickup: 1, zone: 1 };
+const PLAIN = { death: 1, land: 1, forged: 1, dig: 1, pickup: 1, zone: 1, crumble: 1 };

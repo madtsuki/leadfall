@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Bot, dealStyles, SKILLS } from '../src/ai/bot';
 import { navFor } from '../src/ai/nav';
-import { type Arena, FOUNDRY, isFree, liveBoxes, mk, raycast } from '../src/sim/arena';
+import { type Arena, FOUNDRY, isDeep, isFree, liveBoxes, mk, raycast } from '../src/sim/arena';
 import { DT, HZ } from '../src/sim/config';
 import { generate, measure } from '../src/sim/mapgen';
 import { madeFor, type MapId, MAPS } from '../src/sim/maps';
@@ -83,7 +83,7 @@ describe('generated maps', () => {
 });
 
 describe('hand-made maps', () => {
-  const LAPS: Record<MapId, 2 | 4> = {
+  const LAPS: Partial<Record<MapId, 2 | 4>> = {
     foundry: 2,
     anvil: 2,
     crucible: 4,
@@ -92,7 +92,8 @@ describe('hand-made maps', () => {
     railyard: 2,
     quarry: 4,
   };
-  for (const id of Object.keys(MAPS) as MapId[])
+  // Floors that break have tests of their own.
+  for (const id of (Object.keys(MAPS) as MapId[]).filter(id => !isDeep(MAPS[id])))
     it(`${id}: fair, open and every place can be walked to`, () => {
       const a = MAPS[id],
         m = measure(a),

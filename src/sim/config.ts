@@ -169,6 +169,7 @@ export const LEAD = {
   digReach: 3.4,
   digInterval: 0.07,
   missReturn: 0.5,
+  tile: 5, // in every piece of breakable floor
   wallCost: 25,
   wallHp: 160,
   wallRefund: 20,
@@ -186,6 +187,18 @@ export const LEAD = {
   meltReturn: 0.5,
   maxSlugs: 500,
 };
+
+/** Floor that can be shot away: four pistol shots, half a second of SMG, one shotgun blast or sniper shot. */
+export const TILE = {
+  size: 1.5, // across: two people wide, so a tunnel is a tight place to meet someone
+  tall: 2, // one block out is a doorway you walk through upright, and a step you can still climb
+  layers: 5,
+  hp: 60,
+};
+/** Where people come back mid-match, and on the practice range, a patch shot out is back after this many seconds. */
+export const PATCH = { mend: 20 };
+/** A round on a breakable floor that goes on too long ends itself: the floor falls away from the outside in. */
+export const CRUMBLE = { after: 75, over: 45, warn: 1.2 };
 
 export const ROUND = { countdown: 3, over: 3.4, winsNeeded: 4 };
 /** Free-for-all: respawn until someone gets there. */

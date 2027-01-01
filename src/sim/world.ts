@@ -13,21 +13,28 @@ import {
   inTurn,
   type Turn,
   turned,
+  type Ground,
+  isDeep,
+  tileOf,
+  without,
 } from './arena';
 import {
   CROUCH_SPREAD,
+  CRUMBLE,
   DT,
   FFA,
   HEADSHOT,
   HEAT,
   LEAD,
   MOVE,
+  PATCH,
   ROUND,
   THIN,
   type WeaponId,
   WEAPON_ORDER,
   WEAPONS,
   TEAM,
+  TILE,
   ZONE,
 } from './config';
 import { add, clamp, copy, dirFrom, dist, dot, len, norm, rng, sub, type V3, v3 } from './math';
@@ -155,6 +162,8 @@ export interface Finish {
   head: boolean;
   run: number; // the killer's kills since last dying
   badges: Badge[];
+  /** Went through the floor. `by` is whoever broke it, or the one who fell. */
+  fall?: boolean;
 }
 
 export type Ev =
@@ -174,6 +183,8 @@ export type Ev =
   | { t: 'pickup'; p: number; pos: V3; value: number }
   | { t: 'wall'; p: number; id: number; pos: V3 }
   | { t: 'wallGone'; id: number; pos: V3; yaw: number; mined: boolean }
+  | { t: 'tile'; id: number; pos: V3 }
+  | { t: 'crumble' }
   | { t: 'zone'; did: 'open' | 'held' | 'contested'; team: number }
   | { t: 'phase'; phase: Phase; winner: number };
 
@@ -226,6 +237,10 @@ export function rayPlayer(o: V3, d: V3, p: Player): { t: number; head: boolean }
 /** Rounding must not move anything to another step: online, two machines keep the same timers to different precision. */
 const SOON = 1e-5;
 
+/** Whether a place is on a box, seen from above. */
+const over = (b: Box, p: { x: number; z: number }, more = 0) =>
+  p.x > b.min.x - more && p.x < b.max.x + more && p.z > b.min.z - more && p.z < b.max.z + more;
+
 export type Rules = 'rounds' | 'ffa' | 'kills' | 'point' | 'practice';
 /** The spot to hold: which one, for how long, who scores from it (-1 is nobody). */
 export interface Zone {
@@ -273,6 +288,20 @@ export class World {
   readonly arena: Arena;
   players: Player[] = [];
   boxes: Box[];
+  /** The map without the tiles that are gone. */
+  ground: Ground;
+  /** Strength left in each tile, 0 once it is gone. Replaced, never changed in place, so a replay can keep it. */
+  tiles: Uint8Array | null = null;
+  /** Who broke each tile, and when. */
+  private broke: { by: number; at: number }[] = [];
+  /** Blocks somebody has just broken, for bots to hear. */
+  digs: { by: number; at: number; pos: V3 }[] = [];
+  /** The floor is falling away by itself. */
+  crumbling = false;
+  private liveFor = 0;
+  private doomed: { i: number; at: number }[] = [];
+  private edge: number[][] = []; // columns still to fall, the next one last
+  private span = 0; // how many there were
   slugs: Slug[] = [];
   walls: Wall[] = [];
   pickups: Pickup[] = [];
@@ -322,7 +351,9 @@ export class World {
     this.rand = rng(seed);
     this.rules = o.rules ?? 'rounds';
     this.arena = o.arena ?? FOUNDRY;
+    this.ground = this.arena;
     this.boxes = liveBoxes(this.arena);
+    this.mendFloor();
     this.scrapTimers = this.arena.scrap.map(() => 0);
     const n = o.players ?? 2;
     this.teams = this.rules === 'ffa' ? n : (o.teams ?? 2);
@@ -360,6 +391,10 @@ export class World {
   /** You come back after going down, instead of waiting for the next round. */
   get comesBack() {
     return this.rules === 'ffa' || this.rules === 'kills' || this.rules === 'point';
+  }
+  /** Everyone is on their own. */
+  get solo() {
+    return this.teams === this.kills.length;
   }
   /** Where the point is `ahead` moves from now. */
   zoneAt(ahead = 0): V3 {
@@ -486,7 +521,8 @@ export class World {
     this.slugs = [];
     this.walls = [];
     this.pickups = [];
-    this.boxes = liveBoxes(this.arena);
+    this.mendFloor();
+    this.rebuild();
     this.scrapTimers.fill(0);
     this.setPhase('countdown', ROUND.countdown);
   }
@@ -571,9 +607,11 @@ export class World {
   /** The parts of a step, for a server whose players' inputs arrive unevenly: `open`, any number of `act`, `close`. */
   open(dt = DT) {
     this.time += dt;
+    if (this.tiles && (this.practice || this.comesBack) && !isDeep(this.arena)) this.patch();
     if (this.practice) this.stepPractice(dt);
     else if (this.comesBack) this.stepOpen(dt);
-    else if (this.phase !== 'live' && this.phase !== 'matchOver') {
+    else if (this.phase === 'live') this.stepFloor(dt);
+    else if (this.phase !== 'matchOver') {
       this.phaseT -= dt;
       if (this.phaseT <= 0) {
         if (this.phase === 'countdown') this.setPhase('live', 0);
@@ -655,6 +693,8 @@ export class World {
     this.stepEmote(p, inp);
     if (p.mantle) this.stepMantle(p, inp, dt);
     else this.stepMove(p, inp, dt, frozen);
+    if (this.arena.melt !== undefined && p.pos.y < this.arena.melt && this.online?.decides !== false)
+      this.fallIn(p);
   }
 
   /** Choosing the one you are doing stops it, and so does doing anything else. */
@@ -826,7 +866,7 @@ export class World {
       } else if (wall) {
         const pos = add(o, d, wall.t);
         ends.push(pos);
-        this.impact(pos, wall.normal, wall.box, (w.perShot * LEAD.missReturn) / w.pellets, w.damage);
+        this.impact(pos, wall.normal, wall.box, (w.perShot * LEAD.missReturn) / w.pellets, w.damage, p.id);
       } else ends.push(add(o, d, 60));
     }
     this.events.push({ t: 'shot', p: p.id, weapon: w.id, ends });
@@ -868,6 +908,7 @@ export class World {
       b = this.burst[by];
     this.streak[v.id] = 0;
     this.burst[v.id].n = 0;
+    if (by === v.id) return { weapon: k.weapon, head, run: 0, badges: [] };
     const run = ++this.streak[by];
     if (this.practice) return { weapon: k.weapon, head, run, badges: [] };
     b.n = this.time - b.at <= BURST ? b.n + 1 : 1;
@@ -893,10 +934,18 @@ export class World {
     return { weapon: k.weapon, head, run, badges };
   }
 
-  private impact(pos: V3, normal: V3, box: Box, value: number, dmg: number) {
+  private impact(pos: V3, normal: V3, box: Box, value: number, dmg: number, by: number) {
     this.events.push({ t: 'impact', pos, normal, lead: value > 0, metal: box.kind === 'wall' });
     if (this.online?.decides === false) return;
-    if (box.wallId !== undefined) {
+    if (box.kind === 'melt') return;
+    const tile = tileOf(box.wallId);
+    if (tile >= 0 && this.tiles) {
+      const left = this.tiles[tile] - dmg;
+      // The rest of a blast that has just broken it goes nowhere: one shot never opens two layers.
+      if (!this.tiles[tile]) return;
+      if (left <= 0) return this.breakTile(tile, by, value);
+      this.hurtTile(tile, left);
+    } else if (box.wallId !== undefined) {
       const wall = this.walls.find(w => w.id === box.wallId);
       if (wall && (wall.hp -= dmg) <= 0) {
         this.removeWall(wall, false);
@@ -924,6 +973,11 @@ export class World {
     v.vel.z += dir.z * push * 0.5;
     this.events.push({ t: 'hit', from: by, to: v.id, dmg, head, pos, dir });
     if (v.hp > 0) return took;
+    this.goDown(v, by, head, pos, dir, 3 + push);
+    return took;
+  }
+
+  private goDown(v: Player, by: number, head: boolean, pos: V3, dir: V3, force: number, fall = false) {
     v.hp = 0;
     v.alive = false;
     this.stats[v.id].deaths++;
@@ -933,29 +987,213 @@ export class World {
       by,
       pos,
       dir,
-      force: 3 + push,
+      force,
       ...this.finish(v, by, head, pos),
+      fall,
     });
-    this.dropLead(v);
+    if (fall) v.lead = 0;
+    else this.dropLead(v);
     if (this.practice) {
       this.respawnT = 1.6;
-      return took;
+      return;
     }
-    this.kills[by]++;
+    if (by !== v.id) this.kills[by]++;
     this.deaths[v.id]++;
     if (this.comesBack) {
       if (this.rules !== 'point') this.points[this.teamOf(by)]++;
       this.back[v.id] = --this.livesLeft[v.id] >= 0 ? this.respawn : Infinity;
       this.fallen.push({ pos: copy(v.pos), at: this.time });
-      return took;
+      return;
     }
     const left = new Set(this.players.filter(q => q.alive).map(q => q.team));
-    if (left.size > 1) return took;
+    if (left.size > 1) return;
     const winner = [...left][0];
     this.wins[winner]++;
     this.lastWinner = winner;
     this.setPhase('over', ROUND.over, winner);
-    return took;
+  }
+
+  // ---------------------------------------------------------------- floor that breaks
+
+  /** Brings `boxes` up to date with the walls and tiles there are. */
+  rebuild() {
+    this.boxes = liveBoxes(
+      this.ground,
+      this.walls.map(w => w.box),
+    );
+  }
+  /** The whole floor again. */
+  mendFloor() {
+    this.broke = [];
+    this.digs = [];
+    this.crumbling = false;
+    this.liveFor = 0;
+    this.doomed = [];
+    this.edge = [];
+    if (this.arena.tiles) this.setTiles(new Uint8Array(this.arena.tiles.length).fill(TILE.hp));
+  }
+  setTiles(hp: Uint8Array) {
+    const gone = new Set(this.arena.tiles!.filter((_, i) => !hp[i]));
+    this.tiles = hp;
+    this.ground = gone.size
+      ? { half: this.arena.half, boxes: this.arena.boxes.filter(b => !gone.has(b)) }
+      : this.arena;
+    this.rebuild();
+  }
+  /** Puts back what has been gone long enough, unless somebody is standing there. */
+  private patch() {
+    const back = this.arena.tiles!.flatMap((b, i) =>
+      !this.tiles![i] &&
+      this.time - (this.broke[i]?.at ?? 0) > PATCH.mend &&
+      !this.players.some(
+        p => p.alive && overlaps(b, p.pos.x, p.pos.y, p.pos.z, MOVE.halfWidth + 0.05, p.height),
+      )
+        ? [i]
+        : [],
+    );
+    for (const i of back) this.closeTile(i);
+  }
+  /** One that was gone is there again. */
+  closeTile(i: number, hp: number = TILE.hp) {
+    const all = this.tiles!.slice();
+    all[i] = hp;
+    this.setTiles(all);
+  }
+  /** Changes how much a tile can still take. */
+  hurtTile(i: number, left: number) {
+    this.tiles = this.tiles!.slice();
+    this.tiles[i] = left;
+  }
+  /** Takes a tile away, and lets go of what lay on it. Returns the lead that was stuck in it. */
+  openTile(i: number) {
+    const b = this.arena.tiles![i];
+    if (this.tiles![i]) this.ground = without(this.ground, b);
+    this.hurtTile(i, 0);
+    this.rebuild();
+    let stuck = 0;
+    this.slugs = this.slugs.filter(s => s.wallId !== b.wallId || ((stuck += s.value), false));
+    for (const q of this.pickups)
+      if (q.rest && Math.abs(q.pos.y - b.max.y) < 0.3 && over(b, q.pos, 0.1)) q.rest = false;
+    this.events.push({
+      t: 'tile',
+      id: i,
+      pos: v3((b.min.x + b.max.x) / 2, b.min.y, (b.min.z + b.max.z) / 2),
+    });
+    return stuck;
+  }
+  /** Breaks a tile. Its lead, and whatever was shot into it, flies out. `by` is -1 when it fell by itself. */
+  private breakTile(i: number, by: number, more = 0) {
+    const tiles = this.arena.tiles!,
+      b = tiles[i];
+    if (!this.tiles![i]) return;
+    this.broke[i] = { by, at: this.time };
+    // Digging is loud: anyone near can tell roughly where it is.
+    if (by >= 0) {
+      this.digs = this.digs.filter(d => this.time - d.at < 3);
+      this.digs.push({
+        by,
+        at: this.time,
+        pos: v3((b.min.x + b.max.x) / 2, b.min.y, (b.min.z + b.max.z) / 2),
+      });
+    }
+    const value = this.openTile(i) + more + LEAD.tile;
+    for (const w of this.walls.filter(w => Math.abs(w.box.min.y - b.max.y) < 0.05 && over(b, w.box.turn!)))
+      this.removeWall(w, false);
+    tiles.forEach((q, k) => q.on === i && this.breakTile(k, by));
+    if (by < 0) return;
+    const x = (b.min.x + b.max.x) / 2,
+      z = (b.min.z + b.max.z) / 2,
+      // Out of the top if that is clear, so most of it lands beside the hole. In a tunnel it spills where it was.
+      up = isFree(this.boxes, x, b.max.y + 0.1, z, 0.2, 0.6);
+    const parts = up ? 2 : 1;
+    for (let k = 0; k < parts; k++) {
+      const a = this.rand() * Math.PI * 2,
+        s = (up ? 2 : 0.6) + this.rand();
+      this.pickups.push({
+        id: this.nextId++,
+        pos: v3(x, up ? b.max.y + 0.1 : (b.min.y + b.max.y) / 2, z),
+        vel: v3(Math.cos(a) * s, up ? 5 + this.rand() * 1.5 : 1, Math.sin(a) * s),
+        value: value / parts,
+        rest: false,
+        born: this.time,
+        pile: -1,
+      });
+    }
+  }
+  /** Two people who can't reach each other could wait all day. In the end the floor decides. */
+  private stepFloor(dt: number) {
+    const tiles = this.arena.tiles;
+    if (!tiles || !isDeep(this.arena)) return;
+    this.liveFor += dt;
+    if (this.liveFor < CRUMBLE.after) return;
+    if (!this.crumbling) {
+      this.crumbling = true;
+      const columns = new Map<string, number[]>();
+      tiles.forEach((b, i) => {
+        const k = `${b.min.x},${b.min.z}`;
+        if (b.on === undefined) columns.set(k, [...(columns.get(k) ?? []), i]);
+      });
+      this.edge = [...columns.values()]
+        .map(list => {
+          const b = tiles[list[0]],
+            out = Math.max(Math.abs(b.min.x + b.max.x), Math.abs(b.min.z + b.max.z)) / 2;
+          return { list, out: out + this.rand() * TILE.size };
+        })
+        .sort((a, b) => a.out - b.out)
+        .map(c => c.list);
+      this.span = this.edge.length;
+      this.events.push({ t: 'crumble' });
+    }
+    const due = Math.ceil(this.span * (1 - (this.liveFor - CRUMBLE.after) / CRUMBLE.over));
+    while (this.edge.length && this.edge.length > due)
+      for (const i of this.edge.pop()!)
+        if (this.tiles![i]) {
+          this.hurtTile(i, 1);
+          this.doomed.push({ i, at: this.time + CRUMBLE.warn });
+        }
+    while (this.doomed.length && this.doomed[0].at <= this.time) this.breakTile(this.doomed.shift()!.i, -1);
+  }
+  /** Into the molten lead. It counts for whoever opened the floor there, or had just hit them. */
+  private fallIn(p: Player) {
+    const dir = v3(0, -1, 0),
+      pos = copy(p.pos);
+    // Once the round is decided it costs nothing.
+    if (this.phase !== 'live') {
+      p.alive = false;
+      this.events.push({
+        t: 'death',
+        p: p.id,
+        by: p.id,
+        pos,
+        dir,
+        force: 1,
+        weapon: p.weapon,
+        head: false,
+        run: 0,
+        badges: [],
+        fall: true,
+      });
+      return;
+    }
+    let last = { by: -1, at: -Infinity };
+    this.arena.tiles?.forEach((b, i) => {
+      const q = this.broke[i];
+      if (q && q.at > last.at && over(b, p.pos)) last = q;
+    });
+    const hit = this.struck[p.id],
+      foe = (by: number) => by >= 0 && this.teamOf(by) !== p.team,
+      by =
+        foe(last.by) && this.time - last.at < 8
+          ? last.by
+          : hit && foe(hit.by) && this.time - hit.at < 4
+            ? hit.by
+            : p.id;
+    if (by !== p.id) {
+      const s = this.stats[by];
+      s.kills++;
+      s.streak = Math.max(s.streak, this.streak[by] + 1);
+    }
+    this.goDown(p, by, false, pos, dir, 1, true);
   }
 
   private dropLead(p: Player) {
@@ -1117,10 +1355,7 @@ export class World {
 
   private removeWall(w: Wall, mined: boolean) {
     this.walls = this.walls.filter(x => x !== w);
-    this.boxes = liveBoxes(
-      this.arena,
-      this.walls.map(x => x.box),
-    );
+    this.rebuild();
     // Slugs stuck in a wall go down with it.
     this.slugs = this.slugs.filter(s => s.wallId !== w.id);
     const b = w.box;
@@ -1134,7 +1369,7 @@ export class World {
   }
 
   /** Loose lead bounces, then lies still. */
-  fall(q: Pickup, dt = DT) {
+  fall(q: Pick<Pickup, 'pos' | 'vel' | 'rest'>, dt = DT) {
     q.vel.y -= 16 * dt;
     const s = len(q.vel) * dt;
     const hit = s > 0 ? raycast(this.boxes, q.pos, norm(q.vel), s + 0.08) : null;
@@ -1165,6 +1400,7 @@ export class World {
     this.pickups = this.pickups.filter(q => {
       if (!q.rest) {
         this.fall(q, dt);
+        if (q.pos.y < (this.arena.melt ?? -Infinity)) return false;
         if (this.time - q.born < 0.45) return true;
       }
       for (const p of this.players) {

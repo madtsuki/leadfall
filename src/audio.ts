@@ -18,6 +18,8 @@ const CARRY: Record<string, [ref: number, roll: number]> = {
   bead: [2.5, 1.6],
   death: [6, 1.1],
   wall: [6, 1.1],
+  tile: [6, 1.1],
+  quench: [6, 1.1],
 };
 const CARRY_REST: [number, number] = [4, 1.3];
 /** Below this a sound can't be heard under the rest, so it isn't worth a voice. */
@@ -783,6 +785,23 @@ export class Sound {
       this.strike(o, 'lead', 260 + Math.random() * 620, 0.26 * 0.88 ** i, 0.1, t);
       t += 0.025 + Math.random() * 0.05;
     }
+  }
+  /** A piece of floor gives way: a crack, then rubble. */
+  tile(p: V3) {
+    const o = this.open('tile', 5, 0.5, p, 0.7);
+    this.tone(o, { from: this.vary(120, 0.15), to: 40, time: 0.16, gain: 0.75 });
+    this.hiss(o, { filter: 'lowpass', from: this.vary(2200, 0.2), to: 260, time: 0.2, gain: 0.6 });
+    let t = 0.03;
+    for (let i = 0; i < 5; i++) {
+      this.strike(o, 'wood', 130 + Math.random() * 260, 0.3 * 0.85 ** i, 0.05, t);
+      t += 0.03 + Math.random() * 0.05;
+    }
+  }
+  /** Into the melt. */
+  quench(p: V3 | null) {
+    const o = this.open('quench', 3, 0.9, p, 0.8);
+    this.hiss(o, { filter: 'bandpass', from: 3200, to: 500, q: 0.8, time: 0.8, gain: 0.7, attack: 0.01 });
+    this.tone(o, { from: 90, to: 34, time: 0.3, gain: 0.7 });
   }
   /** A dull knock: something other than lead is in the way. */
   denied() {

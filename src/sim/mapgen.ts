@@ -382,11 +382,13 @@ export interface Measure {
 export function measure(a: Arena): Measure {
   const n = Math.floor(a.half * 2),
     at = (k: number) => -a.half + ((k + 0.5) * a.half * 2) / n,
-    free = new Uint8Array(n * n);
+    free = new Uint8Array(n * n),
+    // What can be shot out doesn't cut a place off.
+    fixed = a.boxes.some(b => b.plug) ? a.boxes.filter(b => !b.plug) : a.boxes;
   let open = 0;
   for (let j = 0; j < n; j++)
     for (let i = 0; i < n; i++)
-      if (isFree(a.boxes, at(i), 0.05, at(j), 0.3, 1.7)) {
+      if (isFree(fixed, at(i), 0.05, at(j), 0.3, 1.7)) {
         free[j * n + i] = 1;
         open++;
       }

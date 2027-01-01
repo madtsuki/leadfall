@@ -13,6 +13,8 @@ export const gunIcon = (id: WeaponId) =>
   `<svg class="gun" viewBox="0 0 ${GUNS[id][0]} 18" style="width:${GUNS[id][0]}px"><path d="${GUNS[id][1]}"/></svg>`;
 export const headIcon =
   '<svg class="headshot" viewBox="0 0 18 18"><circle cx="9" cy="9" r="5" /><path d="M9 0v5M9 13v5M0 9h5M13 9h5"/></svg>';
+export const fallIcon =
+  '<svg class="fall" viewBox="0 0 22 18"><path d="M0 1h7v4H0zM15 1h7v4h-7zM9.500 1h3v7H16l-5 6-5-6h3.500zM0 15q2.700-2 5.500 0t5.500 0 5.500 0 5.500 0v3H0z"/></svg>';
 export const flameIcon =
   '<svg viewBox="0 0 12 14"><path d="M6.5 0c.6 2.6 4.5 4.300 4.500 8.400A4.900 4.900 0 0 1 6 13.800 4.900 4.900 0 0 1 1 8.700C1 6.400 2.600 5.200 3 3.500c1 .5 1.500 1.300 1.700 2.200C6 4.400 6.700 2.300 6.500 0z"/></svg>';
 

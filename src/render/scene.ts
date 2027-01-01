@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { Arena, Box } from '../sim/arena';
-import { LEAD, ZONE } from '../sim/config';
+import { type Arena, type Box, isDeep } from '../sim/arena';
+import { LEAD, TILE, ZONE } from '../sim/config';
 import { clamp, type V3 } from '../sim/math';
 import type { World } from '../sim/world';
-import { CASTER, matte, Sunlight, TOWARDS_SUN } from './surface';
+import { CASTER, matte, molten, Sunlight, TOWARDS_SUN } from './surface';
 
 /** Warm chalk, ink and molten lead. Orange is reserved for things that are hot or worth lead. */
 export const COLOR = {
@@ -21,6 +21,10 @@ export const COLOR = {
   red: 0xa72905,
   green: 0x057705,
   lead: 0x6f7886,
+  /** What can't be broken, where most things can. */
+  steel: 0x9a9690,
+  /** What can be broken, where most things can't. */
+  patch: 0xc98d5e,
   hot: 0xff8a2a,
 };
 
@@ -58,6 +62,91 @@ function keepFaces(g: THREE.BufferGeometry, faces: number[]) {
   return g;
 }
 
+/** Floor that can be shot away: one draw for all of it, and one for the lines between. */
+export class Floor {
+  readonly mesh: THREE.InstancedMesh;
+  readonly edges: THREE.LineSegments;
+  /** How high the ground is. */
+  readonly top: number;
+  private hurt: THREE.InstancedBufferAttribute;
+  private lines: Float32Array;
+  private shown: Uint8Array | null = null;
+
+  constructor(
+    private tiles: Box[],
+    material: THREE.Material,
+    line: THREE.Material,
+    /** Loose pieces on an ordinary map: they have to look breakable at a glance. */
+    private patches = false,
+  ) {
+    const cube = painted(new THREE.BoxGeometry(1, 1, 1), 0xffffff),
+      count = tiles.length;
+    this.hurt = new THREE.InstancedBufferAttribute(new Float32Array(count), 1);
+    cube.setAttribute('hurt', this.hurt);
+    this.mesh = new THREE.InstancedMesh(cube, material, count);
+    this.mesh.frustumCulled = false;
+    const top = (this.top = Math.max(...tiles.filter(b => b.on === undefined).map(b => b.max.y))),
+      shapes = tiles.map(b => new THREE.EdgesGeometry(solid(b))),
+      each = shapes[0].attributes.position.array.length;
+    this.lines = new Float32Array(each * count);
+    tiles.forEach((b, i) => {
+      this.lines.set(shapes[i].attributes.position.array, each * i);
+      shapes[i].dispose();
+      this.mesh.setColorAt(
+        i,
+        // Each layer a shade darker, so you can tell how deep you are.
+        patches
+          ? tint.setHex(COLOR.patch)
+          : b.on !== undefined
+            ? tint.setHex(COLOR.block)
+            : b.max.y === top
+              ? tint.setHex(COLOR.floor)
+              : tint.setHex(COLOR.platform).multiplyScalar(1 - 0.035 * (top - b.max.y)),
+      );
+    });
+    this.edges = new THREE.LineSegments(
+      new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(this.lines.slice(), 3)),
+      line,
+    );
+    this.edges.frustumCulled = false;
+  }
+  /** Brings the picture up to date. True if a tile came or went. */
+  show(hp: Uint8Array) {
+    if (hp === this.shown) return false;
+    const at = this.edges.geometry.attributes.position as THREE.BufferAttribute,
+      each = this.lines.length / this.tiles.length;
+    let moved = false;
+    this.tiles.forEach((b, i) => {
+      const was = this.shown?.[i];
+      if (was === hp[i]) return;
+      this.hurt.setX(i, Math.max(this.patches ? 0.35 : 0, 1 - hp[i] / TILE.hp));
+      if (was !== undefined && !was === !hp[i]) return;
+      moved = true;
+      const there = hp[i] ? 1 : 0;
+      dummy.rotation.set(0, 0, 0);
+      dummy.position.set((b.min.x + b.max.x) / 2, (b.min.y + b.max.y) / 2, (b.min.z + b.max.z) / 2);
+      dummy.scale.set((b.max.x - b.min.x) * there, (b.max.y - b.min.y) * there, (b.max.z - b.min.z) * there);
+      dummy.updateMatrix();
+      this.mesh.setMatrixAt(i, dummy.matrix);
+      // After the first time only what moved is sent to the card.
+      if (this.shown) {
+        this.mesh.instanceMatrix.addUpdateRange(i * 16, 16);
+        at.addUpdateRange(i * each, each);
+      }
+      for (let k = i * each; k < (i + 1) * each; k++) at.array[k] = there ? this.lines[k] : 0;
+    });
+    this.hurt.needsUpdate = true;
+    if (moved) this.mesh.instanceMatrix.needsUpdate = at.needsUpdate = true;
+    this.shown = hp;
+    return moved;
+  }
+  dispose() {
+    this.mesh.geometry.dispose();
+    this.mesh.dispose();
+    this.edges.geometry.dispose();
+  }
+}
+
 export class Stage {
   readonly scene = new THREE.Scene();
   private slugs: THREE.InstancedMesh;
@@ -71,6 +160,8 @@ export class Stage {
   readonly light: Sunlight;
   private ghost = new THREE.Group();
   private point = new THREE.Group();
+  private floor: Floor | null = null;
+  private melt = molten();
   private world = new THREE.Group();
   private arena: Arena | null = null;
   private lines = new THREE.LineBasicMaterial({ color: COLOR.line, transparent: true, opacity: 0.42 });
@@ -210,23 +301,44 @@ export class Stage {
       if (o instanceof THREE.Mesh || o instanceof THREE.LineSegments) o.geometry.dispose();
     });
     this.world.clear();
+    this.floor?.dispose();
+    this.floor = a.tiles ? new Floor(a.tiles, this.light.material, this.lines, !isDeep(a)) : null;
+    if (this.floor) this.world.add(this.floor.mesh, this.floor.edges);
+    this.light.material.uniforms.glow.value = a.melt === undefined ? 0 : 1;
     const chunks = new Map<string, THREE.BufferGeometry[]>(),
       edges: THREE.BufferGeometry[] = [],
       casters: THREE.BufferGeometry[] = [];
     for (const b of a.boxes) {
+      if (b.kind === 'tile') continue;
+      if (b.kind === 'melt') {
+        const pool = new THREE.Mesh(
+          new THREE.PlaneGeometry(a.half * 2, a.half * 2).rotateX(-Math.PI / 2),
+          this.melt,
+        );
+        pool.position.y = a.melt ?? 0;
+        this.world.add(pool);
+        continue;
+      }
       const g = solid(b);
       if (b.kind !== 'floor') casters.push(g.clone());
       if (b.kind !== 'floor' && b.kind !== 'bound') edges.push(new THREE.EdgesGeometry(g));
       const x = Math.floor((b.min.x + b.max.x) / 2 / CHUNK),
         z = Math.floor((b.min.z + b.max.z) / 2 / CHUNK),
         key = b.kind === 'floor' ? 'floor' : b.kind === 'bound' ? `bound${b.min.x},${b.min.z}` : `${x},${z}`;
-      painted(g, b.kind === 'wall' ? COLOR.lead : COLOR[b.kind]);
+      painted(
+        g,
+        b.kind === 'wall' ? COLOR.lead : isDeep(a) && b.kind === 'block' ? COLOR.steel : COLOR[b.kind],
+      );
       keepFaces(g, b.kind === 'floor' ? [2] : b.min.y < 0.01 ? [0, 1, 2, 4, 5] : [0, 1, 2, 3, 4, 5]);
       chunks.set(key, [...(chunks.get(key) ?? []), g]);
     }
     for (const [key, list] of chunks) this.still(list, key === 'floor' ? 5 : 0);
     this.world.add(new THREE.LineSegments(mergeGeometries(edges), this.lines));
-    this.light.setStill(mergeGeometries(casters), a.half);
+    this.light.setStill(
+      mergeGeometries(casters),
+      a.half,
+      this.floor && { mesh: this.floor.mesh, top: isDeep(a) ? this.floor.top : 0 },
+    );
     for (const g of [...edges, ...casters]) g.dispose();
     this.skyline(a.half);
   }
@@ -283,8 +395,10 @@ export class Stage {
     if (w) w.shake = 1;
   }
 
-  update(world: Pick<World, 'time' | 'slugs' | 'pickups' | 'walls'>, dt: number) {
+  update(world: Pick<World, 'time' | 'slugs' | 'pickups' | 'walls' | 'tiles'>, dt: number) {
     const t = world.time;
+    this.melt.uniforms.time.value = t;
+    if (this.floor && world.tiles && this.floor.show(world.tiles)) this.light.changed();
     // Slugs arrive glowing and cool to grey.
     this.slugs.count = world.slugs.length;
     world.slugs.forEach((s, i) => {

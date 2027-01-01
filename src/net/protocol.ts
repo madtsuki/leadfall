@@ -1,4 +1,4 @@
-import { madeFor, type MapId } from '../sim/maps';
+import { breakfloorFor, madeFor, type MapId } from '../sim/maps';
 import { HAT_COLORS, HAT_WAYS, HATS } from '../hats';
 import { CHOICES, type MatchMode, type Settings } from '../settings';
 import type { Stats } from '../sim/stats';
@@ -6,7 +6,7 @@ import type { WorldOptions } from '../sim/world';
 import type { Start } from './host';
 
 /** Goes up whenever the game and the server would no longer understand each other. */
-export const VERSION = 6;
+export const VERSION = 7;
 /** Marks a packed message among the game's own. Matches are numbered 0 to 14, so no snapshot starts this way. */
 export const PACKED = 0xff;
 /** WebSocket connections each player uses, so a lost packet holds up only some of the traffic. */
@@ -47,6 +47,12 @@ export function readOptions(from: unknown, now: MatchOptions): MatchOptions {
   return out as unknown as MatchOptions;
 }
 
+/** Whether the floor breaks. That is always played in rounds with one life each, whatever the mode. */
+export const breaks = (s: MatchOptions) => (s.mode === 'duel' ? s.map : s.field) === 'breakfloor';
+/** What a match is played for. */
+export const goalOf = (s: MatchOptions) =>
+  s.mode === 'duel' || breaks(s) ? 'rounds' : s.mode === 'ffa' ? 'ffa' : s.goal;
+
 /** How many play, in how many teams, and by which rules. */
 export function matchRules(s: MatchOptions): { players: number; teams: number; rules: WorldOptions } {
   const m: MatchMode = s.mode,
@@ -56,10 +62,10 @@ export function matchRules(s: MatchOptions): { players: number; teams: number; r
     players,
     teams,
     rules: {
-      rules: m === 'ffa' ? 'ffa' : m === 'teams' ? s.goal : 'rounds',
+      rules: goalOf(s),
       players,
       teams,
-      rounds: m === 'teams' ? s.teamRounds : m === 'duel' ? s.rounds : undefined,
+      rounds: m === 'duel' ? s.rounds : s.teamRounds,
       target: m === 'ffa' ? s.kills : s.goal === 'point' ? s.teamPoints : s.teamKills,
       respawn: m === 'ffa' ? s.respawn : s.teamRespawn,
       time: (m === 'ffa' ? s.minutes : s.teamMinutes) * 60,
@@ -71,8 +77,9 @@ export function matchRules(s: MatchOptions): { players: number; teams: number; r
 
 /** The hand-made map these settings ask for, or null for one that has yet to be built. */
 export function mapOf(s: MatchOptions): MapId | null {
-  if (s.mode === 'duel') return s.map === 'new' ? null : s.map;
   const { players, teams } = matchRules(s);
+  if (breaks(s)) return breakfloorFor(players, s.mode === 'ffa' ? 0 : teams);
+  if (s.mode === 'duel') return s.map === 'new' ? null : s.map;
   return s.field === 'new' ? null : madeFor(players, s.mode === 'ffa' ? 0 : teams);
 }
 

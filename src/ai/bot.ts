@@ -1,5 +1,5 @@
-import { raycast } from '../sim/arena';
-import { MOVE, WEAPONS, type WeaponId, ZONE } from '../sim/config';
+import { isDeep, raycast } from '../sim/arena';
+import { MOVE, TILE, WEAPONS, type WeaponId, ZONE } from '../sim/config';
 import {
   add,
   anglesOf,
@@ -14,7 +14,9 @@ import {
   v3,
   wrapAngle,
 } from '../sim/math';
+import { habitsFor } from './habits';
 import { type Nav, navFor } from './nav';
+import { type TileNav, tileNavFor } from './tileNav';
 import { chestOf, emptyInput, eyeOf, headOf, type Input, type Player, type World } from '../sim/world';
 
 export interface Skill {
@@ -182,7 +184,34 @@ export function dealStyles(n: number, seed: number): Style[] {
   return out.slice(0, n);
 }
 
+/** Thin walls that can be shot out and are still standing. */
+const plugsOf = (w: World) => w.arena.tiles?.filter((b, i) => b.plug && w.tiles![i]) ?? [];
+
 type Mode = 'hunt' | 'fight' | 'hide' | 'heal' | 'loot';
+
+/**
+ * What a bot is up to on a floor that breaks:
+ * - `guard` its own side and listen, `wait` where somebody is about to surface, or `pounce` on them through their roof
+ * - `flank` under the wall by a wide route, come up `under` them, `rush` an open tunnel, or just `seek`
+ * - `flee` to the middle once the edges are falling away
+ */
+interface Scheme {
+  kind: 'guard' | 'wait' | 'pounce' | 'flank' | 'under' | 'rush' | 'seek' | 'flee';
+  goal: V3;
+  /** Where to go from there. */
+  then?: V3;
+  /** Where it thought they were. */
+  about: V3;
+  from: number;
+  until: number;
+  watch?: V3;
+  /** Going by what it has learned of them, so noises off don't draw it away. */
+  sure?: boolean;
+  /** When the news it goes by is from. */
+  news: number;
+  /** When it last thought about lying in wait instead. */
+  weighed?: number;
+}
 
 export class Bot {
   mode: Mode = 'hunt';
@@ -227,7 +256,27 @@ export class Bot {
   private heardT = 0;
   private flinch = 0;
   private clock = 0;
-  private nav!: Nav;
+  private nav!: Nav | TileNav;
+  /** On a floor that breaks. */
+  private tiles: TileNav | null = null;
+  /** Shooting the floor out from under them, not at them. */
+  private under = false;
+  /** The block in its way, which it is shooting out. */
+  private cut: V3 | null = null;
+  private cutting = false;
+  /** What it means to do on a floor that breaks. It sticks to this until it is done or overtaken by events. */
+  private scheme: Scheme | null = null;
+  private lastKind: Scheme['kind'] = 'seek';
+  /** The best it has to go on: where somebody was last seen or heard. */
+  private word: { pos: V3; at: number } | null = null;
+  /** The last news it passed on or was passed. */
+  private called: typeof this.word = null;
+  private wordOf: V3 | null = null;
+  private heardDig = 0;
+  private waiting = false;
+  /** Seconds left of looking through a gap it has just opened. */
+  private peek = 0;
+  private pathFor: V3 | null = null;
   private stop = -1;
   private roam: V3 | null = null;
   private scanT = 0;
@@ -242,6 +291,8 @@ export class Bot {
   private slideHold = 0;
   private slideT = 0;
   private charge = 0;
+  /** How readily it shoots its way through a passage. */
+  sneaks = 1;
   /** Recent target offsets from now, so aim follows where the target was, as a person's would. */
   private trail: V3[] = [];
 
@@ -262,11 +313,17 @@ export class Bot {
     const inp = emptyInput(),
       me = w.players[this.id];
     if (!me.alive) return inp;
-    this.nav = navFor(w.arena);
+    this.tiles = isDeep(w.arena) ? tileNavFor(w) : null;
+    this.nav = this.tiles ?? navFor(w.arena);
+    if (this.tiles) habitsFor(w).watch();
+    this.waiting = false;
+    this.cutting = !!this.cut;
+    this.cut = null;
     if (this.life !== me.life) this.reset(me);
     const foe = this.chooseFoe(w, me, dt);
     this.trail.push(copy(foe.pos));
-    if (this.trail.length > 1 + Math.round(this.skill.lag / dt)) this.trail.shift();
+    const late = this.skill.lag * (1 - 0.4 * this.keen(me));
+    while (this.trail.length > 1 + Math.round(late / dt)) this.trail.shift();
 
     // Looking costs more than all the rest, and 30 times a second is plenty: nobody reacts faster.
     if ((this.lookT -= dt) <= 0 || this.lookedAt !== foe.id) {
@@ -284,7 +341,8 @@ export class Bot {
         (1 - 0.15 * clamp((dist(me.pos, foe.pos) - 14) / 25, 0, 1));
     }
     const inView = this.inView && foe.alive,
-      { reaction, settle } = this.skill;
+      { reaction } = this.skill,
+      settle = this.settle(me);
     this.clock += dt;
     this.flinch = Math.max(0, this.flinch - dt * 2);
     this.seenFor = inView
@@ -296,11 +354,14 @@ export class Bot {
     this.sees = sees;
     this.unseen = sees ? 0 : this.unseen + dt;
     this.sense(w, me, foe, sees, dt);
+    if (this.tiles) this.listen(w, me);
     // Sight, gunfire, and after a while a rough hunch about where you are.
     if (sees) this.known = copy(foe.pos);
-    else if (this.unseen > 5 && this.wary <= 0 && foe.alive && this.think <= 0) {
+    else if (!this.tiles && this.unseen > 5 && this.wary <= 0 && foe.alive && this.think <= 0) {
       this.known = v3(foe.pos.x + (this.rand() - 0.5) * 8, foe.pos.y, foe.pos.z + (this.rand() - 0.5) * 8);
     }
+
+    if (this.known && this.known !== this.wordOf) this.word = { pos: (this.wordOf = this.known), at: w.time };
 
     this.think -= dt;
     this.wallCd -= dt;
@@ -333,6 +394,7 @@ export class Bot {
         this.unseen > 1 &&
         this.wary <= 0 &&
         this.mode !== 'heal' &&
+        !this.cutting &&
         me.lead < 120 &&
         w.slugs.length &&
         w.canDig(me)
@@ -341,10 +403,42 @@ export class Bot {
       this.tricks(w, me, foe, sees, hurt, inp, dt);
     }
     this.lastHp = me.hp;
+    if (this.tiles) this.mind(this.tiles, me, inp);
     this.aim(w, me, foe, sees, d, inp, dt);
     return inp;
   }
 
+  /** Never walks off into the melt: whatever else it wanted, it stops at the edge. */
+  private mind(t: TileNav, me: Player, inp: Input) {
+    if (!me.grounded) return;
+    const x = Math.cos(this.yaw) * inp.mx - Math.sin(this.yaw) * inp.mz,
+      z = -Math.sin(this.yaw) * inp.mx - Math.cos(this.yaw) * inp.mz,
+      far = inp.jump ? 2.2 : 0.45,
+      to = (k: number) =>
+        t.deadly(
+          me.pos.x + x * far * k + me.vel.x * 0.12,
+          me.pos.z + z * far * k + me.vel.z * 0.12,
+          me.pos.y,
+        );
+    if (!to(1) && !to(0.5)) return;
+    inp.mx = inp.mz = 0;
+    inp.jump = inp.sprint = inp.crouch = false;
+  }
+  /** Whether the floor under them is the better target: always tempting when it is all that is left. */
+  private dig(w: World, me: Player, foe: Player) {
+    const t = this.tiles;
+    if (!t || !foe.grounded || t.same(me.pos, foe.pos)) return false;
+    const keen = (t.depth(foe.pos) <= 1 ? 1 : 0.5) * (0.6 + 0.4 * this.skill.tech);
+    return this.rand() < keen && this.los(w, eyeOf(me), v3(foe.pos.x, foe.pos.y + 0.1, foe.pos.z));
+  }
+
+  /** Underground, sharp bots make good use of how close everyone is, and of how few ways there are to be shot from. */
+  private keen(me: Player) {
+    return this.tiles?.deep(me.pos) ? this.skill.tech : 0;
+  }
+  private settle(me: Player) {
+    return this.skill.settle * (1 - 0.5 * this.keen(me));
+  }
   /** How far round from where it is looking somebody is. */
   private offside(me: Player, q: Player) {
     return Math.abs(wrapAngle(anglesOf(sub(q.pos, me.pos)).yaw - this.yaw));
@@ -364,7 +458,10 @@ export class Bot {
   }
   /** Being hit, and hearing shots: it only learns roughly where from, and not at once. */
   private sense(w: World, me: Player, foe: Player, sees: boolean, dt: number) {
-    const { guess, lost, reaction } = this.skill,
+    const quick = 1 - 0.5 * this.keen(me),
+      { reaction } = this.skill,
+      guess = this.skill.guess * quick,
+      lost = this.skill.lost * quick,
       hit = w.struck[me.id];
     this.wary -= dt;
     this.heardT -= dt;
@@ -477,6 +574,9 @@ export class Bot {
     this.noWay = [];
     this.known = null;
     this.trail = [];
+    this.scheme = this.word = this.wordOf = this.pathFor = null;
+    this.waiting = false;
+    this.heardDig = 0;
     this.seenFor = 0;
     this.sees = false;
     this.hint = null;
@@ -487,6 +587,8 @@ export class Bot {
     this.mode = 'hunt';
     this.duck = this.slideHold = this.charge = 0;
     this.plan = this.style.guns[Math.floor(this.rand() * this.style.guns.length)];
+    // Underground nearly every fight starts within arm's reach. The better its aim, the less it needs one for that.
+    if (this.tiles && this.rand() < 0.85 * (1 - this.skill.tech)) this.plan = 'shotgun';
   }
 
   private los(w: World, a: V3, b: V3) {
@@ -513,6 +615,11 @@ export class Bot {
     const low = me.hp < this.style.heal,
       canHeal = me.lead >= 15;
     if (low && canHeal && !sees && this.wary > 0 && this.lost <= 0 && this.known) {
+      // Nothing between here and there to be shot through: this is as good a place as any.
+      if (this.tiles && !this.los(w, v3(this.known.x, this.known.y + 1.62, this.known.z), chestOf(me))) {
+        this.mode = 'heal';
+        return;
+      }
       // Hit by someone it can't find: away first, heal after.
       if (this.mode !== 'hide' || !this.goal) this.goal = this.cover(w, me, this.known);
       this.mode = this.goal ? 'hide' : 'hunt';
@@ -535,16 +642,23 @@ export class Bot {
       return;
     }
     this.noWay = this.noWay.filter(n => n.until > w.time);
-    const piles = w.pickups.filter(p => p.rest && !this.noWay.some(n => dist(n.at, p.pos) < 1));
+    const piles = w.pickups.filter(
+      p =>
+        p.rest &&
+        !this.noWay.some(n => dist(n.at, p.pos) < 1) &&
+        // Never back out of a tunnel for what is lying up top.
+        (!this.tiles || (Math.abs(p.pos.y - me.pos.y) < 1 && dist(p.pos, me.pos) < 6)),
+    );
     const saving = this.style.sniper && !me.owned.has('sniper');
-    if (me.lead < (w.zone ? 40 : saving ? 130 : 70) && piles.length) {
+    if (me.lead < (this.tiles ? 25 : w.zone ? 40 : saving ? 130 : 70) && piles.length) {
       piles.sort((a, b) => dist(a.pos, me.pos) - dist(b.pos, me.pos));
       this.mode = 'loot';
       this.goal = piles[0].pos;
       return;
     }
     this.mode = 'hunt';
-    if (w.zone) {
+    if (this.tiles) this.burrow(w, me, foe, this.tiles);
+    else if (w.zone) {
       // The point decides where to be. Someone close by is still worth turning on.
       const at = w.zoneAt(),
         near = this.known && dist(this.known, at) < ZONE.radius + 5 && w.inZone(me, ZONE.radius + 3);
@@ -558,17 +672,325 @@ export class Bot {
       const s = w.arena.scrap;
       if (!this.roam || dist(this.roam, me.pos) < 1.6)
         this.roam =
-          w.players.length === 2 && this.rand() < 0.5
+          this.passage(w) ??
+          (w.players.length === 2 && this.rand() < 0.5
             ? copy(w.arena.centre)
-            : copy(s[Math.floor(this.rand() * s.length)]);
+            : copy(s[Math.floor(this.rand() * s.length)]));
       this.goal = this.known ?? this.roam;
     }
   }
 
+  /** Now and then, a walled-off way through: between two of its thin walls. */
+  private passage(w: World) {
+    const ends = w.arena.tiles?.filter(b => b.plug) ?? [];
+    if (ends.length < 2 || this.rand() > 0.3 * this.skill.tech * this.sneaks) return null;
+    const mid = (k: 'x' | 'z') => ends.reduce((n, b) => n + b.min[k] + b.max[k], 0) / ends.length / 2;
+    return v3(mid('x'), ends[0].min.y, mid('z'));
+  }
+
+  /** Digging carries through the ground: near enough, it gives away where somebody is. */
+  private listen(w: World, me: Player) {
+    if (this.sees) return;
+    for (const d of w.digs) {
+      if (d.at <= this.heardDig || w.time - d.at < this.skill.reaction || w.players[d.by].team === me.team)
+        continue;
+      const far = dist(d.pos, me.pos);
+      this.heardDig = d.at;
+      if (far > 20) continue;
+      const off = () => (this.rand() - 0.5) * (1 + far * this.skill.guess * 0.5);
+      this.word = { pos: v3(d.pos.x + off(), d.pos.y, d.pos.z + off()), at: w.time };
+    }
+  }
+
+  /** Bots on its side that are still in the round. */
+  private mates(w: World): Bot[] {
+    const { team } = w.players[this.id];
+    return this.pool.filter(
+      (b): b is Bot => !!b && b !== this && w.players[b.id].team === team && w.players[b.id].alive,
+    );
+  }
+  /** Lets its side know where somebody is, unless they have fresher news. */
+  private call(w: World) {
+    const { word } = this;
+    if (!word || word === this.called) return;
+    this.called = word;
+    for (const b of this.mates(w)) if (!b.word || word.at - b.word.at > 2) b.word = b.called = { ...word };
+  }
+
+  /** Picks a way to get at somebody through the ground, then keeps to it. */
+  private burrow(w: World, me: Player, foe: Player, t: TileNav) {
+    this.call(w);
+    const now = w.time,
+      s = this.scheme,
+      word = this.word && now - this.word.at < 9 ? this.word : null,
+      out = (p: V3) => Math.max(Math.abs(p.x), Math.abs(p.z));
+    if (w.crumbling && out(me.pos) > w.arena.half * 0.4) {
+      // The edges go first. Nothing else matters as much as being in the middle.
+      if (s?.kind !== 'flee') {
+        const safe = t.standing().filter(n => out(n) < w.arena.half * 0.35 && Math.abs(n.y - me.pos.y) < 5);
+        safe.sort((a, b) => dist(a, me.pos) - dist(b, me.pos));
+        const to = safe[Math.floor(this.rand() * Math.min(6, safe.length))];
+        if (to)
+          this.scheme = {
+            kind: 'flee',
+            goal: v3(to.x, to.y, to.z),
+            about: me.pos,
+            news: now,
+            from: now,
+            until: now + 20,
+          };
+      }
+      if (this.scheme) this.goal = this.scheme.goal;
+      return;
+    }
+    if (s && s.kind !== 'flee' && now < s.until && this.keep(w, me, t, s, word)) {
+      if (this.scheme) this.goal = this.scheme.goal;
+      return;
+    }
+    if (s) this.lastKind = s.kind;
+    this.scheme = this.devise(w, me, foe, t, word?.pos ?? null);
+    this.goal = this.scheme.goal;
+  }
+  /** Carries on with a plan, bent to fit what it has heard since. False if it no longer makes sense. */
+  private keep(w: World, me: Player, t: TileNav, s: Scheme, word: typeof this.word) {
+    const now = w.time;
+    if (!word || word.at <= s.news || now - s.news < 1.2) return true;
+    const near = dist(word.pos, me.pos);
+    // Just what a guard is listening for.
+    if (s.kind === 'guard') return !!s.sure && near >= 5;
+    const off = dist(word.pos, s.about);
+    if (s.kind === 'wait' || s.kind === 'pounce') return off < 5;
+    // Digging close by is worth stopping for.
+    if (now - (s.weighed ?? -9) > 4 && near < 9 && s.kind !== 'rush') {
+      s.weighed = now;
+      const trap = this.ambush(w, me, t, word.pos);
+      if (trap) {
+        this.lastKind = s.kind;
+        this.scheme = trap;
+        return true;
+      }
+    }
+    s.news = word.at;
+    if (off < 2.5) return true;
+    s.about = word.pos;
+    // They have moved on. The same plan still gets there, and the tunnel so far isn't wasted.
+    if (s.then) s.then = t.toward(word.pos);
+    else if (s.kind === 'under') {
+      const to = this.beside(t, word.pos, me.pos, word.pos.y - TILE.tall);
+      if (!to) return false;
+      s.goal = to;
+    } else s.goal = t.toward(word.pos);
+    s.until = Math.max(s.until, now + 6);
+    return true;
+  }
+  private draft(
+    w: World,
+    kind: Scheme['kind'],
+    goal: V3,
+    about: V3,
+    seconds: number,
+    more: Partial<Scheme> = {},
+  ): Scheme {
+    return { kind, goal, about, news: w.time, from: w.time, until: w.time + seconds, ...more };
+  }
+  /** A way to let somebody heard close by come to it, or to get them where they are, if this is the moment. */
+  private ambush(w: World, me: Player, t: TileNav, about: V3): Scheme | null {
+    const { tech } = this.skill,
+      up = !t.deep(me.pos),
+      deep = t.deep(about),
+      near = Math.hypot(about.x - me.pos.x, about.z - me.pos.z),
+      make = (kind: Scheme['kind'], goal: V3, seconds: number, more: Partial<Scheme> = {}) =>
+        this.draft(w, kind, goal, about, seconds, more);
+    if (deep && up && near < 9 && this.rand() < 0.35 + 0.3 * tech) {
+      // Right underneath: take the roof off them and shoot down the hole.
+      const edge = this.beside(t, about, me.pos, me.pos.y);
+      if (edge && !t.digs(t.findPath(me.pos, edge, w.walls))) return make('pounce', edge, 7);
+    }
+    // They are on their way through the ground: be looking at the place they come out.
+    if (
+      near < (up ? 18 : 9) &&
+      this.rand() < (deep ? 0.55 : 0.1) * (0.6 + tech) * (this.lastKind === 'wait' ? 0.4 : 1)
+    ) {
+      const spot = this.lurk(w, me, t, about);
+      if (spot) return make('wait', spot.at, 5 + this.rand() * 4, { watch: spot.mouth });
+      // In a shaft of its own there is nowhere to go: stop, face them, and let them break through.
+      const here = near < 7 ? t.spot(me.pos) : null;
+      if (here)
+        return make('wait', here, 4 + this.rand() * 2, { watch: v3(about.x, about.y + 1.2, about.z) });
+    }
+    return null;
+  }
+  private devise(w: World, me: Player, foe: Player, t: TileNav, heard: V3 | null): Scheme {
+    const now = w.time,
+      { tech } = this.skill,
+      last = this.lastKind,
+      about =
+        heard ?? v3(foe.pos.x + (this.rand() - 0.5) * 8, foe.pos.y, foe.pos.z + (this.rand() - 0.5) * 8),
+      make = (kind: Scheme['kind'], goal: V3, seconds: number, more: Partial<Scheme> = {}) =>
+        this.draft(w, kind, goal, about, seconds, more),
+      r = this.rand(),
+      up = !t.deep(me.pos),
+      habits = habitsFor(w),
+      habit = habits.of[foe.id],
+      theirWay = habits.crossing(foe.id),
+      // How far it goes by what it has seen of them: more with every round, and better bots make more of it.
+      sure = Math.min(1, habit.rounds / 2) * (0.35 + 0.65 * tech);
+    // A team goes in, or waits, as one: whoever makes up their mind first is followed.
+    const lead = heard
+      ? null
+      : this.mates(w).find(b => b.scheme && now - b.scheme.from < 4 && dist(b.scheme.about, me.pos) > 4)
+          ?.scheme;
+    if (lead?.kind === 'flank' && lead.then)
+      return make('flank', lead.goal, lead.until - now, { then: lead.then, about: lead.about });
+    if (lead?.kind === 'guard' && up) {
+      const post = this.post(w, me, t);
+      if (post)
+        return make('guard', post.at, lead.until - now, { watch: lead.sure ? lead.watch : post.watch });
+    }
+    if (lead) return make('seek', t.toward(lead.about), lead.until - now, { about: lead.about });
+    // Worth it against somebody who always comes, a waste of time against somebody who never does.
+    const hold = (this.style.sniper ? 0.6 : 0.4) + (0.5 - habit.waits + 0.4 * habit.steady) * sure;
+    if (!heard && up && last !== 'guard' && r < hold) {
+      const exit = this.rand() < sure * habit.steady ? this.exit(w, me, t, theirWay) : null;
+      if (exit) return make('guard', exit.at, 14 + this.rand() * 8, { watch: exit.mouth, sure: true });
+      // Let them come: a spot with a view of its own ground, and its ears open.
+      const post = this.post(w, me, t);
+      if (post) return make('guard', post.at, 7 + this.rand() * 8, { watch: post.watch });
+    }
+    const path = t.findPath(me.pos, about, w.walls),
+      digs = t.digs(path),
+      near = Math.hypot(about.x - me.pos.x, about.z - me.pos.z);
+    // An open way to them: take it.
+    if (heard && path.length && !digs) return make('rush', t.toward(about), 10);
+    const trap = heard && this.ambush(w, me, t, about);
+    if (trap) return trap;
+    // Up beside them from below, and the block they stand on goes.
+    if (heard && last !== 'under' && this.rand() < 0.25 + 0.3 * tech) {
+      const under = this.beside(t, about, me.pos, about.y - TILE.tall);
+      if (under) return make('under', under, 12 + digs * 1.5);
+    }
+    // Under the wall well to one side, then up where they aren't looking.
+    if (last !== 'flank' && this.rand() < 0.75) {
+      const dx = about.x - me.pos.x,
+        dz = about.z - me.pos.z,
+        l = Math.hypot(dx, dz) || 1,
+        // The other way from where they come through, so as not to meet them head on.
+        theirs = theirWay
+          ? Math.sign(
+              (theirWay.z - (about.z + me.pos.z) / 2) * dx - (theirWay.x - (about.x + me.pos.x) / 2) * dz,
+            )
+          : 0,
+        side = theirs && this.rand() < sure * habit.steady ? -theirs : this.rand() < 0.5 ? 1 : -1;
+      for (const k of [side, -side]) {
+        const wide = k * (4 + this.rand() * 4),
+          low = t.spot(
+            v3(
+              (about.x + me.pos.x) / 2 - (dz / l) * wide,
+              about.y - TILE.tall * (this.rand() < 0.8 ? 3 : 4),
+              (about.z + me.pos.z) / 2 + (dx / l) * wide,
+            ),
+          ),
+          to = t.nearestNode(
+            v3(about.x + (dx / l) * 3 - (dz / l) * k * 4, about.y, about.z + (dz / l) * 3 + (dx / l) * k * 4),
+          );
+        if (low && to >= 0 && near > 7) return make('flank', low, 30, { then: { ...t.nodes[to] } });
+      }
+    }
+    return make('seek', t.toward(about), 12 + digs * 1.5);
+  }
+  /** A spot covering the ground where somebody has been coming up on this side of the wall. */
+  private exit(w: World, me: Player, t: TileNav, way: V3 | null) {
+    if (!way) return null;
+    const dx = me.pos.x - way.x,
+      dz = me.pos.z - way.z,
+      // Straight away from the wall, whichever way it runs: the longer way home is along it.
+      out = t.underWall(v3(way.x + TILE.size, 0, way.z)) ? v3(0, 0, Math.sign(dz)) : v3(Math.sign(dx), 0, 0),
+      mouth = v3(way.x + out.x * TILE.size * 2, me.pos.y, way.z + out.z * TILE.size * 2);
+    return this.covering(w, me, t, mouth);
+  }
+  /** The nearest place next to somebody, at a given height. */
+  private beside(t: TileNav, about: V3, from: V3, y: number): V3 | null {
+    return (
+      [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ]
+        .map(([x, z]) => t.spot(v3(about.x + x * TILE.size, y, about.z + z * TILE.size)))
+        .filter(p => p !== null)
+        .sort((a, b) => dist(a, from) - dist(b, from))[0] ?? null
+    );
+  }
+  /** Somewhere on its own side that sees plenty of ground, with something at its back. */
+  private post(w: World, me: Player, t: TileNav): { at: V3; watch: V3 } | null {
+    const all = t.standing().filter(n => Math.abs(n.y - me.pos.y) < 0.3 && dist(n, me.pos) < 16),
+      any = () => all[Math.floor(this.rand() * all.length)],
+      marks = Array.from({ length: 12 }, any).filter(q => q);
+    let best: { at: V3; watch: V3 } | null = null,
+      top = 0;
+    for (let i = 0; i < 16 && marks.length; i++) {
+      const q = any(),
+        eye = v3(q.x, q.y + 1.5, q.z),
+        seen = marks.filter(m => dist(m, q) > 2 && this.los(w, eye, v3(m.x, m.y + 0.8, m.z))),
+        score = seen.length + (4 * Math.max(Math.abs(q.x), Math.abs(q.z))) / w.arena.half;
+      if (score <= top || !seen.length || t.digs(t.findPath(me.pos, q, w.walls))) continue;
+      const mid = seen.reduce((n, m) => add(n, m), v3());
+      top = score;
+      best = { at: v3(q.x, q.y, q.z), watch: v3(mid.x / seen.length, q.y + 1, mid.z / seen.length) };
+    }
+    return best;
+  }
+  /** Somewhere it can walk to now, a few metres from where they will come out, with a clear view of it. */
+  private lurk(w: World, me: Player, t: TileNav, about: V3): { at: V3; mouth: V3 } | null {
+    // Back along their shortest way here, as far as it is already open: that is where they break through.
+    const way = t.findPath(about, me.pos, w.walls);
+    let i = way.length - 1;
+    while (i > 0 && !t.blocking(way[i - 1], way[i])) i--;
+    if (i < 1) return null;
+    return this.covering(w, me, t, way[i]);
+  }
+  /** Somewhere it can walk to now with a clear view of a place, a few metres off. */
+  private covering(w: World, me: Player, t: TileNav, mouth: V3): { at: V3; mouth: V3 } | null {
+    for (let n = 0; n < 14; n++) {
+      const a = this.rand() * Math.PI * 2,
+        far = 3.5 + this.rand() * 4,
+        to = t.spot(v3(mouth.x + Math.sin(a) * far, me.pos.y, mouth.z + Math.cos(a) * far));
+      if (!to || !this.los(w, v3(to.x, to.y + 1.5, to.z), v3(mouth.x, mouth.y + 1, mouth.z))) continue;
+      const path = t.findPath(me.pos, to, w.walls);
+      if (path.length && !t.digs(path)) return { at: to, mouth };
+    }
+    return null;
+  }
+  /** In place. Waits, strikes, or is done with this plan. */
+  private arrived(me: Player, t: TileNav, inp: Input) {
+    const s = this.scheme;
+    if (!s || s.goal !== this.goal || Math.abs(s.goal.y - me.pos.y) > 0.6) return false;
+    if (Math.hypot(s.goal.x - me.pos.x, s.goal.z - me.pos.z) > 0.5) return false;
+    if (s.kind === 'wait' || s.kind === 'guard') {
+      this.waiting = true;
+      inp.crouch = s.kind === 'wait' && this.skill.tech > 0.3;
+      return true;
+    }
+    if (s.then) {
+      this.goal = s.goal = s.then;
+      s.then = undefined;
+      return false;
+    }
+    if (s.kind === 'under') this.cut = t.blocking(me.pos, v3(s.about.x, me.pos.y, s.about.z));
+    if (s.kind === 'pounce') this.cut = t.below(s.about, me.pos.y);
+    if (this.cut) return true;
+    // Nobody here: what it knew is used up.
+    if (s.kind !== 'flank') this.word = null;
+    this.lastKind = s.kind;
+    this.scheme = null;
+    this.think = 0;
+    return true;
+  }
+
   private cover(w: World, me: Player, foe: V3): V3 | null {
-    let best: V3 | null = null,
-      bs = Infinity;
-    const eye = v3(foe.x, foe.y + 1.62, foe.z);
+    const found: { at: V3; score: number }[] = [],
+      eye = v3(foe.x, foe.y + 1.62, foe.z);
     for (let i = 0; i < 60; i++) {
       const id = this.nav.nearestNode(
         v3(me.pos.x + (this.rand() - 0.5) * 24, me.pos.y, me.pos.z + (this.rand() - 0.5) * 24),
@@ -578,13 +1000,13 @@ export class Bot {
       const d = dist(n, me.pos);
       if (d > 13 || d < 1.5 || Math.abs(n.y - me.pos.y) > 1) continue;
       if (this.los(w, eye, v3(n.x, n.y + 1.3, n.z))) continue;
-      const score = d - dist(n, foe) * 0.4;
-      if (score < bs) {
-        bs = score;
-        best = v3(n.x, n.y, n.z);
-      }
+      found.push({ at: v3(n.x, n.y, n.z), score: d - dist(n, foe) * 0.4 });
     }
-    return best;
+    found.sort((a, b) => a.score - b.score);
+    const { tiles } = this;
+    if (!tiles) return found[0]?.at ?? null;
+    // Digging with somebody shooting at your back is no way out.
+    return found.slice(0, 5).find(q => !tiles.digs(tiles.findPath(me.pos, q.at, w.walls)))?.at ?? null;
   }
 
   private pickWeapon(me: Player, d: number, sees: boolean, inp: Input) {
@@ -600,6 +1022,13 @@ export class Bot {
       }
     }
     const can = (w: WeaponId) => me.owned.has(w) && me.lead >= WEAPONS[w].perShot * 2;
+    if (this.cutting && !sees) {
+      // A block gives back about what it takes to shoot it out.
+      const tool: WeaponId =
+        me.lead < 50 ? 'pistol' : can('shotgun') ? 'shotgun' : can('smg') ? 'smg' : 'pistol';
+      if (tool !== me.weapon && me.cooldown <= 0) inp.select = tool;
+      return;
+    }
     const want: WeaponId =
       can('sniper') && d > 13
         ? 'sniper'
@@ -616,6 +1045,7 @@ export class Bot {
       this.strafeT = this.skill.strafe * this.style.strafe * (0.5 + this.rand());
       this.strafeDir = this.rand() < 0.8 ? -this.strafeDir : this.strafeDir;
       this.aimHead = this.rand() < this.skill.head;
+      this.under = this.dig(w, me, foe);
       if (this.rand() < this.style.jump) inp.jump = true;
       // Across open ground a charge only gets you shot.
       if (d > this.reach(me) + 4 && d < CHARGE && this.rand() < this.style.charge * (0.4 + this.skill.tech))
@@ -638,7 +1068,20 @@ export class Bot {
       mz = mz * (1 - pull * 0.6) + (z / l) * pull;
     }
     // Turn around rather than strafing into a wall or off a ledge.
-    if (!this.nav.walkable(me.pos, v3(me.pos.x + mx, me.pos.y, me.pos.z + mz), w.walls)) {
+    if (this.tiles) {
+      // With holes all round, it only moves where there is ground, and would rather stand and shoot than go round.
+      const open = (x: number, z: number) =>
+        // A tunnel leaves half a step either way, and that is enough to be harder to hit.
+        this.nav.walkable(me.pos, v3(me.pos.x + x * 0.4, me.pos.y, me.pos.z + z * 0.4), w.walls);
+      if (!open(mx, mz)) {
+        this.strafeDir *= -1;
+        [mx, mz] = open(to.x * fwd, to.z * fwd)
+          ? [to.x * fwd, to.z * fwd]
+          : open(-to.z * this.strafeDir, to.x * this.strafeDir)
+            ? [-to.z * this.strafeDir, to.x * this.strafeDir]
+            : [0, 0];
+      }
+    } else if (!this.nav.walkable(me.pos, v3(me.pos.x + mx, me.pos.y, me.pos.z + mz), w.walls)) {
       this.strafeDir *= -1;
       mx = to.x * fwd;
       mz = to.z * fwd;
@@ -663,15 +1106,23 @@ export class Bot {
 
   private travel(w: World, me: Player, inp: Input, dt: number) {
     if (!this.goal) return;
+    if (this.tiles) {
+      if (this.arrived(me, this.tiles, inp)) return;
+      if (this.pathFor !== this.goal) this.repath = 0;
+    }
     this.repath -= dt;
     if (this.repath <= 0 && me.grounded) {
-      this.repath = 0.5 + this.rand() * 0.2;
-      this.path = this.nav.findPath(me.pos, this.goal, w.walls);
+      // Half a tunnel is worth nothing, so it isn't forever looking for a better one.
+      this.repath = (this.tiles ? 3 : 0.5) + this.rand() * 0.2;
+      this.pathFor = this.goal;
+      this.path = this.tiles
+        ? this.tiles.findPath(me.pos, this.goal, w.walls)
+        : navFor(w.arena).findPath(me.pos, this.goal, w.walls, plugsOf(w));
       this.pathI = 0;
       if (!this.path.length && dist(this.goal, me.pos) > 1) {
         // Waiting here for a way to open could take all match.
         this.noWay.push({ at: copy(this.goal), until: w.time + 12 });
-        this.known = this.roam = null;
+        this.known = this.roam = this.scheme = this.word = null;
         this.think = 0;
       }
     }
@@ -685,16 +1136,43 @@ export class Bot {
       } else if (i > this.pathI + 4) break;
     }
     const dx = next.x - me.pos.x,
-      dz = next.z - me.pos.z,
-      h = Math.hypot(dx, dz);
+      dz = next.z - me.pos.z;
+    let h = Math.hypot(dx, dz);
+    if (this.carve(me, next, inp) || this.breach(w, me, next)) return;
+    // Through, and somebody is close: a look first, rather than straight into their aim. In a team it would hold up
+    // whoever is behind.
+    if (
+      this.cutting &&
+      this.near(w, me, 7) &&
+      !this.mates(w).length &&
+      this.rand() < 0.4 + 0.6 * this.skill.tech
+    )
+      this.peek = 0.35 + 0.4 * this.rand();
+    if ((this.peek -= dt) > 0) return;
+    // Dropped somewhere else, or the way has gone.
+    if (this.tiles && me.grounded && (h > TILE.size * 1.7 || next.y - me.pos.y > TILE.tall + 0.5))
+      if (!this.nav.walkable(me.pos, next, w.walls)) this.repath = Math.min(this.repath, 0.1);
     if (h < 0.3 && this.pathI < this.path.length - 1) {
       this.pathI++;
       next = this.path[this.pathI];
+      if (this.carve(me, next, inp)) return;
+      if (this.tiles) h = Math.hypot(next.x - me.pos.x, next.z - me.pos.z);
     }
     const mx = next.x - me.pos.x,
       mz = next.z - me.pos.z,
       l = Math.hypot(mx, mz) || 1;
     if (h < 0.3 && this.pathI >= this.path.length - 1) {
+      // The floor there may have changed since: this is where the way ended.
+      if (this.tiles && this.scheme?.goal === this.goal) {
+        // Still on the way down.
+        if (!me.grounded) return;
+        if (Math.abs(next.y - me.pos.y) > 0.6) {
+          this.repath = 0;
+          return;
+        }
+        this.goal = this.scheme.goal = this.pathFor = copy(me.pos);
+        return;
+      }
       this.think = 0;
       if (this.mode === 'hunt') this.known = null;
       // As near as it can get, and the lead is still lying there.
@@ -721,6 +1199,46 @@ export class Bot {
     if ((this.unstick -= dt) > 0) this.steer(inp, (-mz / l) * this.side, (mx / l) * this.side);
   }
 
+  /** Somebody heard close by a moment ago. */
+  private near(w: World, me: Player, far: number) {
+    const { word } = this;
+    return word && w.time - word.at < 2.5 && dist(word.pos, me.pos) < far ? word.pos : null;
+  }
+
+  /** Stands in the middle of its own block and shoots out the one in the way. */
+  private carve(me: Player, next: V3, inp: Input) {
+    if (!this.tiles || !me.grounded) return false;
+    this.cut = this.tiles.blocking(me.pos, next);
+    // Meant to go down here, and since then what was below has gone.
+    if (!this.cut && next.y < me.pos.y - 1 && this.tiles.same(me.pos, next)) this.repath = 0;
+    if (!this.cut) return false;
+    const mid = this.tiles.tile(me.pos),
+      x = mid.x - me.pos.x,
+      z = mid.z - me.pos.z;
+    if (Math.hypot(x, z) > 0.15) this.steer(inp, clamp(x * 3, -1, 1), clamp(z * 3, -1, 1));
+    this.stuck = this.caught = 0;
+    this.lastPos = copy(me.pos);
+    return true;
+  }
+
+  /** Shoots out a thin wall in its way, walking up to it meanwhile. True once it is right in front. */
+  private breach(w: World, me: Player, next: V3) {
+    const at = plugsOf(w).find(
+      b => Math.hypot((b.min.x + b.max.x) / 2 - me.pos.x, (b.min.z + b.max.z) / 2 - me.pos.z) < 5,
+    );
+    if (!at) return false;
+    const from = v3(me.pos.x, me.pos.y + 1.1, me.pos.z),
+      way = v3(next.x - me.pos.x, 0, next.z - me.pos.z);
+    if (Math.hypot(way.x, way.z) < 0.01) return false;
+    const hit = raycast(w.boxes, from, norm(way), 4);
+    if (!hit?.box.plug) return false;
+    this.cut = add(from, norm(way), hit.t + 0.1);
+    if (hit.t > 1.2) return false;
+    this.stuck = this.caught = 0;
+    this.lastPos = copy(me.pos);
+    return true;
+  }
+
   /** World direction to local strafe/forward. */
   private steer(inp: Input, x: number, z: number) {
     const fx = -Math.sin(this.yaw),
@@ -735,10 +1253,11 @@ export class Bot {
     if ((this.wobTimer -= dt) <= 0) {
       this.wobTimer = 0.18 + this.rand() * 0.25;
       // First shots are wild and tighten up, so breaking line of sight always buys you something.
-      const fresh = 1 + 1.6 * clamp(1 - (this.seenFor - k.reaction) / k.settle, 0, 1);
+      const fresh = 1 + 1.6 * clamp(1 - (this.seenFor - k.reaction) / this.settle(me), 0, 1);
       // Through a scope people wait for the shot instead of spraying at it.
       const e =
         k.error *
+        (1 - 0.4 * this.keen(me)) *
         (me.weapon === 'sniper' ? STEADY : 1) *
         fresh *
         (1 + this.flinch * k.guess) *
@@ -750,25 +1269,53 @@ export class Bot {
     let yaw = this.yaw,
       pitch = 0,
       glance = false;
-    const tracking = sees;
+    const tracking = sees,
+      // Shot at, it leaves the digging and turns to whoever it was.
+      turned = this.wary > 0 && this.lost <= 0 && !!this.known,
+      cut = !sees && !turned && !(this.inView && foe.alive) ? this.cut : null;
     if (tracking) {
-      const now = this.aimHead ? headOf(foe) : chestOf(foe);
+      const floor = this.under && foe.grounded && this.tiles ? this.tiles.tile(foe.pos) : null,
+        now = floor ?? (this.aimHead ? headOf(foe) : chestOf(foe));
       // A scope is held ahead of someone moving, so less of the delay shows.
       const late = this.trail[me.weapon === 'sniper' ? this.trail.length >> 1 : 0];
-      const a = anglesOf(sub(add(now, sub(late, foe.pos)), o));
-      yaw = a.yaw + this.wob[0];
-      pitch = a.pitch + this.wob[1];
+      // The floor doesn't dodge, so a shot at it is steadier and needs no catching up.
+      const a = anglesOf(sub(floor ?? add(now, sub(late, foe.pos)), o)),
+        k = floor ? 0.5 : 1;
+      yaw = a.yaw + this.wob[0] * k;
+      pitch = a.pitch + this.wob[1] * k;
+    } else if (cut) {
+      const a = anglesOf(sub(cut, o));
+      // Straight down or up, any way round will do.
+      if (Math.abs(a.pitch) < 1.1) yaw = a.yaw;
+      pitch = a.pitch;
     } else {
       // Look where we're going, or at the last place the target was.
       const searching = ((this.wary > 0 && this.lost <= 0) || this.unseen < 1.5) && this.known,
+        ahead = this.tiles
+          ? this.waiting
+            ? this.scheme?.watch
+            : // Only as far as it can see: the next turn, not what is beyond the wall.
+              this.path[Math.min(this.pathI + 1, this.path.length - 1)]
+          : undefined,
         look =
-          searching || (this.mode !== 'hunt' && this.known)
-            ? this.known
-            : (this.path[Math.min(this.pathI + 3, this.path.length - 1)] ?? this.known);
+          ahead && !(this.wary > 0 && this.lost <= 0)
+            ? ahead
+            : searching || (this.mode !== 'hunt' && this.known)
+              ? this.known
+              : (this.path[Math.min(this.pathI + 3, this.path.length - 1)] ?? this.known);
       if (look && Math.hypot(look.x - me.pos.x, look.z - me.pos.z) > 0.6)
         yaw = anglesOf(sub(look, me.pos)).yaw;
       // Nobody stares straight ahead: glance to the sides on the move, and sweep wider when something is out there.
-      yaw += Math.sin(this.clock * (searching ? 3.4 : 1.5) + this.id) * (searching ? 0.75 : 0.5);
+      const sweep = !this.tiles
+        ? 1
+        : this.waiting
+          ? this.scheme?.kind === 'guard' && !this.scheme.sure
+            ? 1.2
+            : 0.25
+          : this.tiles.deep(me.pos)
+            ? 0.2
+            : 0.6;
+      yaw += Math.sin(this.clock * (searching ? 3.4 : 1.5) + this.id) * (searching ? 0.75 : 0.5) * sweep;
       // Still working out where that came from: keep facing the way it was.
       if (this.lost > 0) yaw = this.yaw;
       // Something moved at the edge of sight: the head comes round before it knows what it is looking at.
@@ -777,7 +1324,7 @@ export class Bot {
         glance = true;
       }
     }
-    const r = 1 - Math.exp(-(tracking ? k.turn : 6) * dt),
+    const r = 1 - Math.exp(-(tracking || cut ? k.turn : 6) * dt),
       most = k.swing * (glance ? 0.6 : 1) * dt;
     // Keep world-space movement intact while the view turns.
     const wx = Math.cos(this.yaw) * inp.mx - Math.sin(this.yaw) * inp.mz,
@@ -789,26 +1336,27 @@ export class Bot {
     inp.pitch = this.pitch;
     inp.aim = add(o, dirFrom(this.yaw, this.pitch), 40);
 
-    if (!tracking || w.phase !== 'live' || inp.heal) return;
+    if (!(tracking || cut) || w.phase !== 'live' || inp.heal) return;
     // Firing stops a sprint, so a charge holds its shots until the slide.
     if (this.charge > 0 && inp.sprint && !me.sliding) return;
     const off = Math.hypot(wrapAngle(yaw - this.yaw), pitch - this.pitch);
     this.burst -= dt;
     this.rest -= dt;
     this.clickT -= dt;
-    if (this.burst <= 0 && this.rest <= 0) {
+    if (cut) this.burst = 0.1;
+    else if (this.burst <= 0 && this.rest <= 0) {
       this.burst = 0.35 + this.rand() * 0.6;
       this.rest = this.burst + (1 - k.trigger) * 1.2 * this.rand();
     }
     const range = me.weapon === 'shotgun' ? 13 : 60;
-    const near = me.weapon === 'sniper' ? 0.01 + 0.2 / d : 0.09 + 0.3 / d;
-    if (off < near && d < range && this.burst > 0) {
+    const near = cut ? 0.2 : me.weapon === 'sniper' ? 0.01 + 0.2 / d : 0.09 + 0.3 / d;
+    if (off < near && (cut || d < range) && this.burst > 0) {
       if (WEAPONS[me.weapon].auto) inp.fire = true;
       else if (this.clickT <= 0 && me.cooldown <= 0) {
         inp.fire = !me.triggerHeld;
-        if (inp.fire) this.clickT = WEAPONS[me.weapon].interval + (1 - k.trigger) * 0.3;
+        if (inp.fire) this.clickT = WEAPONS[me.weapon].interval + (cut ? 0.05 : (1 - k.trigger) * 0.3);
       }
     }
-    inp.ads = d > (me.weapon === 'sniper' ? 7 : 14) && me.weapon !== 'shotgun';
+    inp.ads = !cut && d > (me.weapon === 'sniper' ? 7 : 14) && me.weapon !== 'shotgun';
   }
 }

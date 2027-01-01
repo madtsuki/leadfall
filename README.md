@@ -101,15 +101,25 @@ It needs a mouse and keyboard or a controller, and a browser with WebGL 2.
 
 ## Maps
 
-| Map      | For                                   | Shape                                                          |
-| -------- | ------------------------------------- | -------------------------------------------------------------- |
-| Foundry  | Duel, practice                        | High middle joined to a ledge on each side                     |
-| Anvil    | Duel                                  | Small and flat in the middle, a ledge on each side             |
-| Crucible | Free-for-all, up to 6                 | Raised middle with stairs on all sides, lookout in each corner |
-| Smelter  | Free-for-all, 8 and 10                | Open hub inside four halls, yards in the corners               |
-| Causeway | Two teams, up to 3 each               | A bridge to fight over or run under                            |
-| Railyard | Two teams of 4 or 5                   | Rows of wagons that make lanes                                 |
-| Quarry   | Three or four teams, up to 12 players | A walled start on each side around a stepped middle            |
+| Map        | For                                   | Shape                                                          |
+| ---------- | ------------------------------------- | -------------------------------------------------------------- |
+| Foundry    | Duel, practice                        | High middle with a walled-off passage, a ledge on each side    |
+| Anvil      | Duel                                  | Small and flat in the middle, a ledge on each side             |
+| Crucible   | Free-for-all, up to 6                 | Raised middle with stairs on all sides, lookout in each corner |
+| Smelter    | Free-for-all, 8 and 10                | Open hub inside four halls, yards in the corners               |
+| Causeway   | Two teams, up to 3 each               | A bridge to fight over or run under                            |
+| Railyard   | Two teams of 4 or 5                   | Rows of wagons that make lanes                                 |
+| Quarry     | Three or four teams, up to 12 players | A walled start on each side around a stepped middle            |
+| Breakfloor | Any size                              | A floor of blocks that break, split by a steel wall            |
+
+**Breakfloor** is always played in rounds with one life each. The ground is five layers of blocks over a pool of melt. Shot
+blocks break and drop lead, and digging under the steel wall is the only way to the other side. Free-for-all and games of
+three or four teams get two crossed walls. After 75 seconds the edges start to fall away. See `TILE` and `CRUMBLE` in
+`src/sim/config.ts`.
+
+**Breakable patches** are the orange pieces in the middle of Foundry: a thin wall at each end of a passage, and two
+pieces of its roof. They drop lead and are back each round. Any map can have them: list them in the arena's `tiles` and
+leave out `melt`. Mark a thin wall `plug` and bots will shoot their way through it.
 
 Everything else, and the Random choice, gets a generated map. `tests/maps.test.ts` checks that each is symmetric, open
 enough, and that every start and pile of lead can be walked to.
@@ -140,6 +150,11 @@ enough, and that every start and pile of lead can be walked to.
 - **Skirmisher**: middle distance, always turning, jumping and sliding.
 
 Each match deals every style before repeating one. `tests/styles.test.ts` plays them against each other and fails if one wins under 30% or over 70%.
+
+On Breakfloor bots also choose a plan (`Scheme`): guard their side, flank under the wall, come up beneath you, drop you
+through your own roof, or wait where you're about to surface. They keep to it, and bend it as they hear more. Below ground the harder ones also aim steadier (`keen`). They hear digging, and teammates plan together and pass on
+what they hear. `src/ai/habits.ts` learns over a match where each player crosses and whether they wait or attack, and bots
+plan around it. Harder bots make more of it, and it starts afresh each match.
 
 Crouching cuts everyone's spread by 30% (`CROUCH_SPREAD`), and the crosshair shows it. Sliding doesn't.
 

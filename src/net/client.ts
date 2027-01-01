@@ -1,4 +1,4 @@
-import { liveBoxes, turned } from '../sim/arena';
+import { tileOf, turned } from '../sim/arena';
 import { MAPS } from '../sim/maps';
 import { DT, LEAD, WEAPONS } from '../sim/config';
 import { copy, type V3, v3 } from '../sim/math';
@@ -126,10 +126,8 @@ export class Client {
       this.solid.set(q.id, wall);
     }
     w.walls = [...this.solid.values()];
-    w.boxes = liveBoxes(
-      arena,
-      w.walls.map(q => q.box),
-    );
+    w.rebuild();
+    if (start.tiles) w.setTiles(Uint8Array.from(start.tiles));
     w.slugs = start.slugs.map(s => ({ ...s, pos: { ...s.pos }, born: 0 }));
     w.pickups = start.drops.map(q => ({ ...q, pos: { ...q.pos }, vel: { ...q.vel }, born: 0 }));
   }
@@ -350,10 +348,7 @@ export class Client {
     const w = this.world,
       hoped = [...this.hoped.values()].filter(h => h.seq <= this.done && !this.solid.has(h.wall.id));
     w.walls = [...this.solid.values(), ...hoped.map(h => h.wall)];
-    w.boxes = liveBoxes(
-      w.arena,
-      w.walls.map(q => q.box),
-    );
+    w.rebuild();
     this.wallsMoved = false;
   }
   private wall(id: number, owner: number, at: V3, yaw: number): Wall {
@@ -405,7 +400,13 @@ export class Client {
       case 'dropsGone':
         w.pickups = w.pickups.filter(q => !e.ids.includes(q.id));
         return;
+      case 'tile':
+        if (e.hp && !w.tiles![e.id]) w.closeTile(e.id, e.hp);
+        else if (e.hp) w.hurtTile(e.id, e.hp);
+        else w.openTile(e.id);
+        return;
       case 'clear':
+        w.mendFloor();
         this.solid.clear();
         this.hoped.clear();
         this.wallsMoved = true;
@@ -426,6 +427,7 @@ export class Client {
       case 'phase':
       case 'zone':
       case 'slugsGone':
+      case 'crumble':
         due = Math.ceil(e.tick / STEP) * STEP;
         break;
       default:
@@ -457,7 +459,8 @@ export class Client {
         if (mine) this.tally.shots++;
         for (const { pos, on } of e.ends) {
           if (!on) continue;
-          const held = on.wallId < 0 || this.solid.has(on.wallId);
+          const tile = tileOf(on.wallId),
+            held = tile >= 0 ? !!w.tiles?.[tile] : on.wallId < 0 || this.solid.has(on.wallId);
           if (on.slug && held)
             w.slugs.push({
               id: on.slug,
@@ -495,8 +498,8 @@ export class Client {
         const p = this.local(e.p);
         this.downed.set(p, w.players[p].life);
         if (p) w.players[p].alive = false;
-        const { pos, dir, force, run, weapon, head, badges } = e;
-        say({ t: 'death', p, by: this.local(e.by), pos, dir, force, run, weapon, head, badges });
+        const { pos, dir, force, run, weapon, head, badges, fall } = e;
+        say({ t: 'death', p, by: this.local(e.by), pos, dir, force, run, weapon, head, badges, fall });
         return;
       }
       case 'slugsGone': {
@@ -523,6 +526,11 @@ export class Client {
       case 'drop':
       case 'settle':
       case 'dropsGone':
+      case 'tile':
+        return;
+      case 'crumble':
+        w.crumbling = true;
+        say({ t: 'crumble' });
         return;
       default: {
         const p = this.local(e.p);
@@ -587,10 +595,7 @@ export class Client {
     const w = this.world,
       extra = [...this.hoped.values()].map(h => h.wall).filter(q => !this.solid.has(q.id));
     w.walls = [...this.solid.values(), ...extra];
-    w.boxes = liveBoxes(
-      w.arena,
-      w.walls.map(q => q.box),
-    );
+    w.rebuild();
     this.wallsMoved = false;
   }
 
@@ -693,12 +698,17 @@ export class Client {
   }
   private double: Player | null = null;
   /** Everyone as the server had them at the moment shown, you included, for the replay of how you died. */
-  record(dt: number): Pick<World, 'time' | 'players' | 'walls'> {
+  record(dt: number): Pick<World, 'time' | 'players' | 'walls' | 'tiles'> {
     const w = this.world,
       got = poseAt(this.frames, this.me, this.view, w.arena.half);
     this.double ??= { ...w.players[0], forge: null, mantle: null };
     if (got) this.fill(this.double, got.pose, dt);
-    return { time: w.time, players: [this.double, ...w.players.slice(1)], walls: w.walls };
+    return {
+      time: w.time,
+      players: [this.double, ...w.players.slice(1)],
+      walls: w.walls,
+      tiles: w.tiles,
+    };
   }
   private heardAt = 0;
   /** Milliseconds since the server was last heard from. */

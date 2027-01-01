@@ -109,7 +109,24 @@ describe('messages', () => {
           head: true,
           run: 12,
           badges: ['quad', 'molten', 'bullseye', 'airborne'],
+          fall: false,
         },
+        {
+          tick: 1005,
+          t: 'death',
+          p: 2,
+          by: 2,
+          force: 0,
+          pos: { x: 4, y: 0, z: 8 },
+          dir: { x: 0, y: 1, z: 0 },
+          weapon: 'pistol',
+          head: false,
+          run: 0,
+          badges: [],
+          fall: true,
+        },
+        { tick: 1006, t: 'tile', id: 700, hp: 42 },
+        { tick: 1006, t: 'crumble' },
       ];
     for (const e of list) c.write(w, e);
     const r = new Reader(w.done());

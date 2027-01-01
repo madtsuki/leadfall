@@ -25,7 +25,7 @@ const XBOX = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'View', 'Menu', 'Left 
   CROSS = ['D-pad up', 'D-pad down', 'D-pad left', 'D-pad right'];
 
 /** What a button is called on the controller in use. */
-export function padName(a: Action, id = '') {
+export function padName(a: Action, id = ''): string {
   if (a === 'forward' || a === 'back' || a === 'left' || a === 'right') return 'Left stick';
   if (a === 'emote') return `Hold ${CROSS[1].replace('D', 'd')}`;
   const names = [...(/054c|dualsense|dualshock|playstation/i.test(id) ? SONY : XBOX), ...CROSS];
