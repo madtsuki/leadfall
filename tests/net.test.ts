@@ -43,6 +43,7 @@ describe('messages', () => {
         i.pitch = (rand() - 0.5) * 2.6;
         i.fire = rand() < 0.4;
         i.jump = rand() < 0.2;
+        i.emote = rand() < 0.1 ? 8 : 0;
         i.select = rand() < 0.1 ? 'shotgun' : null;
         i.wall = rand() < 0.1;
         i.wallAimed = i.wall && rand() < 0.5;

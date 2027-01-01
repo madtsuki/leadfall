@@ -1110,6 +1110,10 @@ input[role='switch']:checked {
   left: calc(var(--thick) / -2);
   top: calc(var(--thick) / -2);
 }
+/* The gun in hand has nothing to fire. */
+.cross.empty {
+  --ink-on: #ff5a36;
+}
 .cross[data-shape='lines'] .d,
 .cross[data-shape='dot'] i:not(.d),
 .cross[data-shape='ring'] :is(.b, .l, .r) {
@@ -1356,6 +1360,22 @@ input[role='switch']:checked {
   width: 38px;
   height: 26px;
 }
+.leadrow .mold {
+  fill: #1b1d2226;
+  stroke: #59616e;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.leadrow g {
+  clip-path: inset(calc((1 - var(--full, 1)) * 100%) 0 0 0);
+}
+.leadrow.out .mold {
+  stroke: #c8260b;
+  stroke-dasharray: 4 3;
+}
+.leadrow.out .leadnum {
+  color: #c8260b;
+}
 .leadnum {
   font-size: 60px;
   line-height: 0.8;
@@ -1435,6 +1455,10 @@ input[role='switch']:checked {
 .slot.no span {
   opacity: 0.5;
 }
+.slot.empty span {
+  color: #b3240c;
+  font-weight: 600;
+}
 .slot.on {
   background: var(--ink);
   transform: translateY(-8px);
@@ -1445,6 +1469,9 @@ input[role='switch']:checked {
 .slot.on span,
 .slot.on em {
   color: #cfc6b8;
+}
+.slot.on.empty span {
+  color: #ff9a6b;
 }
 .slot > i {
   position: absolute;
@@ -1504,6 +1531,134 @@ input[role='switch']:checked {
   text-shadow:
     0 0 12px #f4ede1,
     0 0 4px #f4ede1;
+}
+.lack {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 58px);
+  transform: translateX(-50%);
+  display: grid;
+  justify-items: center;
+  min-width: 132px;
+  padding: 7px 14px 11px;
+  border-radius: 5px;
+  background: #1b1d22e6;
+  color: var(--paper);
+  white-space: nowrap;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 0.18s;
+}
+.lack.show {
+  opacity: 1;
+  transition-duration: 0s;
+}
+.lack b {
+  font-size: 17px;
+  font-weight: 600;
+}
+.lack span {
+  font-size: 15px;
+  color: #ffb27a;
+}
+.lack::after,
+.lack i {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 4px;
+  background: #c8260b;
+}
+.lack.nobar {
+  padding-bottom: 7px;
+}
+.lack.nobar::after,
+.lack.nobar i {
+  display: none;
+}
+.lack i {
+  z-index: 1;
+  background: var(--hot);
+  transform-origin: 0 0;
+}
+.emotes {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: min(440px, 84vh, 92vw);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%) scale(0.94);
+  opacity: 0;
+  transition:
+    opacity 0.1s,
+    transform 0.14s ease-out;
+}
+.emotes.show {
+  opacity: 1;
+  transform: translate(-50%, -50%);
+}
+/* One thing at a time in the middle of the screen. */
+.picking :is(.banner, .cross, .lack, .grab, .prompt) {
+  visibility: hidden;
+}
+.emotes svg {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+.emotes .slice {
+  fill: #f4ede1f0;
+}
+.emotes .figure {
+  fill: var(--ink);
+  stroke: var(--ink);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.emotes .figure path {
+  fill: none;
+}
+.emotes text {
+  fill: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  text-anchor: middle;
+}
+.emotes .on .slice {
+  fill: var(--ink);
+}
+.emotes .on .figure {
+  fill: var(--paper);
+  stroke: var(--paper);
+}
+.emotes .on .figure path {
+  fill: none;
+}
+.emotes .on text {
+  fill: var(--paper);
+}
+.emotes p {
+  position: absolute;
+  inset: 34%;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 2px;
+  margin: 0;
+  border-radius: 50%;
+  background: #f4ede1f0;
+  text-align: center;
+}
+.emotes p b {
+  font-size: 17px;
+  line-height: 1.1;
+}
+.emotes p span {
+  font-size: 13px;
+  color: #4a443c;
 }
 .prompt {
   position: absolute;

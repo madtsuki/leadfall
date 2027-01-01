@@ -5,6 +5,8 @@ import { clamp, damp, lerp, wrapAngle } from '../sim/math';
 import { type Player, slimOf } from '../sim/world';
 import { buildGun, type Gun } from './guns';
 import type { Hat, HatColor, HatWay } from '../hats';
+import { emoteOf } from '../sim/emotes';
+import { danceAt, type Move, type Spot } from './dances';
 import { buildHat, free } from './hats';
 import { CASTER, matte } from './surface';
 
@@ -151,7 +153,10 @@ export class Stickman {
     mantle: 0,
     ads: 0,
     aim: 0,
+    emote: 0,
   };
+  /** The emote being done, for how long, and which way the body faced when it began: looking around doesn't turn it. */
+  private dance = { emote: 0, t: 0, yaw: 0 };
   private dir = new V(0, 0, -1);
   private squash = new Spring(260, 20);
   private kick = new Spring(420, 26);
@@ -325,7 +330,15 @@ export class Stickman {
     go('sprint', p.sprinting && p.grounded, 16);
     go('mantle', !!p.mantle, 22);
     go('ads', p.ads, 28);
+    go('emote', p.emote > 0, p.emote ? 12 : 18);
     go('aim', p.sinceShot < 0.5 || p.ads, 14);
+
+    if (p.emote && p.emote !== this.dance.emote)
+      this.dance = { emote: p.emote, t: 0, yaw: w.emote > 0.3 ? this.dance.yaw : p.yaw };
+    else this.dance.t += dt;
+    if (!p.emote && w.emote < 0.02) this.dance.emote = w.emote = 0;
+    const emote = emoteOf(this.dance.emote),
+      move = emote && danceAt(emote, this.dance.t);
 
     // ---- facing: hips follow travel, the torso follows the aim
     const fwd = new V(-Math.sin(p.yaw), 0, -Math.cos(p.yaw)),
@@ -517,21 +530,92 @@ export class Stickman {
 
     // ---- solve the limbs
     const knee = tmpC
-      .copy(hf)
-      .addScaledVector(UP, 0.15 + w.slide * 0.9)
-      .clone();
-    limb(j[J.hiL], j[J.foL], j[J.knL], LEG, knee.clone().addScaledVector(hr, -0.18 * (1 - r)));
-    limb(j[J.hiR], j[J.foR], j[J.knR], LEG, knee.addScaledVector(hr, 0.18 * (1 - r)));
+        .copy(hf)
+        .addScaledVector(UP, 0.15 + w.slide * 0.9)
+        .clone(),
+      knees = [-1, 1].map(s => knee.clone().addScaledVector(hr, s * 0.18 * (1 - r)));
     const elbow = new V(0, -1, 0).addScaledVector(fwd, -0.55);
-    limb(j[J.shL], j[J.haL], j[J.elL], ARM, elbow.clone().addScaledVector(right, -0.6));
-    limb(j[J.shR], j[J.haR], j[J.elR], ARM, elbow.addScaledVector(right, 0.6));
+    const elbows = [-1, 1].map(s => elbow.clone().addScaledVector(right, s * 0.6));
+    if (move) this.emote(move, pos, knees, elbows);
+    limb(j[J.hiL], j[J.foL], j[J.knL], LEG, knees[0]);
+    limb(j[J.hiR], j[J.foR], j[J.knR], LEG, knees[1]);
+    limb(j[J.shL], j[J.haL], j[J.elL], ARM, elbows[0]);
+    limb(j[J.shR], j[J.haR], j[J.elR], ARM, elbows[1]);
 
     this.toes.forEach((toe, i) => {
       const f = j[i ? J.foR : J.foL],
         back = clamp(lifts[i] * 2.6, 0, 1) + w.air * 0.5;
       toe.position.copy(f);
-      toe.rotation.set(-back * 0.9 + w.slide * 0.8, this.hipYaw, 0, 'YXZ');
+      toe.rotation.set(
+        -back * 0.9 + w.slide * 0.8 - (move?.toes ?? 0) * w.emote,
+        this.hipYaw + wrapAngle(this.dance.yaw - this.hipYaw) * (move ? w.emote : 0),
+        0,
+        'YXZ',
+      );
     });
+  }
+
+  /** Bends the whole body from what it would be doing towards the emote. */
+  private emote(m: Move, pos: Vec, knees: Vec[], elbows: Vec[]) {
+    const j = this.joints,
+      k = this.w.emote,
+      { yaw } = this.dance;
+    const ahead = new V(-Math.sin(yaw), 0, -Math.cos(yaw)),
+      across = new V(-ahead.z, 0, ahead.x);
+    const way = ([x, y, z]: Spot) =>
+        new V().addScaledVector(across, x).addScaledVector(UP, y).addScaledVector(ahead, z),
+      to = (i: number, v: Vec) => j[i].lerp(v, k);
+    const pelvis = way(m.pelvis).add(pos),
+      back = way([
+        Math.sin(m.side),
+        Math.cos(m.tip) * Math.cos(m.side),
+        Math.sin(m.tip) * Math.cos(m.side),
+      ]).normalize(),
+      neck = pelvis.clone().addScaledVector(back, 0.53),
+      wide = way([Math.cos(m.turn), -Math.sin(m.side), Math.sin(m.turn)]).normalize();
+    to(J.pelvis, pelvis);
+    to(J.neck, neck);
+    to(
+      J.head,
+      neck
+        .clone()
+        .addScaledVector(back, 0.22)
+        .add(way([0, m.nod[1], m.nod[0]])),
+    );
+    for (const [s, sh, hi, ha, fo] of [
+      [-1, J.shL, J.hiL, J.haL, J.foL],
+      [1, J.shR, J.hiR, J.haR, J.foR],
+    ] as const) {
+      const n = s < 0 ? 0 : 1;
+      to(
+        sh,
+        neck
+          .clone()
+          .addScaledVector(back, -0.05)
+          .addScaledVector(wide, s * 0.135),
+      );
+      to(hi, pelvis.clone().addScaledVector(across, s * 0.07));
+      to(ha, way(m.hands[n]).add(pos));
+      to(fo, way(m.feet[n]).add(pos));
+      knees[n].lerp(way(m.knees[n]), k);
+      elbows[n].lerp(way(m.elbows[n]), k);
+    }
+    // The gun goes along: the pistol on the hip, long ones across the back.
+    const gun = this.guns[this.shown].group,
+      long = this.shown !== 'pistol',
+      behind = ahead.clone().multiplyScalar(-Math.cos(m.tip)).addScaledVector(UP, Math.sin(m.tip)),
+      slot = long
+        ? neck.clone().addScaledVector(behind, 0.1).addScaledVector(across, 0.12).addScaledVector(back, -0.06)
+        : pelvis.clone().addScaledVector(across, 0.12);
+    const points = back.clone().multiplyScalar(-1);
+    if (long) points.addScaledVector(across, -0.5);
+    gun.position.lerp(slot, k);
+    gun.lookAt(
+      points
+        .normalize()
+        .lerpVectors(this.gunDir, points, Math.min(1, k * 1.4))
+        .add(gun.position),
+    );
   }
 
   private arms(
@@ -838,7 +922,11 @@ export class Stickman {
       if (!on) continue;
       on.position.copy(j[J.head]);
       on.quaternion.setFromUnitVectors(UP, tmpA.subVectors(j[J.head], j[J.neck]).normalize());
-      on.rotateY(Math.atan2(-this.gunDir.x, -this.gunDir.z));
+      const face = Math.atan2(-this.gunDir.x, -this.gunDir.z);
+      // Dancing, the gun is put away and says nothing about where the head faces.
+      on.rotateY(
+        this.dance.emote ? face + wrapAngle(this.dance.yaw - face) * Math.min(1, this.w.emote * 2) : face,
+      );
     }
   }
 }

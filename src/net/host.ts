@@ -284,7 +284,14 @@ export class Host {
         link.queue.push({
           ...c,
           seq: c.seq - gap,
-          input: { ...c.input, select: null, wall: false, melt: false, fire: link.last.fire && c.input.fire },
+          input: {
+            ...c.input,
+            select: null,
+            wall: false,
+            melt: false,
+            emote: 0,
+            fire: link.last.fire && c.input.fire,
+          },
         });
       link.heard = c.seq;
       link.queue.push(Object.assign(c, { known: Math.max(0, u.got) * STEP }));
@@ -354,6 +361,7 @@ export class Host {
         for (const c of skipped) {
           to.select ??= c.input.select;
           to.melt ||= c.input.melt;
+          to.emote ||= c.input.emote;
           to.jump ||= c.input.jump;
           if (c.input.wall && !to.wall)
             Object.assign(to, {

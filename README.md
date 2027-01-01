@@ -154,11 +154,13 @@ Crouching cuts everyone's spread by 30% (`CROUCH_SPREAD`), and the crosshair sho
 - Each line of the feed shows the killer's current run, the gun, and a mark for a headshot finish.
 - Badges are decided in `src/sim/badges.ts` by the sim (online, by the server) and count for one match only.
 
-## Hats, replays and the wheel
+## Hats, emotes, replays and the wheel
 
 - Hats are in Settings, under Hat. They are only for looks, and can be worn facing any of four ways. Seasonal ones show up by date: party (New Year), clover (St. Patrick's Day), bunny (Easter), pumpkin (Halloween) and Santa (December). `src/hats.ts` has the list and dates, `src/render/hats.ts` the shapes.
+- Hold B (or d-pad down) and point to pick an emote. Tap it to repeat the last one. Moving, shooting or getting hit ends it. `src/sim/emotes.ts` has the list, `src/render/dances.ts` the moves. Twerking and push-ups lower the body that bullets hit.
 - When you die, the last few seconds play back over your killer's shoulder until you respawn or press R (it can be changed in Settings). `src/replay.ts` keeps the recording.
 - The wheel goes through the guns you own. Running out of lead switches you to the pistol, unless you turn that off in Settings.
+- Short of lead, the game says what was short and by how much, under the crosshair and on the gun's slot. The last shots in a gun tick higher as it runs dry.
 - Kills, points or rounds to win, lives, respawn time and the time limit are set under Rules in the menu.
 - Tap F for a wall square to where you look. Hold it to aim one, turn it with the wheel, let go to build, or right click to
   cancel. A wall being dug out only stops what is still standing.

@@ -493,8 +493,35 @@ export class Sound {
   dry() {
     const o = this.open('dry', 1, 0.05, null, 0.8),
       v = this.vary(1, 0.08);
-    this.hiss(o, { filter: 'bandpass', from: 3400 * v, q: 4, time: 0.02, gain: 0.8 });
-    this.strike(o, 'steel', 1250 * v, 0.1, 0.04, 0.004);
+    this.hiss(o, { filter: 'bandpass', from: 3400 * v, q: 4, time: 0.02, gain: 1 });
+    this.strike(o, 'steel', 1250 * v, 0.16, 0.05, 0.004);
+    // The chamber behind it is hollow.
+    this.strike(o, 'wood', 172 * v, 0.5, 0.06, 0.012);
+  }
+  /** Over a shot when few are left: a tick that climbs to the last one. `left` goes from 1 down to 0. */
+  low(left: number) {
+    const o = this.open('low', 2, 0.1, 'ui', 0.5);
+    this.strike(o, 'steel', note(19 + step(Math.round((1 - clamp(left, 0, 1)) * 5))), 0.2, 0.05, 0.02);
+  }
+  /** The last of it is gone: an empty pan, dropped. */
+  spent() {
+    const o = this.open('spent', 1, 0.5, 'ui', 0.6);
+    this.hiss(o, { filter: 'bandpass', from: 2200, to: 700, q: 1, time: 0.06, gain: 0.5 });
+    [590, 440, 310].forEach((f, i) =>
+      this.strike(o, 'brass', this.vary(f, 0.02), 0.34 - i * 0.05, 0.1 + i * 0.05, i * 0.085),
+    );
+  }
+  /** Not enough lead. Two scrapes on an empty pan, and the second sits higher the nearer you were. */
+  short(part: number) {
+    const o = this.open('short', 1, 0.24, 'ui', 0.65),
+      f = this.vary(230, 0.02);
+    for (const [d, k] of [
+      [0, 1],
+      [0.095, 0.72 + 0.26 * clamp(part, 0, 1)],
+    ]) {
+      this.strike(o, 'lead', f * k, 0.5, 0.07, d);
+      this.hiss(o, { filter: 'bandpass', from: 1500 * k, q: 2, time: 0.03, gain: 0.45, delay: d });
+    }
   }
   impact(p: V3, metal: boolean) {
     const o = this.open('impact', 6, metal ? 0.24 : 0.07, p, 1.1),
@@ -757,7 +784,7 @@ export class Sound {
       t += 0.025 + Math.random() * 0.05;
     }
   }
-  /** A dull knock: nothing there. */
+  /** A dull knock: something other than lead is in the way. */
   denied() {
     const o = this.open('denied', 1, 0.2, 'ui', 0.55);
     this.strike(o, 'wood', this.vary(196, 0.02), 0.5, 0.05);

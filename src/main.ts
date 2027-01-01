@@ -15,7 +15,7 @@ import { cardOf, Perf } from './perf';
 import { load, type MatchMode } from './settings';
 import { tier } from './render/surface';
 import { type Arena, FOUNDRY, raycast } from './sim/arena';
-import { DT, HEAT, LEAD, ROUND, WEAPONS, ZONE } from './sim/config';
+import { DT, HEAT, LEAD, ROUND, type WeaponId, WEAPONS, ZONE } from './sim/config';
 import { addMatch, loadCareer, newStats } from './sim/stats';
 import { MAPS } from './sim/maps';
 import { generateSteps } from './sim/mapgen';
@@ -458,6 +458,41 @@ const SHOT_LOOK = {
 };
 const vec = (p: V3) => new THREE.Vector3(p.x, p.y, p.z);
 
+/** You tried something there isn't the lead for. Said where you are looking, in the count, and in sound. */
+function lacking(what: string, need: number, on?: WeaponId | 'wall') {
+  const have = world.players[0].lead;
+  sound.short(have / need);
+  hud.lack(what, fill(S.lackOf, { have: Math.floor(have), need }), have / need, on);
+}
+
+/** How many shots from the end the ticking starts. */
+const LOW: Partial<Record<WeaponId, number>> = { smg: 8, shotgun: 2, sniper: 1 };
+/** Warns on the way down: the last few shots, and the moment nothing is left for the gun in hand. */
+function running(before: number, events: Ev[], heal: boolean) {
+  const me = world.players[0];
+  if (me.infiniteLead || !me.alive) return;
+  const cost = WEAPONS[me.weapon].perShot,
+    left = cost ? Math.floor(me.lead / cost) : Infinity,
+    low = LOW[me.weapon] ?? 0;
+  if (ranDry(me, before, false)) {
+    sound.spent();
+    hud.lack(
+      fill(S.lackEmpty, { gun: WEAPONS[me.weapon].name }),
+      saved.pistolWhenOut ? S.lackSwap : S.lackShot,
+      me.lead / cost,
+      me.weapon,
+    );
+  } else if (left <= low && events.some(e => e.t === 'shot' && !e.p)) sound.low((left - 1) / low);
+  // Asking to heal with nothing, or running out partway.
+  if (heal && me.hp < 100 && me.lead < 1 && (!healed || before >= 1)) {
+    if (before >= 1) sound.spent();
+    else sound.short(0);
+    hud.lack(S.actions.heal, S.lackNone, 0);
+  }
+  healed = heal;
+}
+let healed = false;
+
 function present(e: Ev) {
   const quiet = mode === 'menu';
   const near = (id: number): V3 | null => (id === 0 && !quiet ? null : world.players[id].pos);
@@ -500,13 +535,16 @@ function present(e: Ev) {
       case 'dry':
         if (mine) {
           sound.dry();
-          hud.denied();
+          lacking(WEAPONS[p.weapon].name, e.need, p.weapon);
         }
         break;
       case 'denied':
         if (mine) {
-          sound.denied();
-          hud.denied();
+          if (e.need) lacking(e.what === 'wall' ? S.actions.wall : WEAPONS[e.what].name, e.need, e.what);
+          else {
+            sound.denied();
+            hud.lack(S.actions.wall, S.wallNoRoom);
+          }
         }
         break;
       case 'jump':
@@ -825,6 +863,7 @@ function tick(real: number) {
     if (ghosts.length && !net) tape.record(world, events);
     if (net) said.push(...events);
     for (const e of events) film ? unseen(e) : present(e);
+    if (mode !== 'menu' && !ended) running(lead, events, me.heal);
     if (lesson?.watch(events)) {
       sound.held(true);
       if (!lesson.step) endLesson();
@@ -955,6 +994,7 @@ function tick(real: number) {
   if (mode !== 'menu') {
     hud.tags(world, film ? [] : tagged(cam));
     hud.spots(film || !world.zone || world.phase !== 'live' ? [] : spots(cam));
+    hud.emotes(me.alive && !film ? controls.emoting() : null);
     hud.grab(controls.active && !controls.locked && !controls.pad);
   }
   const t1 = performance.now();

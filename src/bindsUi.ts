@@ -5,6 +5,7 @@ import { fill, S } from './strings';
 const GROUPS: { title: string; actions: Action[] }[][] = [
   [{ title: S.groupMove, actions: ['forward', 'back', 'left', 'right', 'sprint', 'jump', 'crouch'] }],
   [
+    { title: S.groupFun, actions: ['emote'] },
     { title: S.groupDead, actions: ['skip'] },
     { title: S.groupVoice, actions: ['talk', 'hush'] },
   ],

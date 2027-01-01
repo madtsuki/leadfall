@@ -1,10 +1,17 @@
 import { type Action, ACTIONS, bindable, type Binds, defaults, type Toggle, WEAPON_ACTIONS } from './binds';
-import { PAD, push } from './pad';
+import { PAD, PAD_EMOTE, push } from './pad';
+import { EMOTES } from './sim/emotes';
 import { clamp } from './sim/math';
 import { emptyInput, type Input } from './sim/world';
 
 /** Milliseconds a key can be down and still count as a tap. */
 const TAP = 180;
+/** Milliseconds a controller button is held to open the emotes, and a chosen emote waits for you to stand still. */
+const PAD_HOLD = 300,
+  PATIENCE = 1000;
+/** How far the mouse goes from the middle of the emote wheel, and how far before it has picked something. */
+const RING = 90,
+  PICK = 26;
 
 /** Mouse and keyboard to the same Input a bot produces. */
 export class Controls {
@@ -40,6 +47,12 @@ export class Controls {
   private padDown: boolean[] = [];
   private padRest = 0;
   private stick: [number, number] = [0, 0];
+  /** The emote wheel: when it was opened, and which way the mouse or stick has gone since. */
+  private ring: { at: number; x: number; y: number; pad: boolean } | null = null;
+  private padHeld = 0;
+  private chosen = { emote: 0, until: 0 };
+  /** What a tap does again. */
+  private lastEmote = 1;
   private built: { aimed: boolean; turn: number } | null = null;
 
   constructor(private el: HTMLElement) {
@@ -88,6 +101,14 @@ export class Controls {
       this.lastMove = size;
       // Without raw input some browsers report a lone huge jump. A real flick builds up, so it is never dropped.
       if (!this.raw && size > 400 && before < 40) return;
+      if (this.ring && !this.ring.pad) {
+        const x = this.ring.x + e.movementX,
+          y = this.ring.y + e.movementY,
+          k = Math.min(1, RING / (Math.hypot(x, y) || 1));
+        this.ring.x = x * k;
+        this.ring.y = y * k;
+        return;
+      }
       const k = 0.0021 * this.sensitivity * this.zoom;
       this.yaw -= e.movementX * k;
       this.pitch = clamp(this.pitch - e.movementY * k * (this.invert ? -1 : 1), -1.35, 1.35);
@@ -136,6 +157,10 @@ export class Controls {
       this.onPad(code, down);
       // The press that closed a menu is not also a jump.
       if (!this.active || !was) return;
+      if (i === PAD_EMOTE) {
+        if (down) this.padHeld = performance.now();
+        else if (this.ring?.pad) this.choose();
+      }
       if (!down) this.lift(code);
       else if (PAD[i] === 'sprint') {
         this.on.add('sprint');
@@ -144,6 +169,15 @@ export class Controls {
     });
     this.padDown = downs;
     if (!this.active) return;
+    if (downs[PAD_EMOTE] && this.padHeld && performance.now() - this.padHeld > PAD_HOLD) {
+      this.ring = { at: this.padHeld, x: 0, y: 0, pad: true };
+      this.padHeld = 0;
+    }
+    if (this.ring?.pad) {
+      // Letting go of the stick keeps what it last pointed at.
+      if (Math.hypot(rx, ry) > 0.5) Object.assign(this.ring, { x: rx * RING, y: ry * RING });
+      return;
+    }
     // Slower over an enemy: a thumb can't stop as precisely as a hand.
     const k = this.padSpeed * this.zoom * (over ? 0.5 : 1) * dt;
     this.yaw -= look[0] * 4.2 * k;
@@ -160,8 +194,29 @@ export class Controls {
     return w && (w.turn || performance.now() - w.at > TAP) ? w.turn : null;
   }
 
+  /** The emote wheel, once it is clear that it is wanted: which slice is picked, or -1. */
+  emoting(): { pick: number } | null {
+    const r = this.ring;
+    if (!r) return null;
+    const pick =
+      Math.hypot(r.x, r.y) < PICK
+        ? -1
+        : Math.round((Math.atan2(r.x, -r.y) / (Math.PI * 2)) * EMOTES.length + EMOTES.length) % EMOTES.length;
+    return pick >= 0 || performance.now() - r.at > TAP ? { pick } : null;
+  }
+  private choose() {
+    const open = this.emoting(),
+      emote = open ? open.pick + 1 : this.lastEmote;
+    this.ring = null;
+    if (!emote) return;
+    this.lastEmote = emote;
+    this.on.clear();
+    this.chosen = { emote, until: performance.now() + PATIENCE };
+  }
+
   private lift(code: string) {
     this.down.delete(code);
+    if (this.map.get(code) === 'emote' && this.ring && !this.ring.pad) this.choose();
     if (this.map.get(code) !== 'wall' || !this.wall) return;
     const turn = this.planning();
     this.built = { aimed: turn !== null, turn: turn ?? 0 };
@@ -170,6 +225,10 @@ export class Controls {
 
   private press(code: string) {
     const a = this.map.get(code);
+    if (this.ring && (a === 'aim' || a === 'fire')) {
+      this.ring = null;
+      return;
+    }
     if (this.wall && a === 'aim') {
       this.wall = null;
       return;
@@ -180,6 +239,7 @@ export class Controls {
     }
     this.down.add(code);
     if (!a) return;
+    if (a === 'emote') this.ring = { at: performance.now(), x: 0, y: 0, pad: false };
     if (a === 'wall') this.wall = { at: performance.now(), turn: 0 };
     this.taps.add(a);
     if (a === 'nextGun') this.swap++;
@@ -197,7 +257,8 @@ export class Controls {
     this.taps.clear();
     this.on.clear();
     this.swap = 0;
-    this.wall = this.built = null;
+    this.wall = this.built = this.ring = null;
+    this.chosen.emote = this.padHeld = 0;
   }
   get locked() {
     return document.pointerLockElement === this.el;
@@ -237,6 +298,11 @@ export class Controls {
     i.wallTurn = this.built?.turn ?? 0;
     this.built = null;
     i.melt = this.taps.has('melt');
+    // Picked on the run: it starts as soon as you let go of the keys.
+    if (this.chosen.emote && !i.mx && !i.mz && !i.jump && !i.crouch) {
+      if (performance.now() < this.chosen.until) i.emote = this.chosen.emote;
+      this.chosen.emote = 0;
+    }
     this.taps.clear();
     return i;
   }

@@ -1,5 +1,7 @@
 import type { Action } from './binds';
 
+/** Held down, this one opens the emotes. Tapped, it does what it says below. */
+export const PAD_EMOTE = 13;
 /** What each button of a standard controller does in a match. */
 export const PAD: Record<number, Action> = {
   0: 'jump',
@@ -25,6 +27,7 @@ const XBOX = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'View', 'Menu', 'Left 
 /** What a button is called on the controller in use. */
 export function padName(a: Action, id = '') {
   if (a === 'forward' || a === 'back' || a === 'left' || a === 'right') return 'Left stick';
+  if (a === 'emote') return `Hold ${CROSS[1].replace('D', 'd')}`;
   const names = [...(/054c|dualsense|dualshock|playstation/i.test(id) ? SONY : XBOX), ...CROSS];
   // A replay is skipped with the button that changes guns, which has nothing else to do then.
   const n = a === 'skip' ? 3 : Number(Object.keys(PAD).find(k => PAD[+k] === a) ?? -1);

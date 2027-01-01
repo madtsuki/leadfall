@@ -92,7 +92,9 @@ export function writePose(out: Int32Array, i: number, p: Player, half: number, l
   out[o + HP] = clampQ(Math.ceil(p.hp), 127);
   out[o + HEAT] = Math.round(p.heat * 15);
   out[o + HANDS] =
-    WEAPON_ORDER.indexOf(p.weapon) | (p.forge ? 4 | (WEAPON_ORDER.indexOf(p.forge.weapon) << 3) : 0);
+    WEAPON_ORDER.indexOf(p.weapon) |
+    (p.forge ? 4 | (WEAPON_ORDER.indexOf(p.forge.weapon) << 3) : 0) |
+    (p.emote << 5);
   out[o + CLIMB] = p.mantle ? Math.round(p.mantle.t * 31) : 0;
   out[o + LEDGE] = p.mantle ? clampQ((p.mantle.to.y + Y_LOW) * Y_STEP, 16383) : 0;
 }
@@ -127,7 +129,7 @@ export function writeOne(w: Writer, a: Int32Array, b: Int32Array, i: number, gon
       if (w.flag(!same(FLAGS))) w.u(b[o + FLAGS], 12);
       if (w.flag(!same(HP))) w.u(b[o + HP], 7);
       if (w.flag(!same(HEAT))) w.u(b[o + HEAT], 4);
-      if (w.flag(!same(HANDS))) w.u(b[o + HANDS], 5);
+      if (w.flag(!same(HANDS))) w.u(b[o + HANDS], 9);
     }
     if (w.flag(!same(CLIMB) || !same(LEDGE))) w.u(b[o + CLIMB], 5).u(b[o + LEDGE], 14);
   }
@@ -161,7 +163,7 @@ export function readPoses(r: Reader, base: Frame | null, n: number, players: num
       if (r.flag()) b[o + FLAGS] = r.u(12);
       if (r.flag()) b[o + HP] = r.u(7);
       if (r.flag()) b[o + HEAT] = r.u(4);
-      if (r.flag()) b[o + HANDS] = r.u(5);
+      if (r.flag()) b[o + HANDS] = r.u(9);
     }
     if (r.flag()) {
       b[o + CLIMB] = r.u(5);
@@ -215,6 +217,7 @@ export interface Pose {
   heat: number;
   weapon: WeaponId;
   forge: WeaponId | null;
+  emote: number;
   climb: number;
   ledge: number;
 }
@@ -245,6 +248,7 @@ function unpack(f: Frame, id: number, half: number): Pose {
     heat: q[o + HEAT] / 15,
     weapon: WEAPON_ORDER[hands & 3],
     forge: hands & 4 ? WEAPON_ORDER[(hands >> 3) & 3] : null,
+    emote: hands >> 5,
     climb: q[o + CLIMB] / 31,
     ledge: q[o + LEDGE] / Y_STEP - Y_LOW,
   };
@@ -318,6 +322,7 @@ const CORE = [
   'healing',
   'digT',
   'safe',
+  'emote',
 ] as const;
 const YES = [
   'alive',

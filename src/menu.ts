@@ -810,7 +810,7 @@ export class Menus {
   private pads() {
     if (this.on.pad('fire') === null) return `<p>${S.padNone}</p>`;
     const list: Action[] = ['forward', 'sprint', 'jump', 'crouch', 'fire', 'aim', 'wall', 'heal', 'dig', 'melt']; // prettier-ignore
-    const more: Action[] = ['pistol', 'smg', 'shotgun', 'sniper', 'nextGun', 'skip', 'talk'];
+    const more: Action[] = ['pistol', 'smg', 'shotgun', 'sniper', 'nextGun', 'emote', 'skip', 'talk'];
     return `<dl>${[...list, ...more]
       .map(
         a => `<div><dt>${a === 'forward' ? S.groupMove : S.actions[a]}</dt><dd>${this.on.pad(a)}</dd></div>`,

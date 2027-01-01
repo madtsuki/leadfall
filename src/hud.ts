@@ -2,7 +2,9 @@ import { badgeIcon, flameIcon, gunIcon, headIcon } from './badges';
 import type { Badge } from './sim/badges';
 import type { Finish } from './sim/world';
 import type { Action } from './binds';
-import { LEAD, WEAPONS, WEAPON_ORDER } from './sim/config';
+import { LEAD, type WeaponId, WEAPONS, WEAPON_ORDER } from './sim/config';
+import { emoteWheel } from './emotesUi';
+import { EMOTES } from './sim/emotes';
 import { Cues } from './cues';
 import { clamp, damp } from './sim/math';
 import type { World } from './sim/world';
@@ -18,6 +20,7 @@ export interface Tag {
   y: number;
 }
 const BOARD = 6;
+const calm = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 import { fill, S } from './strings';
 
 const $ = <T extends HTMLElement>(root: HTMLElement, q: string) => root.querySelector(q) as T;
@@ -72,18 +75,20 @@ export class Hud {
       <div class="feed" aria-live="off"></div><div class="earned" role="status"></div><div class="tags"></div>
       <div class="grab">${S.clickToAim}</div>
       <div class="banner" role="status"><b></b><span></span></div>
+      <div class="lack" role="status"><b></b><span></span><i></i></div>
       <div class="prompt"><b></b><span></span></div>
       <div class="voices" aria-hidden="true"></div>
       <div class="lesson" hidden><small></small><b></b><p></p><div><i></i></div><p class="pass"></p></div>
       <div class="vitals">
         <div class="leadrow" aria-label="${S.lead}">
-          <svg viewBox="0 0 38 26" aria-hidden="true"><path d="M1 25 8 5h22l7 20z" fill="#59616e"/><path d="M8 5h22l-3 6H11z" fill="#8b94a2"/></svg>
+          <svg viewBox="0 0 38 26" aria-hidden="true"><path class="mold" d="M2 24 8.700 6h20.600L36 24z"/><g><path d="M1 25 8 5h22l7 20z" fill="#59616e"/><path d="M8 5h22l-3 6H11z" fill="#8b94a2"/></g></svg>
           <span class="leadnum">0</span><span class="gain"></span>
         </div>
         <div class="hp" aria-label="${S.health}"><i class="ghost"></i><i class="fill"></i><b></b></div>
       </div>
       <div class="film"><p><b></b><span></span></p><p><kbd></kbd><em>${S.replaySkip}</em></p></div>
-      <div class="slots">${WEAPON_ORDER.map(() => `<div class="slot"><b></b><span></span><em></em><i></i></div>`).join('')}</div>`;
+      <div class="slots">${WEAPON_ORDER.map(() => `<div class="slot"><b></b><span></span><em></em><i></i></div>`).join('')}</div>
+      ${emoteWheel()}`;
     for (const q of [
       'vig',
       'scope',
@@ -106,6 +111,9 @@ export class Hud {
       'grab',
       'banner',
       'prompt',
+      'lack',
+      'leadrow',
+      'emotes',
       'leadnum',
       'gain',
       'ghost',
@@ -129,7 +137,7 @@ export class Hud {
 
   reset() {
     this.cues.clear();
-    this.vig = this.bannerT = this.gainT = 0;
+    this.vig = this.bannerT = this.gainT = this.lackT = 0;
     this.hpGhost = 100;
     this.markAge = this.dmgAge = 9;
     this.el.feed.replaceChildren();
@@ -310,8 +318,51 @@ export class Hud {
     this.gainT = 1.3;
     this.bump = 1;
   }
-  denied() {
+  private lackT = 0;
+  private lackShown = '';
+  /** What couldn't be done and why, under the crosshair. `part` is how much of the lead for it there is. */
+  lack(what: string, why: string, part = 1, on?: WeaponId | 'wall') {
     this.deny = 1;
+    const d = this.el.lack,
+      key = what + why,
+      // Holding the trigger on an empty gun says so once, not four times a second.
+      again = key === this.lackShown && this.lackT > 0.9;
+    this.lackT = 1.5;
+    if (again) return;
+    this.lackShown = key;
+    d.classList.toggle('nobar', part >= 1);
+    d.children[0].textContent = what;
+    d.children[1].textContent = why;
+    (d.children[2] as HTMLElement).style.transform = `scaleX(${clamp(part, 0, 1)})`;
+    const shake = (e: HTMLElement, by: number) =>
+      e.animate(
+        [0, -by, by, -by * 0.5, by * 0.3, 0].map(x => ({ translate: `${x}px 0` })),
+        { duration: 260 },
+      );
+    shake(d, calm ? 0 : 7);
+    const slot = on && on !== 'wall' ? this.slots[WEAPON_ORDER.indexOf(on)] : null;
+    if (!slot) return;
+    shake(slot, calm ? 0 : 5);
+    slot.animate([{ boxShadow: 'inset 0 0 0 3px #c8260b' }, { boxShadow: 'inset 0 0 0 3px #c8260b00' }], {
+      duration: 900,
+      easing: 'ease-in',
+    });
+  }
+  private picked = '';
+  /** The emote wheel, while it is open. */
+  emotes(open: { pick: number } | null) {
+    const key = open ? String(open.pick) : '';
+    if (key === this.picked) return;
+    this.picked = key;
+    const d = this.el.emotes;
+    d.classList.toggle('show', !!open);
+    this.root.classList.toggle('picking', !!open);
+    // It fades out as it was.
+    if (!open) return;
+    [...d.querySelectorAll('svg > g')].forEach((g, i) => g.classList.toggle('on', i === open.pick));
+    const [name, note] = d.querySelectorAll('p > *');
+    name.textContent = open.pick < 0 ? S.emotePick : S.emotes[EMOTES[open.pick]];
+    note.textContent = open.pick < 0 ? S.emoteNone : S.emoteGo;
   }
   banner(title: string, note: string, secs: number) {
     this.el.banner.children[0].textContent = title;
@@ -401,11 +452,21 @@ export class Hud {
       e = this.el;
     this.shownLead =
       Math.abs(me.lead - this.shownLead) < 0.6 ? me.lead : damp(this.shownLead, me.lead, 16, dt);
-    e.leadnum.textContent = me.infiniteLead ? '∞' : String(Math.floor(this.shownLead + 1e-3));
+    e.leadnum.textContent = me.infiniteLead
+      ? '∞'
+      : String(me.lead < 1 ? 0 : Math.floor(this.shownLead + 1e-3));
     this.bump = Math.max(0, this.bump - dt * 6);
     this.deny = Math.max(0, this.deny - dt * 3);
     e.leadnum.style.transform = `translateX(${Math.sin(this.deny * 28) * this.deny * 7}px) scale(${1 + this.bump * 0.1})`;
     e.leadnum.style.color = this.deny > 0.05 ? '#c8260b' : '';
+    this.lackT -= dt;
+    e.lack.classList.toggle('show', this.lackT > 0 && me.alive);
+    // The ingot melts away with the last hundred, down to an empty mold.
+    e.leadrow.style.setProperty(
+      '--full',
+      me.infiniteLead ? '1' : clamp(this.shownLead / 100, 0, 1).toFixed(2),
+    );
+    e.leadrow.classList.toggle('out', me.lead < 1);
     this.gainT -= dt;
     e.gain.textContent = `+${Math.round(this.gained)}`;
     e.gain.style.opacity = me.infiniteLead || this.gained < 0.5 ? '0' : String(clamp(this.gainT * 2.5, 0, 1));
@@ -423,10 +484,14 @@ export class Hud {
         making = me.forge?.weapon === id;
       s.classList.toggle('on', making || (own && me.weapon === id && !me.forge));
       s.classList.toggle('no', !own && !making && me.lead < g.forge);
+      const empty = own && me.lead < g.perShot;
+      s.classList.toggle('empty', empty);
       s.children[1].textContent = own
-        ? g.perShot
-          ? fill(S.ammo, { n: g.perShot })
-          : S.free
+        ? empty
+          ? S.emptyGun
+          : g.perShot
+            ? fill(S.ammo, { n: g.perShot })
+            : S.free
         : fill(S.forge, { n: g.forge });
       (s.children[3] as HTMLElement).style.transform = `scaleX(${making ? me.forge!.t / LEAD.forgeTime : 0})`;
     });
@@ -452,8 +517,13 @@ export class Hud {
       me.alive || this.root.classList.contains('filming') ? clamp((scoped - 0.7) / 0.25, 0, 1) : 0;
     e.scope.style.opacity = String(inScope);
     e.scope.parentElement!.classList.toggle('scoped', inScope > 0.5);
+    e.cross.classList.toggle('empty', me.lead < WEAPONS[me.weapon].perShot);
     e.cross.style.opacity =
-      !me.alive || inScope > 0 ? '0' : me.sprinting || me.healing || me.forge || me.mantle ? '0.25' : '1';
+      !me.alive || inScope > 0
+        ? '0'
+        : me.sprinting || me.healing || me.forge || me.mantle || me.emote
+          ? '0.25'
+          : '1';
     e.blocked.style.opacity = blockedAt ? '1' : '0';
     if (blockedAt) {
       e.blocked.style.left = `${blockedAt.x}px`;

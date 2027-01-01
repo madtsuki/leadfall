@@ -197,7 +197,14 @@ export class Client {
     }
     for (const q of w.pickups) if (!q.rest) w.fall(q);
     const i = c.input,
-      urgent = i.wall || i.melt || !!i.select || (i.fire && !last?.fire) || (i.jump && !last?.jump) || !last;
+      urgent =
+        i.wall ||
+        i.melt ||
+        !!i.select ||
+        !!i.emote ||
+        (i.fire && !last?.fire) ||
+        (i.jump && !last?.jump) ||
+        !last;
     if (urgent || this.seq - this.flushed >= STEP) this.flush(now);
   }
   private predict(c: Command) {
@@ -645,7 +652,7 @@ export class Client {
     if (p.hidden) {
       p.vel = v3();
       p.forge = p.mantle = null;
-      p.healing = 0;
+      p.healing = p.emote = 0;
       p.sliding = p.digging = p.sprinting = false;
       return;
     }
@@ -658,6 +665,7 @@ export class Client {
     p.hp = q.hp;
     p.heat = q.heat;
     p.weapon = q.weapon;
+    p.emote = q.emote;
     for (const k of ['grounded', 'sprinting', 'crouching', 'ads', 'sliding', 'digging'] as const)
       p[k] = has(q, k);
     p.safe = has(q, 'safe') ? 1 : 0;

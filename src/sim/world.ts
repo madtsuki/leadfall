@@ -32,6 +32,7 @@ import {
 } from './config';
 import { add, clamp, copy, dirFrom, dist, dot, len, norm, rng, sub, type V3, v3 } from './math';
 
+import { isLow } from './emotes';
 import { newStats, type Stats } from './stats';
 
 export interface Input {
@@ -52,6 +53,7 @@ export interface Input {
   wallAimed: boolean; // where you point, instead of straight ahead
   wallTurn: number; // eighths of a turn from facing you
   melt: boolean; // edge-triggered
+  emote: number; // edge-triggered; 0 is none, see emotes.ts
 }
 export const emptyInput = (): Input => ({
   mx: 0,
@@ -71,6 +73,7 @@ export const emptyInput = (): Input => ({
   wallAimed: false,
   wallTurn: 0,
   melt: false,
+  emote: 0,
 });
 
 export interface Player {
@@ -113,6 +116,7 @@ export interface Player {
   healing: number; // seconds held
   digging: boolean;
   digT: number;
+  emote: number; // 0 is none, see emotes.ts
   infiniteLead: boolean;
   /** Online: out of your sight, so the server hasn't said where they are. */
   hidden?: boolean;
@@ -155,12 +159,15 @@ export interface Finish {
 
 export type Ev =
   | { t: 'shot'; p: number; weapon: WeaponId; ends: V3[] }
-  | { t: 'dry'; p: number }
+  /** Too little lead for a shot, which takes `need`. */
+  | { t: 'dry'; p: number; need: number }
+  /** Can't be made. `need` is the lead it takes, or 0 when lead isn't what is missing. */
+  | { t: 'denied'; p: number; what: WeaponId | 'wall'; need: number }
   | { t: 'spawn'; p: number }
   | { t: 'impact'; pos: V3; normal: V3; lead: boolean; metal: boolean }
   | { t: 'hit'; from: number; to: number; dmg: number; head: boolean; pos: V3; dir: V3 }
   | ({ t: 'death'; p: number; by: number; pos: V3; dir: V3; force: number } & Finish)
-  | { t: 'jump' | 'slide' | 'mantle' | 'equip' | 'forgeStart' | 'forgeCancel' | 'melt' | 'denied'; p: number }
+  | { t: 'jump' | 'slide' | 'mantle' | 'equip' | 'forgeStart' | 'forgeCancel' | 'melt'; p: number }
   | { t: 'land'; p: number; speed: number }
   | { t: 'forged'; p: number; weapon: WeaponId }
   | { t: 'dig'; p: number; pos: V3 }
@@ -456,6 +463,7 @@ export class World {
       healing: 0,
       digging: false,
       digT: 0,
+      emote: 0,
       infiniteLead: false,
     };
   }
@@ -644,8 +652,27 @@ export class World {
     if (p.infiniteLead) p.lead = 999;
 
     this.stepActions(p, inp, dt, frozen);
+    this.stepEmote(p, inp);
     if (p.mantle) this.stepMantle(p, inp, dt);
     else this.stepMove(p, inp, dt, frozen);
+  }
+
+  /** Choosing the one you are doing stops it, and so does doing anything else. */
+  private stepEmote(p: Player, i: Input) {
+    const busy =
+      i.mx ||
+      i.mz ||
+      i.jump ||
+      i.crouch ||
+      i.fire ||
+      i.ads ||
+      i.heal ||
+      i.dig ||
+      i.wall ||
+      i.melt ||
+      i.select;
+    if (busy || p.forge || p.mantle || p.sliding || !p.grounded) p.emote = 0;
+    else if (i.emote) p.emote = i.emote === p.emote ? 0 : i.emote;
   }
 
   weight(p: Player) {
@@ -695,7 +722,7 @@ export class World {
       p.triggerHeld = true;
       if (p.lead < w.perShot) {
         p.cooldown = 0.25;
-        this.events.push({ t: 'dry', p: p.id });
+        this.events.push({ t: 'dry', p: p.id, need: w.perShot });
       } else this.fire(p);
     }
   }
@@ -719,7 +746,7 @@ export class World {
       p.lead -= WEAPONS[w].forge;
       p.forge = { weapon: w, t: 0 };
       this.events.push({ t: 'forgeStart', p: p.id });
-    } else this.events.push({ t: 'denied', p: p.id });
+    } else this.events.push({ t: 'denied', p: p.id, what: w, need: WEAPONS[w].forge });
   }
 
   spreadOf(p: Player) {
@@ -892,6 +919,7 @@ export class World {
     this.stats[v.id].taken += took;
     this.struck[v.id] = { by, at: this.time, dir };
     v.hp -= dmg;
+    v.emote = 0;
     v.vel.x += dir.x * push * 0.5;
     v.vel.z += dir.z * push * 0.5;
     this.events.push({ t: 'hit', from: by, to: v.id, dmg, head, pos, dir });
@@ -1071,7 +1099,8 @@ export class World {
   private placeWall(p: Player, inp: Input) {
     const { box, yaw, ok } = this.planWall(p, inp);
     if (!ok) {
-      this.events.push({ t: 'denied', p: p.id });
+      const need = p.lead < LEAD.wallCost ? LEAD.wallCost : 0;
+      this.events.push({ t: 'denied', p: p.id, what: 'wall', need });
       return;
     }
     const mine = this.walls.filter(w => w.owner === p.id);
@@ -1181,7 +1210,7 @@ export class World {
         p.slideCd = MOVE.slideCooldown;
       }
     }
-    const wantLow = p.sliding || (inp.crouch && p.grounded);
+    const wantLow = p.sliding || ((inp.crouch || isLow(p.emote)) && p.grounded);
     const target = p.sliding ? MOVE.slide : wantLow ? MOVE.crouch : MOVE.stand;
     if (target <= p.height || this.free(p, p.pos.x, p.pos.y, p.pos.z, target)) p.height = target;
     p.crouching = !p.sliding && p.height < MOVE.stand;
