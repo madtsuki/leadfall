@@ -1,4 +1,4 @@
-import { WEAPON_ORDER, type WeaponId } from '../sim/config';
+import { type Cause, WEAPON_ORDER, type WeaponId } from '../sim/config';
 import type { V3 } from '../sim/math';
 import { BADGES, packBadges, unpackBadges } from '../sim/badges';
 import type { Finish, Phase } from '../sim/world';
@@ -24,6 +24,7 @@ export const SMALL = [
 /** Things that happen once, in order. Every player gets every one, however bad their connection. */
 export type Entry = { tick: number } & (
   | { t: 'volley'; p: number; weapon: WeaponId; seq: number; ends: End[] }
+  | { t: 'swing'; p: number; seq: number; hit: boolean; on: { pos: V3; normal: V3; metal: boolean } | null }
   | { t: 'hit'; from: number; to: number; dmg: number; head: boolean; pos: V3; dir: V3; seq: number }
   | ({ t: 'death'; p: number; by: number; pos: V3; dir: V3; force: number } & Finish)
   | { t: (typeof SMALL)[number]; p: number }
@@ -65,7 +66,9 @@ const KINDS = [
   'clear',
   'tile',
   'crumble',
+  'swing',
 ] as const;
+const CAUSES: Cause[] = [...WEAPON_ORDER, 'melee'];
 const DID = ['open', 'held', 'contested'] as const,
   PHASES = ['countdown', 'live', 'over', 'matchOver'] as const;
 
@@ -174,8 +177,8 @@ export function codec(half: number) {
         w.u(e.p, 5)
           .u(e.by, 5)
           .u(q(e.force, 0, 32, 8), 8)
-          .u(Math.min(127, e.run), 7);
-        gun(w, e.weapon);
+          .u(Math.min(127, e.run), 7)
+          .u(CAUSES.indexOf(e.weapon), 3);
         w.flag(e.head);
         w.flag(!!e.fall);
         if (w.flag(e.badges.length > 0)) w.u(packBadges(e.badges), BADGES.length);
@@ -237,6 +240,15 @@ export function codec(half: number) {
       case 'clear':
       case 'crumble':
         break;
+      case 'swing':
+        w.u(e.p, 5).u(e.seq & 0xffff, 16);
+        w.flag(e.hit);
+        if (w.flag(!!e.on)) {
+          pos(w, e.on!.pos);
+          dir(w, e.on!.normal);
+          w.flag(e.on!.metal);
+        }
+        break;
       default:
         w.u(small, 3).u((e as { p: number }).p, 5);
     }
@@ -279,7 +291,7 @@ export function codec(half: number) {
           by = r.u(5),
           force = uq(r, 0, 32, 8),
           run = r.u(7),
-          weapon = rgun(r),
+          weapon = CAUSES[r.u(3)] ?? 'pistol',
           head = r.flag(),
           fall = r.flag(),
           badges = r.flag() ? unpackBadges(r.u(BADGES.length)) : [];
@@ -349,6 +361,13 @@ export function codec(half: number) {
       case 'clear':
       case 'crumble':
         return { tick, t: kind };
+      case 'swing': {
+        const p = r.u(5),
+          seq = r.u(16),
+          hit = r.flag(),
+          on = r.flag() ? { pos: rpos(r), normal: rdir(r), metal: r.flag() } : null;
+        return { tick, t: 'swing', p, seq, hit, on };
+      }
       default:
         throw new RangeError('unknown entry');
     }

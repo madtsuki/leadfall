@@ -44,7 +44,7 @@ describe('match stats', () => {
       expect(s.picked).toBeCloseTo(seen[i].picked, 6);
       expect(s.walls).toBe(seen[i].walls);
       expect(s.slides).toBe(seen[i].slides);
-      expect(Object.values(s.guns).reduce((n, g) => n + g.kills, 0)).toBe(s.kills);
+      expect([...Object.values(s.guns), s.melee].reduce((n, g) => n + g.kills, 0)).toBe(s.kills);
       expect(s.distance).toBeGreaterThan(50);
       // Nobody can lose more health than they started with and healed back.
       expect(s.taken).toBeLessThanOrEqual(100 * w.round + s.healed + 1e-6);

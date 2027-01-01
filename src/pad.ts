@@ -2,6 +2,8 @@ import type { Action } from './binds';
 
 /** Held down, this one opens the emotes. Tapped, it does what it says below. */
 export const PAD_EMOTE = 13;
+/** Both sticks held down melt the gun in hand: too much to lose to one slip of a thumb. */
+export const PAD_MELT = [10, 11] as const;
 /** What each button of a standard controller does in a match. */
 export const PAD: Record<number, Action> = {
   0: 'jump',
@@ -14,13 +16,13 @@ export const PAD: Record<number, Action> = {
   7: 'fire',
   8: 'talk',
   10: 'sprint',
-  11: 'melt',
+  11: 'melee',
   12: 'shotgun',
   13: 'pistol',
   14: 'smg',
   15: 'sniper',
 };
-const XBOX = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'View', 'Menu', 'Left stick', 'Right stick'],
+const XBOX = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'View', 'Menu', 'Left stick', 'Right stick click'],
   SONY = ['Cross', 'Circle', 'Square', 'Triangle', 'L1', 'R1', 'L2', 'R2', 'Create', 'Options', 'L3', 'R3'],
   CROSS = ['D-pad up', 'D-pad down', 'D-pad left', 'D-pad right'];
 
@@ -28,6 +30,7 @@ const XBOX = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'View', 'Menu', 'Left 
 export function padName(a: Action, id = ''): string {
   if (a === 'forward' || a === 'back' || a === 'left' || a === 'right') return 'Left stick';
   if (a === 'emote') return `Hold ${CROSS[1].replace('D', 'd')}`;
+  if (a === 'melt') return 'Hold both sticks';
   const names = [...(/054c|dualsense|dualshock|playstation/i.test(id) ? SONY : XBOX), ...CROSS];
   // A replay is skipped with the button that changes guns, which has nothing else to do then.
   const n = a === 'skip' ? 3 : Number(Object.keys(PAD).find(k => PAD[+k] === a) ?? -1);

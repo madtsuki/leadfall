@@ -135,9 +135,10 @@ enough, and that every start and pile of lead can be walked to.
 - Without a graphics card the game switches to simpler materials and a lower resolution, and the menu says how to get the card back.
 - You are drawn one step ahead of the simulation, everyone else between their last two steps.
 
-## Health and heat
+## Health, heat and melee
 
 - Bodies thin to 77% of full width as health drops, and so does the area bullets hit. The head never shrinks. See `THIN` in `src/sim/config.ts`.
+- G (or the right stick pressed in) hits with the gun in hand: no lead, 30 damage, 1.6 m. It waits a moment after a shot, and the gun waits after it, so the two never land as one. See `MELEE`.
 - Long SMG bursts heat the barrel and widen the spread. It never locks. See `HEAT`.
 
 ## Bots
@@ -148,6 +149,8 @@ enough, and that every start and pile of lead can be walked to.
 - **Marksman**: keeps far away, ducks between shots, saves for a sniper.
 - **Builder**: casts walls early and often, heals behind them.
 - **Skirmisher**: middle distance, always turning, jumping and sliding.
+
+Any of them hits out at someone within arm's reach, unless a loaded shotgun is in hand.
 
 Each match deals every style before repeating one. `tests/styles.test.ts` plays them against each other and fails if one wins under 30% or over 70%.
 
@@ -174,6 +177,7 @@ Crouching cuts everyone's spread by 30% (`CROUCH_SPREAD`), and the crosshair sho
 - Hats are in Settings, under Hat. They are only for looks, and can be worn facing any of four ways. Seasonal ones show up by date: party (New Year), clover (St. Patrick's Day), bunny (Easter), pumpkin (Halloween) and Santa (December). `src/hats.ts` has the list and dates, `src/render/hats.ts` the shapes.
 - Hold B (or d-pad down) and point to pick an emote. Tap it to repeat the last one. Moving, shooting or getting hit ends it. `src/sim/emotes.ts` has the list, `src/render/dances.ts` the moves. Twerking and push-ups lower the body that bullets hit.
 - When you die, the last few seconds play back over your killer's shoulder until you respawn or press R (it can be changed in Settings). `src/replay.ts` keeps the recording.
+- On a controller, hold both sticks in to melt the gun in hand.
 - The wheel goes through the guns you own. Running out of lead switches you to the pistol, unless you turn that off in Settings.
 - Short of lead, the game says what was short and by how much, under the crosshair and on the gun's slot. The last shots in a gun tick higher as it runs dry.
 - Kills, points or rounds to win, lives, respawn time and the time limit are set under Rules in the menu.

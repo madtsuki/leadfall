@@ -27,7 +27,10 @@ const TURN = Math.PI * 2,
 const wrap16 = (a: number) => ((Math.round((a / TURN) * ANGLE) % ANGLE) + ANGLE) % ANGLE;
 const near16 = (d: number) => (d > ANGLE / 2 ? d - ANGLE : d < -ANGLE / 2 ? d + ANGLE : d);
 const reach = (v: number) => Math.min(131071, Math.max(-131072, Math.round(v * AIM)));
-const BUTTONS = ['jump', 'sprint', 'crouch', 'fire', 'ads', 'heal', 'dig'] as const;
+const BUTTONS = ['jump', 'sprint', 'crouch', 'fire', 'ads', 'heal', 'dig', 'melee'] as const,
+  X = BUTTONS.length,
+  Z = X + 2,
+  STILL = (1 << X) | (1 << Z);
 export const VIEW = 64;
 
 /**
@@ -47,10 +50,12 @@ export function round(i: Input): Input {
   return o;
 }
 const needsAim = (i: Input) => i.fire || (i.wall && i.wallAimed);
+/** A blow goes the way you face, but it too is judged by what you saw. */
+const needsView = (i: Input) => needsAim(i) || i.melee;
 export const roundView = (v: number) => Math.max(0, Math.round(v * VIEW) / VIEW);
 
 const held = (i: Input) =>
-  BUTTONS.reduce((n, b, k) => n | (i[b] ? 1 << k : 0), 0) | ((i.mx + 1) << 7) | ((i.mz + 1) << 9);
+  BUTTONS.reduce((n, b, k) => n | (i[b] ? 1 << k : 0), 0) | ((i.mx + 1) << X) | ((i.mz + 1) << Z);
 
 export function writeUpload(w: Writer, u: Upload) {
   w.u(u.match, 4);
@@ -58,11 +63,11 @@ export function writeUpload(w: Writer, u: Upload) {
   w.u(u.commands.length, 5);
   if (!u.commands.length) return;
   w.u(u.commands[0].seq & 0xffff, 16);
-  let was = { keys: (1 << 7) | (1 << 9), yaw: 0, pitch: 0, life: -1 };
+  let was = { keys: STILL, yaw: 0, pitch: 0, life: -1 };
   for (const { input: i, life, view } of u.commands) {
     const now = { keys: held(i), yaw: wrap16(i.yaw), pitch: wrap16(i.pitch), life: life & 15 };
     if (w.flag(now.life !== was.life)) w.u(now.life, 4);
-    if (w.flag(now.keys !== was.keys)) w.u(now.keys, 11);
+    if (w.flag(now.keys !== was.keys)) w.u(now.keys, Z + 2);
     if (w.flag(now.yaw !== was.yaw || now.pitch !== was.pitch))
       w.s(near16(now.yaw - was.yaw), 5).s(near16(now.pitch - was.pitch), 4);
     if (w.flag(!!i.select || i.wall || i.melt || !!i.emote)) {
@@ -71,10 +76,8 @@ export function writeUpload(w: Writer, u: Upload) {
       w.u(i.emote, 4);
       if (w.flag(i.wall) && w.flag(i.wallAimed)) w.u(i.wallTurn, 3);
     }
-    if (needsAim(i)) {
-      for (const k of ['x', 'y', 'z'] as const) w.u(reach(i.aim[k]) + 131072, 18);
-      w.u(Math.round(view * VIEW), 30);
-    }
+    if (needsAim(i)) for (const k of ['x', 'y', 'z'] as const) w.u(reach(i.aim[k]) + 131072, 18);
+    if (needsView(i)) w.u(Math.round(view * VIEW), 30);
     was = now;
   }
 }
@@ -92,21 +95,21 @@ export function readUpload(r: Reader, last: number, newest: number): Upload {
     commands: Command[] = [];
   if (!n) return { match, got, mask, commands };
   let seq = unwrap(r.u(16), last, 16),
-    keys = (1 << 7) | (1 << 9),
+    keys = STILL,
     yaw = 0,
     pitch = 0,
     life = 0;
   for (let k = 0; k < n; k++, seq++) {
     if (r.flag()) life = r.u(4);
-    if (r.flag()) keys = r.u(11);
+    if (r.flag()) keys = r.u(Z + 2);
     if (r.flag()) {
       yaw = near16((((yaw + r.s(5)) % ANGLE) + ANGLE) % ANGLE);
       pitch = near16((((pitch + r.s(4)) % ANGLE) + ANGLE) % ANGLE);
     }
     const i = emptyInput();
     BUTTONS.forEach((b, q) => (i[b] = !!(keys & (1 << q))));
-    i.mx = Math.min(1, ((keys >> 7) & 3) - 1);
-    i.mz = Math.min(1, ((keys >> 9) & 3) - 1);
+    i.mx = Math.min(1, ((keys >> X) & 3) - 1);
+    i.mz = Math.min(1, ((keys >> Z) & 3) - 1);
     i.yaw = yaw * (TURN / ANGLE);
     // Nobody can look further up or down than the mouse allows.
     i.pitch = Math.min(1.36, Math.max(-1.36, pitch * (TURN / ANGLE)));
@@ -118,11 +121,9 @@ export function readUpload(r: Reader, last: number, newest: number): Upload {
       i.wall = r.flag();
       if (i.wall && (i.wallAimed = r.flag())) i.wallTurn = r.u(3);
     }
-    let view = 0;
-    if (needsAim(i)) {
+    if (needsAim(i))
       i.aim = { x: (r.u(18) - 131072) / AIM, y: (r.u(18) - 131072) / AIM, z: (r.u(18) - 131072) / AIM };
-      view = r.u(30) / VIEW;
-    }
+    const view = needsView(i) ? r.u(30) / VIEW : 0;
     commands.push({ seq, life, view, input: i });
   }
   return { match, got, mask, commands };

@@ -10,7 +10,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { Bot, dealStyles, SKILLS, STYLES } from '../src/ai/bot';
-import { DT, FFA, HZ, LEAD, MOVE, TEAM, WEAPON_ORDER, WEAPONS, ZONE } from '../src/sim/config';
+import { DT, FFA, HZ, LEAD, MELEE, MOVE, TEAM, WEAPON_ORDER, WEAPONS, ZONE } from '../src/sim/config';
 import { isFree, raycast } from '../src/sim/arena';
 import { generate, measure } from '../src/sim/mapgen';
 import { madeFor, type MapId, MAPS } from '../src/sim/maps';
@@ -83,7 +83,10 @@ function play(r: Row, seed: number): Sums {
   let t = 0;
   for (; w.phase !== 'matchOver' && t < limit; t++) {
     w.step(bots.map(b => b.update(w, DT)));
+    let blow = -1;
     for (const e of w.events) {
+      if (e.t === 'swing') blow = e.hit ? e.p : -1;
+      if (e.t === 'shot') blow = -1;
       if (e.t === 'phase' && e.phase === 'live') {
         roundAt = w.time;
         born.fill(w.time);
@@ -112,7 +115,8 @@ function play(r: Row, seed: number): Sums {
             met[i] = true;
             first.push(w.time - born[i]);
           }
-        plus(`dmg_${w.players[e.from].weapon}`, e.dmg);
+        // A blow is told of just before the hit it makes.
+        plus(`dmg_${blow === e.from ? 'melee' : w.players[e.from].weapon}`, e.dmg);
       }
       if (e.t === 'death') {
         plus('kills');
@@ -250,6 +254,7 @@ function read(s: Sums, teams: number) {
     out[`k_${g}`] = per(s[`kill_${g}`], kills);
     out[`acc_${g}`] = per(s[`hits_${g}`], s[`shots_${g}`]);
   }
+  out.k_melee = per(s.kill_melee, kills);
   for (const k of Object.keys(STYLES)) out[`kd_${k}`] = per(s[`sk_${k}`], s[`sd_${k}`]);
   return out;
 }
@@ -284,6 +289,7 @@ const SHOWN = [
   'k_smg',
   'k_shotgun',
   'k_sniper',
+  'k_melee',
   'kd_rusher',
   'kd_marksman',
   'kd_builder',
@@ -309,6 +315,7 @@ const SHARE = new Set([
   'k_smg',
   'k_shotgun',
   'k_sniper',
+  'k_melee',
 ]);
 const show = (k: string, v: number | undefined) =>
   v === undefined
@@ -387,7 +394,7 @@ async function main() {
 
 /** Changes tuning values for this run only: `WEAPONS.smg.damage=9`. */
 function change(list: string) {
-  const all: Record<string, unknown> = { WEAPONS, LEAD, MOVE, ZONE, FFA, TEAM, SKILLS, STYLES };
+  const all: Record<string, unknown> = { WEAPONS, MELEE, LEAD, MOVE, ZONE, FFA, TEAM, SKILLS, STYLES };
   for (const one of list.split(',').filter(Boolean)) {
     const [path, v] = one.split('='),
       keys = path.split('.'),

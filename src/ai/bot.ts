@@ -1,5 +1,5 @@
 import { isDeep, raycast } from '../sim/arena';
-import { MOVE, TILE, WEAPONS, type WeaponId, ZONE } from '../sim/config';
+import { MELEE, MOVE, TILE, WEAPONS, type WeaponId, ZONE } from '../sim/config';
 import {
   add,
   anglesOf,
@@ -287,6 +287,7 @@ export class Bot {
   private caught = 0;
   private side = 1;
   private clickT = 0;
+  private jabT = 0;
   private duck = 0;
   private slideHold = 0;
   private slideT = 0;
@@ -1337,6 +1338,21 @@ export class Bot {
     inp.aim = add(o, dirFrom(this.yaw, this.pitch), 40);
 
     if (!(tracking || cut) || w.phase !== 'live' || inp.heal) return;
+    // Near enough to touch, a blow finishes off the weak for nothing. Otherwise a loaded shotgun or SMG does more.
+    const gun = WEAPONS[me.weapon],
+      better =
+        (me.weapon === 'shotgun' || me.weapon === 'smg') && me.cooldown <= 0.2 && me.lead >= gun.perShot;
+    if (me.swung > 0) this.jabT = (1 - k.trigger) * 1.1 * this.rand();
+    else if (
+      tracking &&
+      d < MELEE.reach - 0.15 &&
+      Math.abs(wrapAngle(anglesOf(sub(foe.pos, me.pos)).yaw - this.yaw)) < 0.7 &&
+      (!better || foe.hp <= MELEE.damage) &&
+      (this.jabT -= dt) <= 0
+    ) {
+      inp.melee = true;
+      return;
+    }
     // Firing stops a sprint, so a charge holds its shots until the slide.
     if (this.charge > 0 && inp.sprint && !me.sliding) return;
     const off = Math.hypot(wrapAngle(yaw - this.yaw), pitch - this.pitch);

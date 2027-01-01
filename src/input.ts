@@ -1,5 +1,5 @@
 import { type Action, ACTIONS, bindable, type Binds, defaults, type Toggle, WEAPON_ACTIONS } from './binds';
-import { PAD, PAD_EMOTE, push } from './pad';
+import { PAD, PAD_EMOTE, PAD_MELT, push } from './pad';
 import { EMOTES } from './sim/emotes';
 import { clamp } from './sim/math';
 import { emptyInput, type Input } from './sim/world';
@@ -9,6 +9,9 @@ const TAP = 180;
 /** Milliseconds a controller button is held to open the emotes, and a chosen emote waits for you to stand still. */
 const PAD_HOLD = 300,
   PATIENCE = 1000;
+/** Milliseconds both sticks are held to melt a gun, and a tapped blow waits for the last shot to be over. */
+const PAD_MELTS = 500,
+  BLOW = 450;
 /** How far the mouse goes from the middle of the emote wheel, and how far before it has picked something. */
 const RING = 90,
   PICK = 26;
@@ -50,6 +53,8 @@ export class Controls {
   /** The emote wheel: when it was opened, and which way the mouse or stick has gone since. */
   private ring: { at: number; x: number; y: number; pad: boolean } | null = null;
   private padHeld = 0;
+  private meltAt = 0;
+  private blowUntil = 0;
   private chosen = { emote: 0, until: 0 };
   /** What a tap does again. */
   private lastEmote = 1;
@@ -173,6 +178,12 @@ export class Controls {
       this.ring = { at: this.padHeld, x: 0, y: 0, pad: true };
       this.padHeld = 0;
     }
+    if (!PAD_MELT.every(i => downs[i])) this.meltAt = 0;
+    else if (!this.meltAt) this.meltAt = performance.now();
+    else if (performance.now() - this.meltAt > PAD_MELTS) {
+      this.taps.add('melt');
+      this.meltAt = Infinity;
+    }
     if (this.ring?.pad) {
       // Letting go of the stick keeps what it last pointed at.
       if (Math.hypot(rx, ry) > 0.5) Object.assign(this.ring, { x: rx * RING, y: ry * RING });
@@ -242,6 +253,7 @@ export class Controls {
     if (a === 'emote') this.ring = { at: performance.now(), x: 0, y: 0, pad: false };
     if (a === 'wall') this.wall = { at: performance.now(), turn: 0 };
     this.taps.add(a);
+    if (a === 'melee') this.blowUntil = performance.now() + BLOW;
     if (a === 'nextGun') this.swap++;
     if (a === 'lastGun') this.swap--;
     if (a in this.toggles && this.toggles[a as Toggle]) {
@@ -258,7 +270,7 @@ export class Controls {
     this.on.clear();
     this.swap = 0;
     this.wall = this.built = this.ring = null;
-    this.chosen.emote = this.padHeld = 0;
+    this.chosen.emote = this.padHeld = this.meltAt = this.blowUntil = 0;
   }
   get locked() {
     return document.pointerLockElement === this.el;
@@ -289,6 +301,7 @@ export class Controls {
     i.sprint = k('sprint');
     i.crouch = k('crouch');
     i.fire = k('fire');
+    i.melee = k('melee') || performance.now() < this.blowUntil;
     i.ads = k('aim');
     i.heal = k('heal');
     i.dig = k('dig');

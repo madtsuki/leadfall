@@ -39,6 +39,8 @@ export class Effects {
   private dust: THREE.InstancedMesh;
   private tracers: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; t: number }[] = [];
   private next = 0;
+  private smacks: { group: THREE.Group; mats: THREE.MeshBasicMaterial[]; t: number }[] = [];
+  private nextSmack = 0;
   private flash: THREE.Mesh;
   private flashMat: THREE.MeshBasicMaterial;
   readonly light = new THREE.PointLight(0xffa040, 0, 9, 1.8);
@@ -80,11 +82,40 @@ export class Effects {
     this.flash = new THREE.Mesh(new THREE.ShapeGeometry(shape), this.flashMat);
     this.flash.visible = false;
     this.group.add(this.flash, this.light);
+    // Where a blow lands: a jagged star, white inside an inked edge.
+    const jag = (grow: number) => {
+      const s = new THREE.Shape();
+      for (let i = 0; i < 18; i++) {
+        const a = (i / 18) * Math.PI * 2,
+          r = (i % 2 ? 0.42 : i % 3 ? 0.78 : 1.05) + grow;
+        if (i) s.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        else s.moveTo(r, 0);
+      }
+      return new THREE.ShapeGeometry(s);
+    };
+    const edge = jag(0.13),
+      core = jag(0);
+    for (let i = 0; i < 6; i++) {
+      const group = new THREE.Group(),
+        mats = [0x1c1c22, 0xfffaf0].map(
+          color => new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false }),
+        );
+      group.add(new THREE.Mesh(edge, mats[0]), new THREE.Mesh(core, mats[1]));
+      group.children[1].position.z = 0.01;
+      group.children[1].renderOrder = 1;
+      group.visible = false;
+      this.group.add(group);
+      this.smacks.push({ group, mats, t: 1 });
+    }
   }
 
   clear() {
     this.motes = [];
     this.flyers = [];
+    for (const s of this.smacks) {
+      s.t = 1;
+      s.group.visible = false;
+    }
     this.tracers.forEach(t => {
       t.t = 1;
       t.mesh.visible = false;
@@ -120,6 +151,17 @@ export class Effects {
     t.mesh.position.set((from.x + to.x) / 2, (from.y + to.y) / 2, (from.z + to.z) / 2);
     t.mesh.lookAt(to.x, to.y, to.z);
     t.mesh.scale.set(width, width, d);
+  }
+
+  /** A blow landing here, going this way. */
+  smack(p: V3, dir: V3, camera: THREE.Camera) {
+    const s = this.smacks[this.nextSmack++ % this.smacks.length];
+    s.t = 0;
+    s.group.position.set(p.x, p.y, p.z);
+    s.group.quaternion.copy(camera.quaternion);
+    s.group.rotateZ(Math.random() * 6);
+    this.burst(p, dir, 0xfffaf0, 7, 4.5);
+    for (let i = 0; i < 4; i++) this.puff(p, { x: dir.x * 1.6, y: 0.3, z: dir.z * 1.6 }, 0.06, 2);
   }
 
   muzzle(p: V3, dir: V3, size: number, camera: THREE.Camera) {
@@ -290,6 +332,14 @@ export class Effects {
       t.t += dt / 0.09;
       t.mesh.visible = t.t < 1;
       t.mat.opacity = Math.max(0, 1 - t.t) * 0.85;
+    }
+    for (const s of this.smacks) {
+      if (s.t >= 1) continue;
+      s.t += dt / 0.15;
+      s.group.visible = s.t < 1;
+      s.group.scale.setScalar(0.34 * (0.55 + 0.45 * Math.min(1, s.t * 4)));
+      // Full for most of its life, then gone at once, like a drawn frame.
+      for (const m of s.mats) m.opacity = Math.min(1, (1 - s.t) * 2.5);
     }
     this.flashT = Math.max(0, this.flashT - dt / 0.05);
     this.flash.visible = this.flashT > 0;

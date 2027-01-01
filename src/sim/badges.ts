@@ -1,4 +1,4 @@
-import type { WeaponId } from './config';
+import type { Cause } from './config';
 
 /** Earned by a kill and counted for one match. The order is how they are sent, so add new ones at the end. */
 export const BADGES = [
@@ -31,7 +31,7 @@ const LONG = 35,
   STOPPED = 3;
 
 export interface Kill {
-  weapon: WeaponId;
+  weapon: Cause;
   head: boolean;
   far: number; // metres
   burst: number; // kills in this burst, this one included

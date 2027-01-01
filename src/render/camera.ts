@@ -40,6 +40,10 @@ export class Rig {
     this.trauma = 0;
     this.recoil = 0;
   }
+  /** Rolls the view a touch; it rights itself. */
+  tip(r: number) {
+    this.roll += r;
+  }
   shake(t: number) {
     this.trauma = Math.min(1, this.trauma + t);
   }

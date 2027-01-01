@@ -100,6 +100,7 @@
     "crouch": "Crouch and slide",
     "fire": "Shoot",
     "aim": "Aim",
+    "melee": "Melee",
     "pistol": "Pistol",
     "smg": "SMG",
     "shotgun": "Shotgun",
@@ -544,7 +545,10 @@
       "Heal",
       "You are hurt. Hold {heal} to turn lead into health. It leaves you open, so use cover in a fight."
     ],
-    "finish": ["Finish it", "Everything you need comes out of the same lead. Now take the dummy down."]
+    "finish": [
+      "Finish it",
+      "Everything you need comes out of the same lead. Up close, {melee} hits with the gun for free. Take the dummy down."
+    ]
   },
   "lessonPad": "The right stick looks. {forward} moves.",
   "taughtTitle": "You're ready",

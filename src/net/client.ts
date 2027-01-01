@@ -184,7 +184,7 @@ export class Client {
     const before = w.events.length;
     this.predict(c);
     for (const e of w.events.slice(before)) {
-      if (e.t === 'shot') this.shotsShown.add(c.seq);
+      if (e.t === 'shot' || e.t === 'swing') this.shotsShown.add(c.seq);
       if (e.t === 'hit' && e.from === 0)
         this.guesses.set(c.seq, (this.guesses.get(c.seq) ?? new Set()).add(e.to));
       if (e.t === 'wall') {
@@ -201,6 +201,7 @@ export class Client {
         !!i.select ||
         !!i.emote ||
         (i.fire && !last?.fire) ||
+        (i.melee && !last?.melee) ||
         (i.jump && !last?.jump) ||
         !last;
     if (urgent || this.seq - this.flushed >= STEP) this.flush(now);
@@ -413,6 +414,7 @@ export class Client {
         w.pickups = [];
         break;
       case 'volley':
+      case 'swing':
         if (e.p === this.me) return this.show(e);
         due = this.dueOf(e.tick, e.p);
         break;
@@ -476,6 +478,12 @@ export class Client {
         if (quiet) return;
         if (p) w.players[p].sinceShot = 0;
         say({ t: 'shot', p, weapon: e.weapon, ends: e.ends.map(x => x.pos) });
+        return;
+      }
+      case 'swing': {
+        if (e.p === this.me && this.shotsShown.has(unwrap(e.seq, this.done, 16))) return;
+        if (e.on) say({ t: 'impact', pos: e.on.pos, normal: e.on.normal, lead: false, metal: e.on.metal });
+        say({ t: 'swing', p: this.local(e.p), hit: e.hit, end: e.on?.pos ?? null });
         return;
       }
       case 'hit': {

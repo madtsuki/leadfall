@@ -117,6 +117,19 @@ export const WEAPONS: Record<WeaponId, Weapon> = {
 };
 export const WEAPON_ORDER: WeaponId[] = ['pistol', 'smg', 'shotgun', 'sniper'];
 
+/** A blow with whatever gun is in hand. Four put someone down, or one finishes them off, and it costs no lead. */
+export const MELEE = {
+  damage: 30,
+  reach: 1.6, // metres, from the middle of one body to the middle of the other
+  facing: 0.6, // how squarely you must face them: about 53 degrees to either side
+  interval: 0.7, // seconds between blows
+  recover: 0.4, // until the gun can be used again, whichever gun that is
+  afterShot: 0.5, // share of a gun's own interval to wait after firing it, so a blast and a blow never land as one
+  push: 8,
+};
+/** What a kill was made with. */
+export type Cause = WeaponId | 'melee';
+
 export const MOVE = {
   halfWidth: 0.32,
   stand: 1.8,

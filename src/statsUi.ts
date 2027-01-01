@@ -61,9 +61,11 @@ const everyone = (list: Entry[]) =>
 const guns = (s: Stats) =>
   table(
     [T.gun, T.shots, T.hits, T.accuracy, T.damage, S.kills],
-    (Object.keys(s.guns) as WeaponId[]).map(id => {
-      const g = s.guns[id];
-      return `<tr ${g.shots ? '' : 'class="unused"'}><td>${WEAPONS[id].name}</td>${cells([
+    [
+      ...(Object.keys(s.guns) as WeaponId[]).map(id => [WEAPONS[id].name, s.guns[id]] as const),
+      [S.actions.melee, s.melee] as const,
+    ].map(([name, g]) => {
+      return `<tr ${g.shots ? '' : 'class="unused"'}><td>${name}</td>${cells([
         whole(g.shots),
         whole(g.hits),
         share(g.hits, g.shots),

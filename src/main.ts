@@ -30,7 +30,7 @@ import { padMenu, padName } from './pad';
 import { reportCrashes } from './report';
 import { type Film, Tape } from './replay';
 import { cycle, ranDry } from './swap';
-import { emptyInput, type Ev, headOf, rayPlayer, World } from './sim/world';
+import { emptyInput, type Ev, headOf, type Player, rayPlayer, World } from './sim/world';
 import { fill, S } from './strings';
 
 type Mode = 'menu' | 'range' | MatchMode;
@@ -496,6 +496,32 @@ function running(before: number, events: Ev[], heal: boolean) {
 }
 let healed = false;
 
+/** Draws a blow, and the smack where it lands if it does. */
+function blowFrom(p: Player, man: Stickman, all: Player[], hit: boolean, watched: boolean) {
+  const way = man.swing(hit);
+  if (watched) {
+    rig.shake(hit ? 0.3 : 0.08);
+    rig.tip(way * (hit ? 0.03 : 0.016));
+  }
+  if (!hit) return;
+  const gap = (q: Player) => Math.hypot(q.pos.x - p.pos.x, q.pos.y - p.pos.y, q.pos.z - p.pos.z),
+    [foe] = all.filter(q => q.id !== p.id && q.team !== p.team).sort((a, b) => gap(a) - gap(b));
+  if (!foe) return;
+  const dx = foe.pos.x - p.pos.x,
+    dz = foe.pos.z - p.pos.z,
+    d = Math.hypot(dx, dz) || 1,
+    near = Math.max(0, d - 0.16) / d;
+  fx.smack(
+    {
+      x: p.pos.x + dx * near,
+      y: clamp(p.pos.y + p.height * 0.7, foe.pos.y + 0.4, foe.pos.y + foe.height - 0.3),
+      z: p.pos.z + dz * near,
+    },
+    { x: dx / d, y: 0.1, z: dz / d },
+    rig.camera,
+  );
+}
+
 function present(e: Ev) {
   const quiet = mode === 'menu';
   const near = (id: number): V3 | null => (id === 0 && !quiet ? null : world.players[id].pos);
@@ -525,6 +551,13 @@ function present(e: Ev) {
         if (!quiet && me.alive && p.team !== me.team) hud.cues.shot(id, p.pos, me.pos, e.ends);
         break;
       }
+      case 'swing':
+        blowFrom(p, man, world.players, e.hit, mine);
+        if (!quiet) {
+          sound.swing(at);
+          if (e.hit) sound.blow(at);
+        }
+        break;
       case 'spawn':
         man.reset();
         if (mine) {
@@ -803,6 +836,12 @@ function showFilm(dt: number) {
       for (const end of e.ends) fx.tracer(g.muzzle, end, look.tracer);
       if (e.p === filmBy) rig.kick(WEAPONS[e.weapon].kick * 0.75);
       sound.shot(e.weapon, e.p === filmBy ? null : cast[e.p].pos);
+    } else if (e.t === 'swing') {
+      const q = cast[e.p],
+        at = e.p === filmBy ? null : q.pos;
+      blowFrom(q, ghosts[e.p], cast, e.hit, e.p === filmBy);
+      sound.swing(at);
+      if (e.hit) sound.blow(at);
     } else if (e.t === 'impact') {
       fx.impact(e.pos, e.normal, e.lead);
       sound.impact(e.pos, e.metal);

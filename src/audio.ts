@@ -492,6 +492,30 @@ export class Sound {
       });
     }
   }
+  /** A heavy thing swung fast past your ear. */
+  swing(p: V3 | null) {
+    const o = this.open('swing', 3, 0.2, p, p ? 0.8 : 0.6),
+      v = this.vary(1, 0.08);
+    this.hiss(o, {
+      short: true,
+      filter: 'bandpass',
+      from: 520 * v,
+      to: 1900 * v,
+      q: 1.3,
+      time: 0.13,
+      gain: 0.9,
+      attack: 0.03,
+    });
+  }
+  /** Iron on a body: a deep thud with the gun rattling after it. */
+  blow(p: V3 | null) {
+    const o = this.open('blow', 3, 0.3, p, p ? 1.1 : 0.85),
+      v = this.vary(1, 0.07);
+    this.tone(o, { short: true, type: 'triangle', from: 190 * v, to: 46, time: 0.16, gain: 1 });
+    this.hiss(o, { short: true, filter: 'lowpass', from: 1500 * v, to: 200, time: 0.08, gain: 0.9 });
+    this.strike(o, 'lead', 300 * v, 0.3, 0.08, 0.005);
+    this.strike(o, 'steel', 900 * v, 0.07, 0.06, 0.03);
+  }
   dry() {
     const o = this.open('dry', 1, 0.05, null, 0.8),
       v = this.vary(1, 0.08);

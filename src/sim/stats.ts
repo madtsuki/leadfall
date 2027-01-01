@@ -30,6 +30,8 @@ const BESTS = ['streak', 'longest'] as const;
 type Counts = Record<(typeof COUNTS)[number] | (typeof BESTS)[number], number>;
 export interface Stats extends Counts {
   guns: Record<WeaponId, GunStats>;
+  /** Blows struck, kept apart so that they don't count towards accuracy. */
+  melee: GunStats;
   /** This match only: never added to the totals. */
   badges: Partial<Record<Badge, number>>;
 }
@@ -39,6 +41,7 @@ const gun = (): GunStats => ({ shots: 0, hits: 0, damage: 0, kills: 0 });
 export const newStats = (): Stats => ({
   ...(Object.fromEntries([...COUNTS, ...BESTS].map(k => [k, 0])) as Counts),
   guns: { pistol: gun(), smg: gun(), shotgun: gun(), sniper: gun() },
+  melee: gun(),
   badges: {},
 });
 
@@ -68,9 +71,10 @@ export function loadCareer(raw: string | null): Career {
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
   const total = newStats();
   for (const k of [...COUNTS, ...BESTS]) total[k] = num(from.total?.[k]);
-  for (const g of GUNS)
-    for (const k of ['shots', 'hits', 'damage', 'kills'] as const)
-      total.guns[g][k] = num(from.total?.guns?.[g]?.[k]);
+  for (const k of ['shots', 'hits', 'damage', 'kills'] as const) {
+    for (const g of GUNS) total.guns[g][k] = num(from.total?.guns?.[g]?.[k]);
+    total.melee[k] = num(from.total?.melee?.[k]);
+  }
   return { matches: num(from.matches), wins: num(from.wins), bestKills: num(from.bestKills), total };
 }
 
@@ -81,6 +85,8 @@ export function addMatch(c: Career, s: Stats, won?: boolean) {
   c.bestKills = Math.max(c.bestKills, s.kills);
   for (const k of COUNTS) c.total[k] += s[k];
   for (const k of BESTS) c.total[k] = Math.max(c.total[k], s[k]);
-  for (const g of GUNS)
-    for (const k of ['shots', 'hits', 'damage', 'kills'] as const) c.total.guns[g][k] += s.guns[g][k];
+  for (const k of ['shots', 'hits', 'damage', 'kills'] as const) {
+    for (const g of GUNS) c.total.guns[g][k] += s.guns[g][k];
+    c.total.melee[k] += s.melee[k];
+  }
 }

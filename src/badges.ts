@@ -1,15 +1,19 @@
-import type { WeaponId } from './sim/config';
+import type { Cause } from './sim/config';
 import { type Badge, BADGES } from './sim/badges';
 import { S } from './strings';
 
 /** Guns from the side, all facing right and to the same scale. */
-const GUNS: Record<WeaponId, [w: number, d: string]> = {
+const GUNS: Record<Cause, [w: number, d: string]> = {
   pistol: [22, 'M2 3h18v5h-8l-1 2H8l-2 6H1l2-8H2z'],
   smg: [34, 'M1 4h6v1h17v1h8v3h-8v1h-5l2 8h-4l-2-8h-2l-2 5H7l2-5H6L3 12H1z'],
   shotgun: [44, 'M1 8l9-3h33v3H26v3h-9v-2h-4l-2 2-8 4H1z'],
+  melee: [
+    24,
+    'M0 5h6v9H0zM7 3h7v13H7zM15 3h7v2.500h-7zM15 6.500h8V9h-8zM15 10h8v2.500h-8zM15 13.500h6V16h-6z',
+  ],
   sniper: [50, 'M1 8l9-2h4V4h-1V1h14v3h-1v2h23v2H28v2H17l-1 4h-4l1-4h-2l-8 4H1z'],
 };
-export const gunIcon = (id: WeaponId) =>
+export const gunIcon = (id: Cause) =>
   `<svg class="gun" viewBox="0 0 ${GUNS[id][0]} 18" style="width:${GUNS[id][0]}px"><path d="${GUNS[id][1]}"/></svg>`;
 export const headIcon =
   '<svg class="headshot" viewBox="0 0 18 18"><circle cx="9" cy="9" r="5" /><path d="M9 0v5M9 13v5M0 9h5M13 9h5"/></svg>';

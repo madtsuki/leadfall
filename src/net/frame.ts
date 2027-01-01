@@ -317,6 +317,8 @@ const CORE = [
   'hp',
   'lead',
   'cooldown',
+  'swing',
+  'swung',
   'bloom',
   'heat',
   'healing',

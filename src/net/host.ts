@@ -296,6 +296,7 @@ export class Host {
             melt: false,
             emote: 0,
             fire: link.last.fire && c.input.fire,
+            melee: link.last.melee && c.input.melee,
           },
         });
       link.heard = c.seq;
@@ -310,7 +311,7 @@ export class Host {
     // Nobody is this far behind. Claiming to be must not make walls they were told of long ago go away.
     const known = Math.max((c as Command & { known?: number }).known ?? link.known, this.tick - LOOK_BACK);
     link.known = known;
-    if (input.fire) this.lookedBack = this.tick - c.view;
+    if (input.fire || input.melee) this.lookedBack = this.tick - c.view;
     this.act(p, input, {
       p,
       seq: c.seq,
@@ -434,6 +435,18 @@ export class Host {
             }),
           } as Omit<Entry, 'tick'>);
           marks = [];
+          break;
+        }
+        case 'swing': {
+          const m = marks.find(q => q.pos === e.end);
+          marks = [];
+          this.add({
+            t: 'swing',
+            p: e.p,
+            seq,
+            hit: e.hit,
+            on: m ? { pos: m.pos, normal: m.normal, metal: m.metal } : null,
+          } as Omit<Entry, 'tick'>);
           break;
         }
         case 'hit':

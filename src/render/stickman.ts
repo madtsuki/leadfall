@@ -84,6 +84,74 @@ class Spring {
 }
 
 const smooth = (t: number) => t * t * (3 - 2 * t);
+
+/** A blow's path: one tilted ring round the chest, high on the right. Angles run from straight ahead towards the right. */
+const TILT = 0.55,
+  FORE = [1.5, -1.05],
+  BACK = [-1.2, 1.35],
+  /** Seconds the gun takes to cross, and until the trail has caught up with it. */
+  CROSS = 0.13,
+  TRAIL = 0.27;
+
+/**
+ * The trail a blow leaves: a hard-edged crescent in the drawn style, with an inked rim so it shows against pale stone. It
+ * stands up like the side of a bowl: lying flat, it would be edge-on to the camera behind you.
+ */
+function buildTrail() {
+  const steps = 40,
+    spots: number[] = [],
+    along: number[] = [],
+    faces: number[] = [];
+  for (let i = 0; i <= steps; i++) {
+    for (const v of [0, 1]) {
+      spots.push(i / steps, v, 0);
+      along.push(i / steps, v);
+    }
+    if (i < steps) faces.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(spots, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(along, 2));
+  g.setIndex(faces);
+  const m = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
+    transparent: true,
+    depthWrite: false,
+    uniforms: {
+      from: { value: 0 },
+      to: { value: 0 },
+      far: { value: 1 },
+      head: { value: 0 },
+      tail: { value: 0 },
+    },
+    vertexShader: `
+      uniform float from, to, far;
+      varying vec2 at;
+      void main() {
+        at = uv;
+        float a = mix(from, to, uv.x), r = mix(far * 0.72, far, uv.y);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(sin(a) * r, (0.78 - uv.y) * 0.5 - sin(uv.x * 3.14159) * 0.13, -cos(a) * r, 1.0);
+      }`,
+    fragmentShader: `
+      uniform float head, tail;
+      varying vec2 at;
+      void main() {
+        float x = (at.x - tail) / max(head - tail, 0.001);
+        if (x < 0.0 || x > 1.0) discard;
+        // Thin where it began, widest behind the gun, and round to a point at it.
+        float wide = 1.05 * pow(x, 1.4) * (1.0 - pow(x, 7.0)) * smoothstep(0.0, 0.5, head - tail),
+          d = at.y - (1.0 - wide), e = fwidth(at.y) * 1.2;
+        float body = smoothstep(0.0, e, d);
+        float rim = 1.0 - smoothstep(0.05, 0.05 + e, min(d, 1.0 - at.y));
+        gl_FragColor = vec4(mix(vec3(1.0, 0.985, 0.95), vec3(0.11, 0.11, 0.13), rim), body * 0.94);
+        #include <colorspace_fragment>
+      }`,
+  });
+  const mesh = new THREE.Mesh(g, m);
+  mesh.frustumCulled = false;
+  mesh.visible = false;
+  return { mesh, set: m.uniforms };
+}
 const tmpA = new V(),
   tmpB = new V(),
   tmpC = new V();
@@ -165,6 +233,11 @@ export class Stickman {
   private flinchX = new Spring(230, 15);
   private flinchZ = new Spring(230, 15);
   private lastVel = new V();
+  /** Seconds since the last blow began, which way it went (1 is from the right), and how long it still sticks on what it hit. */
+  private blow = 9;
+  private hand = -1;
+  private stuck = 0;
+  private trail = buildTrail();
   private flash = 0;
   private time = Math.random() * 9;
   private rag: { old: Vec[]; links: [number, number, number][]; acc: number } | null = null;
@@ -232,7 +305,7 @@ export class Stickman {
       new THREE.SphereGeometry(0.09, 16, 12),
       new THREE.MeshBasicMaterial({ color: 0xff9a3c }),
     );
-    this.group.add(this.orb);
+    this.group.add(this.orb, this.trail.mesh);
   }
 
   get dead() {
@@ -253,6 +326,17 @@ export class Stickman {
   }
   shot(power: number) {
     this.kick.v += power;
+  }
+
+  /**
+   * Hits out with the gun. Blows land at once, so the arm is there within a few frames and takes its time coming back.
+   * Blows in a row go back and forth. Gives the way this one goes: 1 from the right, -1 from the left.
+   */
+  swing(hit = false) {
+    this.hand = this.blow < 1.1 ? -this.hand : 1;
+    this.blow = 0;
+    this.stuck = hit ? 0.05 : 0;
+    return this.hand;
   }
 
   /** Frees everything this body put on the graphics card. */
@@ -291,6 +375,8 @@ export class Stickman {
 
   reset() {
     this.rag = null;
+    this.blow = 9;
+    this.trail.mesh.visible = false;
     this.fresh = true;
     this.footDown = [true, true];
   }
@@ -311,6 +397,17 @@ export class Stickman {
 
   private pose(p: Player, pos: Vec, dt: number) {
     this.time += dt;
+    this.blow += dt;
+    // The gun bites for a moment in whatever it hits.
+    if (this.stuck > 0 && this.blow > 0.05) {
+      this.blow -= Math.min(dt, this.stuck);
+      this.stuck -= dt;
+    }
+    // How much the blow has hold of the body, how far across it has got, and the step that goes with it.
+    const back = this.hand,
+      hold = clamp(this.blow / 0.025, 0, 1) * (1 - smooth(clamp((this.blow - 0.19) / 0.23, 0, 1))),
+      across = 1 - (1 - clamp(this.blow / CROSS, 0, 1)) ** 2.4,
+      step = smooth(clamp(this.blow / 0.08, 0, 1)) * (1 - smooth(clamp((this.blow - 0.24) / 0.22, 0, 1)));
     const w = this.w,
       j = this.joints;
     const vx = p.mantle ? 0 : p.vel.x,
@@ -395,6 +492,15 @@ export class Stickman {
       return lift * w.move;
     };
     const lifts = [foot(0, j[J.foL]), foot(1, j[J.foR])];
+    // A blow is thrown off the back foot, with the other one stepping in.
+    const lunge = step * (1 - 0.75 * w.move) * (1 - w.air) * (1 - w.slide);
+    if (lunge > 0.001)
+      for (const i of [0, 1] as const) {
+        const ahead = (i === 0) === back > 0;
+        j[i ? J.foR : J.foL]
+          .addScaledVector(fwd, (ahead ? 0.3 : -0.2) * lunge)
+          .addScaledVector(right, (i ? 0.06 : -0.06) * lunge);
+      }
 
     // ---- pelvis
     const spring = this.squash.step(0, dt);
@@ -408,6 +514,7 @@ export class Stickman {
     const pelvis = j[J.pelvis].copy(pos);
     pelvis.y += hipY;
     pelvis.addScaledVector(this.dir, -0.1 * w.slide);
+    pelvis.addScaledVector(fwd, 0.14 * lunge).addScaledVector(UP, -0.07 * lunge * (1 - w.crouch));
 
     // ---- legs in the air, sliding, kneeling, climbing
     if (w.air > 0.01) {
@@ -492,6 +599,8 @@ export class Stickman {
         0.98 * w.crouch + 0.2 * w.heal * (1 - w.crouch) + 0.14 * w.dig + 0.1 * w.air - spring * 0.9,
       )
       .addScaledVector(this.dir, -0.62 * w.slide)
+      .addScaledVector(fwd, 0.3 * hold)
+      .addScaledVector(right, lerp(0.16, -0.2, across) * back * hold)
       .add(tmpC.set(this.flinchX.step(0, dt), 0, this.flinchZ.step(0, dt)))
       .normalize();
     const kick = this.kick.step(0, dt);
@@ -513,7 +622,7 @@ export class Stickman {
 
     // ---- shoulders counter-rotate against the hips when running flat out
     const swing = Math.cos(2 * Math.PI * this.phase) * w.move * (1 - w.air);
-    const twist = swing * 0.3 * w.sprint;
+    const twist = swing * 0.3 * w.sprint * (1 - hold) + lerp(-0.8, 1, across) * back * hold;
     const sr = tmpC.copy(right).addScaledVector(fwd, twist).normalize().clone();
     j[J.shR].copy(neck).addScaledVector(spine, -0.05).addScaledVector(sr, 0.135);
     j[J.shL].copy(neck).addScaledVector(spine, -0.05).addScaledVector(sr, -0.135);
@@ -526,7 +635,7 @@ export class Stickman {
       .addScaledVector(hr, 0.07)
       .addScaledVector(hf, swing * 0.03);
 
-    this.arms(p, { fwd, right, look, neck, pelvis, swing, kick, pos }, dt);
+    this.arms(p, { fwd, right, look, neck, pelvis, swing, kick, pos, hold, across, back }, dt);
 
     // ---- solve the limbs
     const knee = tmpC
@@ -620,10 +729,22 @@ export class Stickman {
 
   private arms(
     p: Player,
-    c: { fwd: Vec; right: Vec; look: Vec; neck: Vec; pelvis: Vec; swing: number; kick: number; pos: Vec },
+    c: {
+      fwd: Vec;
+      right: Vec;
+      look: Vec;
+      neck: Vec;
+      pelvis: Vec;
+      swing: number;
+      kick: number;
+      pos: Vec;
+      hold: number;
+      across: number;
+      back: number;
+    },
     dt: number,
   ) {
-    const { fwd, right, look, neck, pelvis, swing, kick, pos } = c;
+    const { fwd, right, look, neck, pelvis, swing, kick, pos, hold, across, back } = c;
     const w = this.w,
       j = this.joints;
     // Swap guns at the bottom of the draw so the change is never visible as a pop.
@@ -705,6 +826,47 @@ export class Stickman {
       off.lerp(tmpC.copy(neck).lerp(pelvis, 0.42).addScaledVector(fwd, 0.1), w.heal);
       grip.lerp(tmpC.copy(j[J.shR]).addScaledVector(fwd, 0.2).addScaledVector(UP, -0.42), w.heal);
       dir.lerp(tmpC.copy(fwd).addScaledVector(UP, -1.2).normalize(), w.heal).normalize();
+    }
+
+    // A blow: the gun swings round the chest at arm's length, trailing the hand at first and whipping past it at the end.
+    const trail = this.trail;
+    trail.mesh.visible = this.blow < TRAIL && !p.mantle;
+    if (hold > 0.001 || trail.mesh.visible) {
+      const [from, to] = back > 0 ? FORE : BACK,
+        a = lerp(from, to, across),
+        // Ahead on the ring follows your aim a little, so a blow at someone below goes down to them.
+        rise = clamp(look.y, -0.7, 0.7) * 0.7,
+        ring = (out: Vec, t: number) =>
+          out
+            .copy(right)
+            .multiplyScalar(Math.cos(TILT))
+            .addScaledVector(UP, Math.sin(TILT))
+            .multiplyScalar(Math.sin(t))
+            .addScaledVector(fwd, Math.cos(t))
+            .addScaledVector(UP, rise * Math.cos(t))
+            .normalize();
+      const reach = lerp(0.4, 0.54, Math.sin(Math.min(1, across * 1.3) * Math.PI * 0.5));
+      grip.lerp(ring(tmpC, a).multiplyScalar(reach).add(neck).addScaledVector(UP, -0.12), hold);
+      const whip = lerp(0.95, -0.35, across) * back;
+      dir.lerp(ring(tmpC, a + whip), hold).normalize();
+      if (long) off.lerp(tmpC.copy(grip).addScaledVector(dir, held.fore * 0.6), hold);
+      else
+        off.lerp(
+          tmpC
+            .copy(j[J.shL])
+            .addScaledVector(right, back > 0 ? -0.3 : -0.12)
+            .addScaledVector(fwd, back > 0 ? lerp(0.25, -0.22, across) : 0.2)
+            .addScaledVector(UP, -0.2),
+          hold * 0.95,
+        );
+      const t = clamp(this.blow / TRAIL, 0, 1);
+      trail.mesh.position.copy(neck).addScaledVector(UP, -0.12);
+      trail.mesh.rotation.set(Math.atan(rise), p.yaw, TILT, 'YXZ');
+      trail.set.from.value = from;
+      trail.set.to.value = to - 0.3 * back;
+      trail.set.far.value = 0.56 + Math.min(0.62, held.length);
+      trail.set.head.value = across;
+      trail.set.tail.value = smooth(clamp((t - 0.16) / 0.84, 0, 1));
     }
 
     // Forging: both hands cup molten lead that draws out into the new gun.
@@ -798,7 +960,7 @@ export class Stickman {
     ]);
     this.rag = { old, links, acc: 0 };
     for (const g of Object.values(this.guns)) g.group.visible = false;
-    this.orb.visible = false;
+    this.orb.visible = this.trail.mesh.visible = false;
   }
 
   updateRagdoll(boxes: Box[], dt: number) {

@@ -19,6 +19,7 @@ import {
   without,
 } from './arena';
 import {
+  type Cause,
   CROUCH_SPREAD,
   CRUMBLE,
   DT,
@@ -26,6 +27,7 @@ import {
   HEADSHOT,
   HEAT,
   LEAD,
+  MELEE,
   MOVE,
   PATCH,
   ROUND,
@@ -52,6 +54,7 @@ export interface Input {
   sprint: boolean;
   crouch: boolean;
   fire: boolean;
+  melee: boolean;
   ads: boolean;
   heal: boolean;
   dig: boolean;
@@ -72,6 +75,7 @@ export const emptyInput = (): Input => ({
   sprint: false,
   crouch: false,
   fire: false,
+  melee: false,
   ads: false,
   heal: false,
   dig: false,
@@ -114,6 +118,8 @@ export interface Player {
   weapon: WeaponId;
   owned: Set<WeaponId>;
   cooldown: number;
+  swing: number; // seconds until the next blow, whatever gun is in hand
+  swung: number; // seconds until the last one lets the hands do anything else
   readyAt: Partial<Record<WeaponId, number>>; // when, on their own clock, each holstered gun can fire again
   bloom: number;
   heat: number; // 0 to 1
@@ -158,7 +164,7 @@ export interface Pickup {
 
 /** How a kill was made, for the feed and the badges. */
 export interface Finish {
-  weapon: WeaponId;
+  weapon: Cause;
   head: boolean;
   run: number; // the killer's kills since last dying
   badges: Badge[];
@@ -168,6 +174,8 @@ export interface Finish {
 
 export type Ev =
   | { t: 'shot'; p: number; weapon: WeaponId; ends: V3[] }
+  /** A blow with the gun: whether it caught someone, or else what it struck. */
+  | { t: 'swing'; p: number; hit: boolean; end: V3 | null }
   /** Too little lead for a shot, which takes `need`. */
   | { t: 'dry'; p: number; need: number }
   /** Can't be made. `need` is the lead it takes, or 0 when lead isn't what is missing. */
@@ -489,6 +497,8 @@ export class World {
       weapon: 'pistol',
       owned: new Set<WeaponId>(['pistol']),
       cooldown: 0,
+      swing: 0,
+      swung: 0,
       readyAt: {},
       bloom: 0,
       heat: 0,
@@ -682,6 +692,8 @@ export class World {
     p.pitch = inp.pitch;
     p.aim = copy(inp.aim);
     p.cooldown = Math.max(0, p.cooldown - dt);
+    p.swing = Math.max(0, p.swing - dt);
+    p.swung = Math.max(0, p.swung - dt);
     p.bloom = Math.max(0, p.bloom - dt * 0.09);
     p.sinceShot += dt;
     if (p.sinceShot > HEAT.rest) p.heat = Math.max(0, p.heat - HEAT.cool * dt);
@@ -705,6 +717,7 @@ export class World {
       i.jump ||
       i.crouch ||
       i.fire ||
+      i.melee ||
       i.ads ||
       i.heal ||
       i.dig ||
@@ -741,7 +754,13 @@ export class World {
       this.events.push({ t: 'melt', p: p.id });
     }
 
-    const canHeal = inp.heal && !p.forge && p.grounded && p.hp < 100 && p.lead >= 1 && !frozen && !p.sliding;
+    // Both hands are taken while forging or climbing. Otherwise a blow comes before anything else you hold down.
+    const strikes = inp.melee && !frozen && !p.forge && !p.mantle;
+    if (strikes && p.swing <= SOON) this.strike(p);
+    const busy = p.swung > SOON;
+
+    const canHeal =
+      inp.heal && !busy && !p.forge && p.grounded && p.hp < 100 && p.lead >= 1 && !frozen && !p.sliding;
     p.healing = canHeal ? p.healing + dt : 0;
     if (p.healing > LEAD.healWindup) {
       const n = Math.min(LEAD.healPerSecond * dt, 100 - p.hp, p.lead);
@@ -750,15 +769,16 @@ export class World {
       this.stats[p.id].healed += n;
     }
 
-    p.digging = inp.dig && !p.healing && !p.forge && !frozen && !p.mantle && this.dig(p, dt);
-    p.ads = inp.ads && !p.forge && !p.healing && !p.digging && !p.mantle;
+    p.digging = inp.dig && !busy && !p.healing && !p.forge && !frozen && !p.mantle && this.dig(p, dt);
+    p.ads = inp.ads && !busy && !p.forge && !p.healing && !p.digging && !p.mantle;
     if (inp.wall && !frozen) this.placeWall(p, inp);
 
     const w = WEAPONS[p.weapon];
     const pressed = inp.fire && (w.auto || !p.triggerHeld);
     // Tapping slightly early still counts, so fast semi-auto clicks are never eaten.
     if (!inp.fire) p.triggerHeld = false;
-    if (pressed && p.cooldown <= SOON && !frozen && !p.forge && !p.healing && !p.digging && !p.mantle) {
+    const free = !strikes && !busy && !p.forge && !p.healing && !p.digging && !p.mantle;
+    if (pressed && free && p.cooldown <= SOON && !frozen) {
       p.triggerHeld = true;
       if (p.lead < w.perShot) {
         p.cooldown = 0.25;
@@ -823,6 +843,7 @@ export class World {
     }
     p.safe = 0;
     p.cooldown = w.interval;
+    p.swing = Math.max(p.swing, w.interval * MELEE.afterShot);
     p.sinceShot = 0;
     const o = this.shotOrigin(p),
       base = this.aimDir(p),
@@ -895,6 +916,58 @@ export class World {
     if (head) s.headshots++;
   }
 
+  /** Hits the nearest enemy within arm's reach and in front, or else whatever is there. */
+  private strike(p: Player) {
+    p.swing = MELEE.interval;
+    p.swung = MELEE.recover;
+    p.safe = 0;
+    const s = this.stats[p.id],
+      g = this.phase === 'live' ? s.melee : null;
+    if (g) g.shots++;
+    const from = chestOf(p),
+      ahead = dirFrom(p.yaw, 0),
+      cover = this.online?.cover() ?? this.boxes,
+      clear = (a: V3, b: V3) => !raycast(cover, a, norm(sub(b, a)), dist(a, b));
+    let foe = null as Player | null,
+      at = from,
+      near = MELEE.reach;
+    for (const f of this.enemies(p)) {
+      const q = f.alive ? (this.online ? this.online.seen(f) : f) : null;
+      if (!q) continue;
+      const spot = v3(q.pos.x, clamp(from.y, q.pos.y + 0.25, q.pos.y + q.height - 0.2), q.pos.z),
+        d = dist(from, spot),
+        x = spot.x - from.x,
+        z = spot.z - from.z,
+        flat = Math.hypot(x, z);
+      // Chest to chest there is no missing them.
+      const faced = flat < 0.5 || (x * ahead.x + z * ahead.z) / flat > MELEE.facing;
+      if (d >= near || !faced || !(clear(from, spot) || clear(eyeOf(p), headOf(q)))) continue;
+      foe = f;
+      at = spot;
+      near = d;
+    }
+    if (!foe) {
+      const o = this.shotOrigin(p),
+        look = dirFrom(p.yaw, p.pitch),
+        wall = raycast(cover, o, look, MELEE.reach - 0.3),
+        end = wall && add(o, look, wall.t);
+      if (wall) this.impact(end!, wall.normal, wall.box, 0, MELEE.damage, p.id);
+      this.events.push({ t: 'swing', p: p.id, hit: false, end });
+      return;
+    }
+    this.events.push({ t: 'swing', p: p.id, hit: true, end: null });
+    const dir = near > 0.01 ? norm(sub(at, from)) : ahead,
+      dealt = this.damage(foe, p.id, MELEE.damage, false, add(at, dir, -0.2), dir, MELEE.push, 'melee');
+    if (!g || !dealt) return;
+    g.hits++;
+    g.damage += dealt;
+    s.damage += dealt;
+    if (foe.alive) return;
+    g.kills++;
+    s.kills++;
+    s.streak = Math.max(s.streak, this.streak[p.id]);
+  }
+
   /** Someone new has taken this body: what the last one was on the way to isn't theirs. */
   afresh(id: number) {
     this.streak[id] = 0;
@@ -902,7 +975,7 @@ export class World {
     this.nemesis = this.nemesis.map((q, i) => (q === id || i === id ? -1 : q));
   }
   /** Counts the kill towards runs and bursts, and sees what it earns. */
-  private finish(v: Player, by: number, head: boolean, pos: V3): Finish {
+  private finish(v: Player, by: number, weapon: Cause, head: boolean, pos: V3): Finish {
     const k = this.players[by],
       ended = this.streak[v.id],
       b = this.burst[by];
@@ -910,11 +983,11 @@ export class World {
     this.burst[v.id].n = 0;
     if (by === v.id) return { weapon: k.weapon, head, run: 0, badges: [] };
     const run = ++this.streak[by];
-    if (this.practice) return { weapon: k.weapon, head, run, badges: [] };
+    if (this.practice) return { weapon, head, run, badges: [] };
     b.n = this.time - b.at <= BURST ? b.n + 1 : 1;
     b.at = this.time;
     const badges = badgesFor({
-      weapon: k.weapon,
+      weapon,
       head,
       far: dist(k.pos, pos),
       burst: b.n,
@@ -931,7 +1004,7 @@ export class World {
     if (this.nemesis[by] === v.id) this.nemesis[by] = -1;
     const got = this.stats[by].badges;
     for (const q of badges) got[q] = (got[q] ?? 0) + 1;
-    return { weapon: k.weapon, head, run, badges };
+    return { weapon, head, run, badges };
   }
 
   private impact(pos: V3, normal: V3, box: Box, value: number, dmg: number, by: number) {
@@ -958,7 +1031,16 @@ export class World {
   }
 
   /** Returns the health it took. */
-  private damage(v: Player, by: number, dmg: number, head: boolean, pos: V3, dir: V3, push: number) {
+  private damage(
+    v: Player,
+    by: number,
+    dmg: number,
+    head: boolean,
+    pos: V3,
+    dir: V3,
+    push: number,
+    weapon: Cause = this.players[by].weapon,
+  ) {
     if (this.phase !== 'live' || v.safe > 0) return 0;
     if (this.online?.decides === false) {
       this.events.push({ t: 'hit', from: by, to: v.id, dmg, head, pos, dir });
@@ -973,11 +1055,20 @@ export class World {
     v.vel.z += dir.z * push * 0.5;
     this.events.push({ t: 'hit', from: by, to: v.id, dmg, head, pos, dir });
     if (v.hp > 0) return took;
-    this.goDown(v, by, head, pos, dir, 3 + push);
+    this.goDown(v, by, weapon, head, pos, dir, 3 + push);
     return took;
   }
 
-  private goDown(v: Player, by: number, head: boolean, pos: V3, dir: V3, force: number, fall = false) {
+  private goDown(
+    v: Player,
+    by: number,
+    weapon: Cause,
+    head: boolean,
+    pos: V3,
+    dir: V3,
+    force: number,
+    fall = false,
+  ) {
     v.hp = 0;
     v.alive = false;
     this.stats[v.id].deaths++;
@@ -988,7 +1079,7 @@ export class World {
       pos,
       dir,
       force,
-      ...this.finish(v, by, head, pos),
+      ...this.finish(v, by, weapon, head, pos),
       fall,
     });
     if (fall) v.lead = 0;
@@ -1193,7 +1284,7 @@ export class World {
       s.kills++;
       s.streak = Math.max(s.streak, this.streak[by] + 1);
     }
-    this.goDown(p, by, false, pos, dir, 1, true);
+    this.goDown(p, by, this.players[by].weapon, false, pos, dir, 1, true);
   }
 
   private dropLead(p: Player) {
