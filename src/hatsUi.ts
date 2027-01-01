@@ -41,12 +41,12 @@ export function hatsUi(saved: Settings, on: On): HTMLElement {
           `<label><input type="radio" name="hat" value="${h}" ${h === picked ? 'checked' : ''}><span><img alt="" width="112" height="112">${S.hats[h]}${until(h)}</span></label>`,
       )
       .join('')}</div>
-    <div class="dyes"></div>
+    <p>${S.hatNote}</p>
+    <div class="worn"><div class="dyes"></div>
     <fieldset class="way"><legend>${S.hatWay}</legend><div class="seg">${HAT_WAYS.map(
       w =>
         `<label><input type="radio" name="hatWay" value="${w}" ${w === saved.hatWay ? 'checked' : ''}><span>${S.hatWays[w]}</span></label>`,
-    ).join('')}</div></fieldset>
-    <p>${S.hatNote}</p>`;
+    ).join('')}</div></fieldset></div>`;
   const pictures = () => {
     const src = on.hats(list, 112);
     root.querySelectorAll('img').forEach((q, i) => (q.src = src[i]));

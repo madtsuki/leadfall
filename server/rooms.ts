@@ -12,6 +12,7 @@ import {
   mapOf,
   matchRules,
   type Problem,
+  QUICK,
   readLook,
   readOptions,
   type RoomState,
@@ -22,7 +23,7 @@ import {
 } from '../src/net/protocol';
 import { EARSHOT, MAX_PIECE, packVoice, VOICE } from '../src/net/voice';
 import type { Stats } from '../src/sim/stats';
-import { load, type MatchMode } from '../src/settings';
+import { load } from '../src/settings';
 import type { Arena } from '../src/sim/arena';
 import type { RoomLimits } from './config';
 import type { Log } from './log';
@@ -119,13 +120,6 @@ interface Playing {
   seats: number;
   where: Float32Array;
 }
-
-/** What Quick match puts people into. */
-const QUICK: Record<MatchMode, Partial<MatchOptions>> = {
-  duel: { mode: 'duel' },
-  ffa: { mode: 'ffa', ffa: 8, kills: 15 },
-  teams: { mode: 'teams', teams: 2, team: 4, goal: 'kills', teamKills: 30 },
-};
 
 class Room {
   phase: RoomState['phase'] = 'lobby';

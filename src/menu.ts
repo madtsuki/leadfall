@@ -5,7 +5,8 @@ import type { MicState } from './voice';
 import { type Action, nameFor } from './binds';
 import { badgeRow } from './badges';
 import { careerPage, type Entry, headline, matchPage } from './statsUi';
-import { CHOICES, RANGES, type Settings } from './settings';
+import { always, dials, type Game, gameOf, GAMES, placeOf, places, toGame } from './games';
+import { CHOICES, load, RANGES, type Settings } from './settings';
 import type { Hat } from './hats';
 import { hatsUi } from './hatsUi';
 import {
@@ -13,9 +14,10 @@ import {
   cleanCode,
   cleanName,
   goalOf,
-  mapOf,
-  type MatchOptions,
   matchRules,
+  type MatchOptions,
+  QUICK,
+  readOptions,
   type RoomState,
 } from './net/protocol';
 import type { Trouble } from './net/online';
@@ -37,6 +39,8 @@ export interface Report {
 }
 interface Hooks {
   save: () => void;
+  /** Plays this kind of match behind the menu. */
+  preview: (o: MatchOptions) => void;
   play: () => void;
   range: () => void;
   /** Starts the guided first run. */
@@ -83,24 +87,165 @@ const el = (html: string) => {
   return t.content.firstElementChild as HTMLElement;
 };
 type Pick = keyof typeof CHOICES;
-const seg = (
-  id: Pick,
-  title: string,
-  name: (v: string | number) => string | number,
-  now: unknown,
-  extra = '',
-) => `
-  <fieldset class="row" ${extra}><legend>${title}</legend><div class="seg">${(
-    CHOICES[id] as readonly (string | number)[]
-  )
+type Value = string | number;
+/** One choice out of a few, side by side. */
+const radios = (name: string, list: readonly (readonly [Value, Value])[], now: unknown) =>
+  `<div class="seg">${list
     .map(
-      v =>
-        `<label><input type="radio" name="${id}" value="${v}" ${v === now ? 'checked' : ''}><span data-name="${name(v)}">${name(v)}</span></label>`,
+      ([v, t]) =>
+        `<label><input type="radio" name="${name}" value="${v}" ${v === now ? 'checked' : ''}><span data-name="${t}">${t}</span></label>`,
     )
-    .join('')}</div></fieldset>`;
+    .join('')}</div>`;
+const choices = (id: Pick, name: (v: Value) => Value, now: unknown) =>
+  radios(
+    id,
+    (CHOICES[id] as readonly Value[]).map(v => [v, name(v)] as const),
+    now,
+  );
+const row = (title: string, body: string) =>
+  `<fieldset class="row"><legend>${title}</legend>${body}</fieldset>`;
+const seg = (id: Pick, title: string, name: (v: Value) => Value, now: unknown) =>
+  row(title, choices(id, name, now));
 /** Numbers come back as numbers, 0 included. */
 const valueOf = (i: HTMLInputElement) => (i.value !== '' && !isNaN(+i.value) ? +i.value : i.value);
 const text = (k: string) => (S as unknown as Record<string, string>)[k];
+
+const gameName = (s: MatchOptions) => text(`game_${gameOf(s)}`);
+const placeName = (p: ReturnType<typeof placeOf>) =>
+  text(`map_${p.map && p.value !== 'breakfloor' ? p.map : p.value}`);
+/** What you do and what wins, in a sentence. */
+function gist(s: MatchOptions, g: Game = gameOf(s)) {
+  const n = {
+    duel: s.rounds,
+    ffa: breaks(s) ? s.teamRounds : s.kills,
+    rounds: s.teamRounds,
+    kills: s.teamKills,
+    point: s.teamPoints,
+    flag: s.teamFlags,
+  }[g];
+  const k = g === 'ffa' && breaks(s) ? 'ffaFloor' : g === 'flag' && n === 1 ? 'flagOne' : g;
+  return fill(text(`goal_${k}`), { n });
+}
+/** The rules as they are set, in a few words. */
+function inShort(s: MatchOptions) {
+  const goal = goalOf(s),
+    time = (n: number) => (n ? fill(S.rule_time, { n }) : S.rule_noTime);
+  if (goal === 'rounds') return fill(S.rule_rounds, { n: s.mode === 'duel' ? s.rounds : s.teamRounds });
+  if (goal === 'ffa') return fill(S.rule_kills, { n: s.kills, m: time(s.minutes) });
+  const m = time(s.teamMinutes);
+  if (goal === 'point') return fill(S.rule_points, { n: s.teamPoints, m });
+  if (goal === 'flag') return fill(s.teamFlags === 1 ? S.rule_flag : S.rule_flags, { n: s.teamFlags, m });
+  return fill(S.rule_kills, {
+    n: s.teamKills,
+    m: s.lives === 1 ? S.ruleLife : s.lives ? fill(S.ruleLives, { n: s.lives }) : m,
+  });
+}
+const sizeOf = (s: MatchOptions) =>
+  s.mode === 'duel'
+    ? ''
+    : s.mode === 'ffa'
+      ? fill(S.playersN, { n: s.ffa })
+      : Array(s.teams).fill(s.team).join('v');
+
+/** The rows under the games. There are as many whatever is picked, so nothing ever moves. */
+function lobby(s: MatchOptions) {
+  const place = placeOf(s),
+    note =
+      place.value === 'new' && s.mode !== 'duel' && !places(s).some(p => p.value === 'made')
+        ? 'big'
+        : place.value;
+  return `${
+    s.mode === 'duel'
+      ? `<div class="row"><span>${S.players}</span><span class="fixed">${S.pair}</span></div>`
+      : s.mode === 'ffa'
+        ? seg('ffa', S.players, v => v, s.ffa)
+        : `<div class="row"><span>${S.teamsRow}</span><div class="sizes"><fieldset><legend class="unseen">${S.teamsRow}</legend>${choices('teams', v => v, s.teams)}</fieldset><span>${S.teamsOf}</span><fieldset><legend class="unseen">${S.teamsOfFull}</legend>${choices('team', v => v, s.team)}</fieldset></div></div>`
+  }
+  <div class="where">${row(
+    S.map,
+    radios(
+      'place',
+      places(s).map(p => [p.value, placeName(p)] as const),
+      place.value,
+    ),
+  )}<p>${text(`mapNote_${note}`)}</p></div>
+  ${seg('skill', S.skill, v => text(String(v)), s.skill)}`;
+}
+
+/** Game, size, map and bots, in the order they decide each other. */
+function setup(s: MatchOptions, changed: (o: Partial<MatchOptions>) => void) {
+  const root = el(`<div class="setup">
+    <fieldset class="games"><legend class="unseen">${S.game}</legend>${GAMES.map(
+      g =>
+        `<label><input type="radio" name="game" value="${g}" ${g === gameOf(s) ? 'checked' : ''}><span>${text(`game_${g}`)}</span></label>`,
+    ).join('')}</fieldset>
+    <p class="gist" aria-live="polite"></p>
+    <div class="rows"></div></div>`);
+  const rows = root.querySelector<HTMLElement>('.rows')!;
+  const paint = () => {
+    root.querySelector('.gist')!.textContent = gist(s);
+    rows.innerHTML = lobby(s);
+  };
+  paint();
+  root.addEventListener('change', e => {
+    e.stopPropagation();
+    const i = e.target as HTMLInputElement,
+      o: Partial<MatchOptions> =
+        i.name === 'game'
+          ? toGame(s, i.value as Game)
+          : i.name === 'place'
+            ? places(s).find(p => p.value === i.value)!.set
+            : { [i.name]: valueOf(i) };
+    Object.assign(s, o);
+    paint();
+    // Redrawn under the keyboard: put it back where it was.
+    if (i.name !== 'game') rows.querySelector<HTMLElement>(`[name=${i.name}]:checked`)?.focus();
+    changed(o);
+  });
+  return root;
+}
+
+const DIAL: Partial<Record<Pick, [note: string, name?: (v: Value) => Value]>> = {
+  rounds: [S.optRoundsNote],
+  teamRounds: [S.optRoundsNote],
+  kills: [S.optKillsNote],
+  teamKills: [S.optTeamKillsNote],
+  teamPoints: [S.optTeamPointsNote],
+  teamFlags: [S.optTeamFlagsNote],
+  lives: [S.optLivesNote, v => v || S.endless],
+  stay: [S.optStayNote, v => fill(S.seconds, { n: v })],
+};
+DIAL.respawn = DIAL.teamRespawn = [S.optRespawnNote, v => fill(S.seconds, { n: v })];
+DIAL.minutes = DIAL.teamMinutes = [S.optMinutesNote, v => (v ? fill(S.limit, { n: v }) : S.noLimit)];
+
+/** The rules of the game that is picked, and no other: first what can be changed, then what always holds. */
+function rulesOf(s: MatchOptions, changed: (o: Partial<MatchOptions>) => void) {
+  const root = el('<div class="dials"></div>');
+  const paint = () => {
+    const facts = always(s);
+    root.innerHTML = `${dials(s)
+      .map(k => {
+        const [note, name = v => v] = DIAL[k]!;
+        return `<fieldset class="dial"><legend>${text(`opt_${k}`)}</legend><small>${note}</small>${choices(k, name, s[k])}</fieldset>`;
+      })
+      .join('')}
+      <section class="always"><h3>${S.alwaysTitle}</h3><ul>${facts.map(k => `<li>${(S.always as Record<string, string>)[k]}</li>`).join('')}</ul></section>`;
+  };
+  paint();
+  root.addEventListener('change', e => {
+    e.stopPropagation();
+    const i = e.target as HTMLInputElement,
+      o = { [i.name]: valueOf(i) } as Partial<MatchOptions>;
+    Object.assign(s, o);
+    if (i.name === 'lives') {
+      // Limited lives bring a rule of their own, and a single one takes one away.
+      paint();
+      root.querySelector<HTMLElement>('[name=lives]:checked')?.focus();
+    }
+    changed(o);
+  });
+  return Object.assign(root, { paint });
+}
 
 /** Pages can't open or link to this address, so the player has to paste it. Only Chrome and Edge have one. */
 const RESTART = /Edg\//.test(navigator.userAgent)
@@ -190,59 +335,21 @@ export class Menus {
 
   /** What can be played with has changed: the first screen may say so. */
   again() {
-    if (this.side?.querySelector('.modes') && !this.sheet && !this.side.inert) this.home();
+    if (this.side?.classList.contains('home') && !this.sheet && !this.side.inert) this.home();
   }
 
   // ---------------------------------------------------------------- home
 
-  private sync = () => {};
-
-  /** The map made for a lobby like this, by name. */
-  private field = (v: string | number, s: MatchOptions) =>
-    text(`map_${v === 'made' ? (mapOf({ ...s, field: 'made' }) ?? 'none') : v}`);
-  /** The biggest lobbies have no map made for them. The row stays, so nothing below it moves, and shows what you get. */
-  private paintField(root: HTMLElement, s: MatchOptions) {
-    // One life and rounds come with a floor that breaks. What was picked before is kept for other maps.
-    const fixed = s.mode === 'teams' && breaks(s),
-      goals = root.querySelectorAll<HTMLInputElement>('[name=goal]');
-    for (const g of goals) {
-      g.disabled = fixed && g.value !== 'rounds';
-      g.checked = g.value === (fixed ? 'rounds' : s.goal);
-      g.closest('label')!.title = g.disabled ? S.goalFixed : '';
-    }
-    const [made, , fresh] = root.querySelectorAll<HTMLInputElement>('[name=field]');
-    if (!made) return;
-    made.disabled = !mapOf({ ...s, field: 'made' });
-    const tag = made.nextElementSibling as HTMLElement;
-    tag.textContent = tag.dataset.name = this.field('made', s);
-    if (s.field === 'new' || (s.field === 'made' && made.disabled)) fresh.checked = true;
-    else if (s.field === 'made') made.checked = true;
-  }
-
   /** Set when the browser is drawing without the graphics card. */
   software = false;
 
-  home() {
+  home(focus = '.play') {
     const s = this.saved;
     const side = this.show(
-      // What every mode has comes first and stays put. What only some have goes under it, into empty space.
       `<main class="side home">
         <header><h1>${S.title}</h1><p>${S.tagline}</p></header>
         <form id="setup">
-          <fieldset class="modes"><legend class="unseen">${S.mode}</legend>${CHOICES.mode
-            .map(
-              m =>
-                `<label><input type="radio" name="mode" value="${m}" ${m === s.mode ? 'checked' : ''}><span><b>${text(m)}</b><small>${text(`${m}Note`)}</small></span></label>`,
-            )
-            .join('')}</fieldset>
-          ${seg('map', S.map, v => text(`map_${v}`), s.map, 'data-for="duel"')}
-          ${seg('field', S.map, v => this.field(v, s), s.field, 'data-for="made"')}
-          ${seg('skill', S.skill, v => text(String(v)), s.skill)}
-          <div class="row"><span id="rulesOf">${S.rules}</span><button class="btn quiet rules" id="rules" type="button" aria-describedby="rulesOf"></button></div>
-          ${seg('ffa', S.players, String, s.ffa, 'data-for="ffa"')}
-          ${seg('goal', S.goal, v => text(`goal_${v}`), s.goal, 'data-for="teams"')}
-          ${seg('teams', S.teamCount, String, s.teams, 'data-for="teams"')}
-          ${seg('team', S.teamSize, String, s.team, 'data-for="teams"')}
+          <div class="row last"><span id="rulesOf">${S.rules}</span><button class="btn quiet rules" id="rules" type="button" aria-describedby="rulesOf"></button></div>
         </form>
         <div class="foot">
           ${!s.taught && !this.on.career().matches && !this.fingers ? `<section class="intro"><div><b>${S.learnTitle}</b><p>${S.learnNote}</p></div><button class="btn dark" id="learn" type="button">${S.learnGo}</button><button class="btn quiet" id="later" type="button">${S.learnNo}</button></section>` : ''}
@@ -252,7 +359,7 @@ export class Menus {
           <nav><button class="btn" id="range">${S.range}</button><button class="btn" id="stats">${S.stats}</button><button class="btn" id="settings">${S.settings}</button></nav>
         </div>
       </main>`,
-      '.play',
+      focus,
       {
         '#range': this.on.range,
         '#learn': this.on.learn,
@@ -263,7 +370,7 @@ export class Menus {
           side.querySelector<HTMLElement>('.play')!.focus();
         },
         '#online': this.on.online,
-        '#rules': () => this.openRules(),
+        '#rules': () => this.rules(),
         '#stats': () => this.openStats(),
         '#settings': () => this.openSettings(),
       },
@@ -277,46 +384,17 @@ export class Menus {
       );
       copy.textContent = ok ? S.copied : fill(S.copyFailed, { address: RESTART });
     });
-    const say = (m: string, t: string) => (side.querySelector(`[value=${m}] + span small`)!.textContent = t);
-    const sync = (this.sync = () => {
-      side
-        .querySelectorAll<HTMLElement>('[data-for]')
-        .forEach(r => (r.hidden = r.dataset.for === 'made' ? s.mode === 'duel' : r.dataset.for !== s.mode));
-      this.paintField(side, s);
-      say('duel', fill(S.duelNote, { n: s.rounds }));
-      const goal = goalOf(s),
-        // Every mode's own line, whichever one is picked.
-        ffaFloor = s.field === 'breakfloor';
-      say('ffa', ffaFloor ? fill(S.ffaNote_rounds, { n: s.teamRounds }) : fill(S.ffaNote, { n: s.kills }));
-      const team = ffaFloor ? 'rounds' : s.goal;
-      say(
-        'teams',
-        fill(text(`teamsNote_${team}`), {
-          sizes: Array(s.teams).fill(s.team).join('v'),
-          n: { rounds: s.teamRounds, kills: s.teamKills, point: s.teamPoints, flag: s.teamFlags }[team],
-        }),
-      );
-      side.querySelector('#rules')!.textContent =
-        goal === 'ffa'
-          ? fill(S.rulesFfa, { n: s.kills, s: s.respawn })
-          : goal === 'kills'
-            ? s.lives === 1
-              ? fill(S.rulesOneLife, { n: s.teamKills })
-              : fill(s.lives ? S.rulesLives : S.rulesFfa, { n: s.teamKills, l: s.lives, s: s.teamRespawn })
-            : goal === 'point'
-              ? fill(S.rulesPoint, { n: s.teamPoints, s: s.stay })
-              : goal === 'flag'
-                ? fill(s.teamFlags === 1 ? S.rulesFlagOne : S.rulesFlag, { n: s.teamFlags, s: s.teamRespawn })
-                : fill(S.rulesRounds, { n: s.mode === 'duel' ? s.rounds : s.teamRounds });
-    });
-    sync();
-    side.addEventListener('change', e => {
-      const i = e.target as HTMLInputElement;
-      (s as unknown as Record<string, unknown>)[i.name] = valueOf(i);
-      this.on.sound();
-      this.on.save();
-      sync();
-    });
+    const short = () => (side.querySelector('#rules')!.textContent = inShort(s));
+    short();
+    side.querySelector('form')!.prepend(
+      setup(s, () => {
+        short();
+        this.on.sound();
+        this.on.save();
+        this.on.preview(s);
+      }),
+    );
+    this.on.preview(s);
     // On the button, not the form: some game portals block forms. Pressing Enter in a form also clicks this.
     side.querySelector('.play')!.addEventListener('click', e => {
       e.preventDefault();
@@ -324,6 +402,28 @@ export class Menus {
       this.on.play();
     });
     this.noPlay('.play', '#online', '#range');
+  }
+
+  /** The rules of the picked game, in the same panel, so the match behind stays in view. */
+  private rules() {
+    const s = this.saved;
+    const side = this.show(
+      `<main class="side ruled"><header><h2>${gameName(s)}</h2><p></p></header>
+        <div class="foot"><button class="btn dark" id="back" type="button">${S.back}</button></div></main>`,
+      '.none',
+      { '#back': () => this.home('#rules') },
+    );
+    const say = () => (side.querySelector('header p')!.textContent = gist(s));
+    say();
+    side.querySelector('header')!.after(
+      rulesOf(s, () => {
+        say();
+        this.on.sound();
+        this.on.save();
+        this.on.preview(s);
+      }),
+    );
+    side.querySelector<HTMLElement>('input:checked')!.focus({ preventScroll: true });
   }
 
   /** The Play button is the progress bar, so nothing moves while a map is built. */
@@ -375,6 +475,8 @@ export class Menus {
     );
     const name = side.querySelector<HTMLInputElement>('#name')!,
       box = side.querySelector<HTMLInputElement>('#code')!;
+    const show = () => this.on.preview(readOptions(QUICK[s.quick], load(null, false)));
+    show();
     name.value = s.name;
     box.value = code;
     name.addEventListener('change', () => {
@@ -390,6 +492,7 @@ export class Menus {
       const i = e.target as HTMLInputElement;
       if (i.name !== 'quick') return;
       s.quick = valueOf(i) as Settings['quick'];
+      show();
       this.on.sound();
       this.on.save();
     });
@@ -428,6 +531,7 @@ export class Menus {
   room(r: RoomState, trouble?: Trouble) {
     const fresh = !this.inRoom || !this.side?.classList.contains('room');
     this.inRoom = r;
+    this.on.preview(r.options);
     if (fresh) this.show('<main class="side room"></main>', '.none', {});
     const side = this.side!,
       held = side.contains(document.activeElement) ? document.activeElement!.id : '',
@@ -464,10 +568,10 @@ export class Menus {
       <div class="who">${list}<p>${left > 1 ? fill(S.botsFill.many, { n: left }) : left ? S.botsFill.one : S.botsFill.none}</p></div>
       <div class="stack">
         <p class="problem" role="alert"></p>
-        <div class="row"><span id="matchOf">${S.matchSettings}</span>${
+        <div class="${mine && !r.open ? '' : 'told'}">${
           mine && !r.open && r.phase === 'lobby'
-            ? `<button class="btn quiet rules" id="match" type="button" aria-describedby="matchOf">${this.summary(r.options)}</button>`
-            : `<span class="set">${this.summary(r.options)}</span>`
+            ? `<button class="btn quiet rules match" id="match" type="button">${this.summary(r.options)}</button>`
+            : `<div class="match">${this.summary(r.options)}</div>`
         }</div>
         ${
           mine && !r.open && !busy
@@ -491,7 +595,7 @@ export class Menus {
         f();
       });
     act('#copy', () => void this.copy(r.code));
-    act('#match', () => this.openRules({ ...r.options }, o => this.on.room.options(o)));
+    act('#match', () => this.openMatch({ ...r.options }));
     act('#begin', this.on.room.begin);
     act('#settings', () => this.openSettings());
     act('#leave', this.on.room.leave);
@@ -518,11 +622,8 @@ export class Menus {
     setTimeout(() => b.isConnected && ok && (b.textContent = this.framed ? S.copyCode : S.copyLink), 1800);
   }
   private summary(o: MatchOptions) {
-    return o.mode === 'duel'
-      ? `${S.duel}, ${fill(S.rulesRounds, { n: o.rounds }).toLowerCase()}`
-      : o.mode === 'ffa'
-        ? `${S.ffa}, ${(breaks(o) ? fill(S.rulesRounds, { n: o.teamRounds }) : fill(S.ffaStart, { n: o.kills })).toLowerCase()}`
-        : `${Array(o.teams).fill(o.team).join('v')}, ${text(`goal_${breaks(o) ? 'rounds' : o.goal}`).toLowerCase()}`;
+    const size = sizeOf(o);
+    return `<span><b>${gameName(o)}${size && `, ${size}`}</b><small>${placeName(placeOf(o))}, ${inShort(o)}</small></span>`;
   }
   leftRoom() {
     this.inRoom = null;
@@ -647,75 +748,27 @@ export class Menus {
     );
   }
 
-  /** What it takes to win, per mode. With `room`, everything else about the match too. */
-  private openRules(s: MatchOptions = this.saved, room?: (o: Partial<MatchOptions>) => void) {
-    const pick = (k: Pick, note: string, name: (v: string | number) => string | number = String) =>
-      `<div class="pick"><span>${text(`opt_${k}`)}<small>${note}</small></span>${seg(k, text(`opt_${k}`), name, (s as unknown as Record<string, unknown>)[k])}</div>`;
-    const back = () =>
-      pick('teamRespawn', S.optRespawnNote, v => fill(S.seconds, { n: v })) +
-      pick('teamMinutes', S.optMinutesNote, v => (v ? fill(S.limit, { n: v }) : S.noLimit));
-    const pages: Record<string, () => string> = {
-      duel: () => pick('rounds', S.optRoundsNote),
-      ffa: () =>
-        pick('kills', S.optKillsNote) +
-        pick('respawn', S.optRespawnNote, v => fill(S.seconds, { n: v })) +
-        pick('minutes', S.optMinutesNote, v => (v ? fill(S.limit, { n: v }) : S.noLimit)),
-      rounds: () => pick('teamRounds', S.optRoundsNote),
-      kills: () =>
-        pick('teamKills', S.optTeamKillsNote) + pick('lives', S.optLivesNote, v => v || S.endless) + back(),
-      point: () =>
-        pick('teamPoints', S.optTeamPointsNote) +
-        pick('stay', S.optStayNote, v => fill(S.seconds, { n: v })) +
-        back(),
-      flag: () => pick('teamFlags', S.optTeamFlagsNote) + back(),
+  /** Everything about a room's match at once: what is played on the left, its rules on the right. */
+  private openMatch(s: MatchOptions) {
+    const tell = (o: Partial<MatchOptions>) => {
+      this.on.sound();
+      this.on.room.options(o);
     };
-    const main = () =>
-      pick('mode', '', v => text(`quick_${v}`)) +
-      (s.mode === 'duel'
-        ? pick('map', '', v => text(`map_${v}`))
-        : pick('field', '', v => this.field(v, s))) +
-      pick('skill', '', v => text(String(v))) +
-      (s.mode === 'duel'
-        ? ''
-        : s.mode === 'ffa'
-          ? pick('ffa', '')
-          : pick('goal', '', v => text(`goal_${v}`)) + pick('teams', '') + pick('team', ''));
-    const now = () => (s.mode === 'duel' ? 'duel' : goalOf(s));
-    this.openSheet(
-      room ? S.matchSettings : S.rulesTitle,
-      room
-        ? [
-            ['main', S.tabSetup],
-            ['now', S.rules],
-          ]
-        : [
-            ...(['duel', 'ffa'] as const).map(m => [m, text(m)]),
-            ...CHOICES.goal.map(g => [g, text(`rules_${g}`)]),
-          ],
-      room ? 'main' : now(),
-      id => {
-        const html = () => (id === 'main' ? main() : pages[id === 'now' ? now() : id]()),
-          p = el(`<div class="opts">${html()}</div>`);
-        this.paintField(p, s);
-        p.addEventListener('change', e => {
-          const i = e.target as HTMLInputElement;
-          (s as unknown as Record<string, unknown>)[i.name] = valueOf(i);
-          this.on.sound();
-          if (!room) {
-            this.on.save();
-            this.sync();
-            return;
-          }
-          room({ [i.name]: valueOf(i) });
-          // A different mode has different choices. Keep the keyboard where it was.
-          if (!['mode', 'goal', 'ffa', 'teams', 'team', 'field'].includes(i.name)) return;
-          p.innerHTML = html();
-          this.paintField(p, s);
-          p.querySelector<HTMLElement>(`[name=${i.name}][value="${i.value}"]`)?.focus();
+    this.openSheet(S.matchSettings, [], 'match', () => {
+      const page = el('<div class="whole"></div>'),
+        rules = rulesOf(s, o => {
+          page.querySelector('.gist')!.textContent = gist(s);
+          tell(o);
         });
-        return p;
-      },
-    );
+      page.append(
+        setup(s, o => {
+          rules.paint();
+          tell(o);
+        }),
+        rules,
+      );
+      return page;
+    });
   }
 
   openSettings() {
@@ -739,9 +792,9 @@ export class Menus {
     const wrap =
       el(`<div class="shade"><section class="sheet" role="dialog" aria-modal="true" aria-label="${title}">
       <header><h2>${title}</h2>
-        <div class="tabs" role="tablist">${tabs.map(([id, t]) => `<button role="tab" type="button" data-tab="${id}" data-name="${t}">${t}</button>`).join('')}</div>
+        <div class="tabs" ${tabs.length ? 'role="tablist"' : ''}>${tabs.map(([id, t]) => `<button role="tab" type="button" data-tab="${id}" data-name="${t}">${t}</button>`).join('')}</div>
         <button class="btn quiet done" type="button">${S.done}</button></header>
-      <div class="page" role="tabpanel"></div></section></div>`);
+      <div class="page" ${tabs.length ? 'role="tabpanel"' : ''}></div></section></div>`);
     wrap.querySelector('.done')!.addEventListener('click', () => {
       this.on.sound();
       this.closeSheet();
@@ -778,7 +831,9 @@ export class Menus {
     if (this.side) this.side.inert = true;
     this.sheet = wrap;
     this.root.append(wrap);
-    list.find(b => b.dataset.tab === first)!.focus();
+    (
+      list.find(b => b.dataset.tab === first) ?? wrap.querySelector<HTMLElement>('input:checked, .done')
+    )?.focus();
   }
   private closeSheet(refocus = true) {
     cancelBinding();

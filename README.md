@@ -186,6 +186,9 @@ Crouching cuts everyone's spread by 30% (`CROUCH_SPREAD`), and the crosshair sho
 - On a controller, hold both sticks in to melt the gun in hand.
 - The wheel goes through the guns you own. Running out of lead switches you to the pistol, unless you turn that off in Settings.
 - Short of lead, the game says what was short and by how much, under the crosshair and on the gun's slot. The last shots in a gun tick higher as it runs dry.
+- The menu asks for a game, then its size, map, bots and rules, each deciding what the next one offers. `src/games.ts` says which
+  maps and rules go with which game. Behind it bots play a match of whatever is picked, and a random map shown there is the
+  one Play starts.
 - Kills, points or rounds to win, lives, respawn time and the time limit are set under Rules in the menu.
 - Tap F for a wall square to where you look. Hold it to aim one, turn it with the wheel, let go to build, or right click to
   cancel. A wall being dug out only stops what is still standing.

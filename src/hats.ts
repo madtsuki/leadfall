@@ -1,4 +1,5 @@
-/** Hats are looks only: they never change what a bullet can hit, and none stands taller than a hand above the head. */
+/** Hats are looks only: they never change what a bullet can hit, and none stands taller than a hand above the head. New
+ * ones may go anywhere but first. */
 export const HATS = [
   'none',
   'cap',
@@ -6,6 +7,19 @@ export const HATS = [
   'hard',
   'bowler',
   'crown',
+  'top',
+  'cowboy',
+  'bucket',
+  'beret',
+  'chef',
+  'propeller',
+  'pirate',
+  'viking',
+  'wizard',
+  'welder',
+  'phones',
+  'band',
+  'halo',
   'party',
   'bunny',
   'clover',
@@ -19,7 +33,8 @@ export type HatColor = (typeof HAT_COLORS)[number];
 export const HAT_WAYS = ['front', 'left', 'back', 'right'] as const;
 export type HatWay = (typeof HAT_WAYS)[number];
 /** Hats that look the same all the way round have no direction to choose. */
-export const hasFront = (h: Hat) => !['none', 'beanie', 'bowler', 'crown', 'pumpkin'].includes(h);
+export const hasFront = (h: Hat) =>
+  !['none', 'beanie', 'bowler', 'crown', 'top', 'bucket', 'chef', 'halo', 'pumpkin'].includes(h);
 
 /** Western Easter Sunday, by the usual church calendar arithmetic. */
 export function easter(year: number) {

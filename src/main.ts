@@ -4,6 +4,7 @@ import { Sound } from './audio';
 import { type Cast, Hud, type Tag, type Spot } from './hud';
 import { Controls } from './input';
 import { Rig } from './render/camera';
+import { Onlooker } from './render/onlooker';
 import { Effects } from './render/effects';
 import { COLOR, Stage } from './render/scene';
 import { Stickman } from './render/stickman';
@@ -24,7 +25,8 @@ import { worn } from './hats';
 import { hatPictures } from './render/hats';
 import type { Client } from './net/client';
 import { Online } from './net/online';
-import { cleanCode, matchOptions, mapOf, matchRules, type Seated } from './net/protocol';
+import { cleanCode, type MatchOptions, matchOptions, mapOf, matchRules, type Seated } from './net/protocol';
+import { gameOf, lobbyKey } from './games';
 import { Lesson, STEPS } from './lesson';
 import { padMenu, padName } from './pad';
 import { reportCrashes } from './report';
@@ -53,6 +55,7 @@ const sound = new Sound();
 const voice = new Voice(sound);
 const menus = new Menus(overlay, saved, {
   save: () => save(),
+  preview: o => preview(o),
   play: () => void play(),
   range: () => begin('range', FOUNDRY),
   learn: () => learn(),
@@ -131,6 +134,7 @@ tier.lite = software || saved.quality === 'fast';
 const stage = new Stage(),
   fx = new Effects(),
   rig = new Rig(),
+  onlooker = new Onlooker(),
   hud = new Hud(document.querySelector('#hud')!),
   controls = new Controls(canvas),
   perf = new Perf(document.body, renderer);
@@ -291,34 +295,126 @@ const colorOf = (id: number) =>
       ? RIVALS[(id - 1) % RIVALS.length]
       : TEAMS[world.teamOf(id)];
 
-/** Builds a map a candidate at a time, so the menu keeps drawing, then starts the match. */
+const breathe = () => new Promise(r => setTimeout(r));
+/** Builds a map a candidate at a time, so the page keeps drawing. Null if it was called off. */
+async function build(o: MatchOptions, step: (done: number) => void, wanted = () => true) {
+  const { players, teams } = matchRules(o),
+    job = generateSteps((Math.random() * 1e9) | 0, { players, teams: o.mode === 'ffa' ? 0 : teams });
+  for (let s = job.next(); ; s = job.next()) {
+    if (!wanted()) return null;
+    if (s.done) {
+      navFor(s.value);
+      return s.value;
+    }
+    step(s.value);
+    await breathe();
+  }
+}
+
 async function play() {
   const next = saved.mode,
-    { players, teams } = matchRules(saved);
-  const breathe = () => new Promise(r => setTimeout(r));
+    { players } = matchRules(saved);
+  clearTimeout(soon);
+  asked++;
   try {
     const made = mapOf(saved);
-    menus.building(made ? 1 : 0);
+    // The new map behind the menu is the one you get.
+    const seen = !made && fresh?.key === lobbyKey(saved) && !fresh.played ? fresh : null;
+    menus.building(made || seen ? 1 : 0);
     await breathe();
     if (made) {
       if (!isDeep(MAPS[made])) navFor(MAPS[made]);
       return begin(next, MAPS[made], players);
     }
-    const job = generateSteps((Math.random() * 1e9) | 0, { players, teams: next === 'ffa' ? 0 : teams });
-    let step = job.next();
-    while (!step.done) {
-      menus.building(step.value * 0.85);
+    if (!seen) {
+      const arena = await build(saved, k => menus.building(k * 0.85));
+      fresh = { key: lobbyKey(saved), arena: arena!, played: false };
+      menus.building(1);
       await breathe();
-      step = job.next();
     }
-    navFor(step.value);
-    menus.building(1);
-    await breathe();
-    begin(next, step.value, players);
+    fresh!.played = true;
+    begin(next, fresh!.arena, players);
   } catch (e) {
     console.error(e);
     menus.buildFailed();
   }
+}
+
+// ------------------------------------------------------------------ the match behind the menu
+
+/** The last map built on the spot, and the kind of lobby it is for. */
+let fresh: { key: string; arena: Arena; played: boolean } | null = null;
+/** What the match behind the menu is a match of, and whether that is what was asked for or only stands in for it. */
+let staged = matchOptions(saved),
+  settled = false;
+/** Everything about a match that can be seen from outside. Changing how many kills win doesn't restart it. */
+const sight = (o: MatchOptions) => [gameOf(o), mapOf(o), lobbyKey(o), o.skill].join();
+let soon = 0,
+  asked = 0; // goes up with every change of mind, so a map built for an earlier one is dropped
+
+/** Shows this kind of match behind the menu. Flicking through the choices only builds the one you stop at. */
+function preview(o: MatchOptions) {
+  clearTimeout(soon);
+  const mine = ++asked,
+    next = matchOptions(o);
+  if (mode !== 'menu' || (settled && sight(next) === sight(staged))) return;
+  soon = window.setTimeout(() => void restage(next, mine), 140);
+}
+async function restage(o: MatchOptions, mine: number) {
+  try {
+    let arena = mapOf(o) ? MAPS[mapOf(o)!] : fresh?.key === lobbyKey(o) && !fresh.played ? fresh.arena : null;
+    if (!arena) {
+      arena = await build(
+        o,
+        () => {},
+        () => mine === asked && mode === 'menu',
+      );
+      if (!arena) return;
+      fresh = { key: lobbyKey(o), arena, played: false };
+    }
+    if (mine !== asked || mode !== 'menu') return;
+    demo(o, arena);
+    settled = true;
+    if (!calm) canvas.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 320, easing: 'ease-out' });
+  } catch (e) {
+    // The match already on carries on. Play says so if the map really can't be built.
+    console.error(e);
+  }
+}
+/** Bots play it, you included. */
+function demo(o: MatchOptions, arena: Arena) {
+  const seed = (Math.random() * 1e9) | 0,
+    { rules, players } = matchRules(o),
+    styles = dealStyles(players, seed);
+  staged = o;
+  const w = new World(seed, { ...rules, arena });
+  // Nobody is here to get ready.
+  if (w.phase === 'countdown') w.phaseT = Math.min(w.phaseT, 0.8);
+  bots = [];
+  for (let i = 0; i < players; i++) bots.push(new Bot(i, SKILLS[o.skill], seed + i + 1, bots, styles[i]));
+  enter(
+    'menu',
+    w,
+    w.players.map(() => ({ id: -1, name: null, look: null })),
+  );
+}
+/** Back to the menu. Something has to be on at once, so a map still to be built is stood in for. */
+function toMenu(o: MatchOptions = saved) {
+  net = null;
+  chat();
+  asked++;
+  clearTimeout(soon);
+  const now = matchOptions(o),
+    made = mapOf(now);
+  if (made) demo(now, MAPS[made]);
+  else if (fresh?.key === lobbyKey(now)) demo(now, fresh.arena);
+  else {
+    const small = { ...now, map: 'foundry', field: 'made', team: 3 } as const;
+    demo(small, MAPS[mapOf(small)!]);
+  }
+  settled = !!made || (fresh?.key === lobbyKey(now) && !fresh.played);
+  menus.home();
+  layout();
 }
 
 /** Online the server keeps count: what is predicted here is only for show. */
@@ -339,24 +435,21 @@ function bank(won?: boolean) {
 }
 addEventListener('pagehide', () => bank());
 
-function begin(next: Mode, arena: Arena = FOUNDRY, players = 2) {
+function begin(next: 'range' | MatchMode, arena: Arena = FOUNDRY, players = 2) {
+  asked++;
   net = null;
   chat();
   const seed = (Math.random() * 1e9) | 0;
   const w = new World(
     seed,
-    next === 'menu' || next === 'range'
-      ? { rules: next === 'range' ? 'practice' : 'rounds', players, arena }
+    next === 'range'
+      ? { rules: 'practice', players, arena }
       : { ...matchRules({ ...saved, mode: next }).rules, arena },
   );
   bots = [];
   const styles = dealStyles(players, seed);
   for (let i = 0; i < players; i++)
-    bots.push(
-      next === 'range' || (i === 0 && next !== 'menu')
-        ? null
-        : new Bot(i, SKILLS[next === 'menu' ? 'normal' : saved.skill], seed + i + 1, bots, styles[i]),
-    );
+    bots.push(next === 'range' || !i ? null : new Bot(i, SKILLS[saved.skill], seed + i + 1, bots, styles[i]));
   enter(
     next,
     w,
@@ -404,18 +497,13 @@ function enter(next: Mode, w: World, seats: Seated[]) {
   document.body.classList.toggle('in-menu', next === 'menu');
   if (next === 'menu') {
     controls.active = false;
-    menus.home();
+    onlooker.reset();
   } else {
     menus.close();
     capture();
   }
   if (world.rules === 'rounds' && next !== 'menu') hud.banner(fill(S.round, { n: 1 }), roundNote(), 2.6);
-  if (world.comesBack)
-    hud.banner(
-      next === 'ffa' ? S.ffa : world.rules === 'flag' ? S.flagTitle : text(`rules_${world.rules}`),
-      aimOf(),
-      2.6,
-    );
+  if (world.comesBack) hud.banner(text(`game_${world.rules}`), aimOf(), 2.6);
   if (next === 'range') hud.banner(S.range, S.rangeNote, 2.2);
   layout();
 }
@@ -750,7 +838,7 @@ function present(e: Ev) {
     case 'phase':
       if (e.phase === 'countdown') freshRound();
       if (quiet) {
-        if (e.phase === 'matchOver') begin('menu', world.arena);
+        if (e.phase === 'matchOver') demo(staged, world.arena);
         break;
       }
       if (e.phase === 'countdown') hud.banner(fill(S.round, { n: world.round }), roundNote(), 2.6);
@@ -1016,12 +1104,11 @@ function tick(real: number) {
 
   if (mode === 'menu') {
     // High and wide enough to read as a match, leaning towards whoever is fighting.
-    const mid = shown[0].clone().lerp(shown[1], 0.5);
-    mid.lerp(project.set(0, 1, 0), clamp(shown[0].distanceTo(shown[1]) / 40, 0.2, 0.8));
     const { arena } = world;
+    onlooker.update(world, shown, dt);
     // Over the dividing wall rather than through it, and never down a shaft after someone.
-    if (isDeep(arena)) rig.orbit(arena.centre, arena.half * 0.8, 15, 0.07, [], dt);
-    else rig.orbit(mid, clamp(shown[0].distanceTo(shown[1]) * 0.8, 11, 19), 8.5, 0.07, [], dt);
+    if (isDeep(arena)) rig.orbit(arena.centre, arena.half * 0.8, Math.max(15, arena.half), 0.07, [], dt);
+    else rig.orbit(onlooker.at, onlooker.radius, onlooker.radius * 0.62, 0.07, [], dt);
     men[0].setOpacity(1);
   } else if (me.alive) {
     rig.follow(me, shown[0], controls.yaw, controls.pitch, world.boxes, dt);
@@ -1097,7 +1184,7 @@ function tick(real: number) {
         at: by ? (actors ? by.pos : shown[f.by]) : f.pos,
         color: teamColor(team),
         how: by ? 'out' : f.away ? 'down' : 'home',
-        yaw: by ? (f.by || actors ? by.yaw : controls.yaw) : 0,
+        yaw: by ? (f.by || actors || mode === 'menu' ? by.yaw : controls.yaw) : 0,
         // Through a scope your own back isn't there.
         show: !by || (actors ? f.by !== filmBy : f.by !== 0) || rig.scoped < 0.3,
       };
@@ -1139,7 +1226,7 @@ function tick(real: number) {
   stage.render(
     renderer,
     cam,
-    mode === 'menu' ? project.lerpVectors(shown[0], shown[1], 0.5) : eye ? vec(eye.pos) : shown[0],
+    mode === 'menu' ? project.copy(onlooker.at) : eye ? vec(eye.pos) : shown[0],
     fx.light,
   );
   perf.endGpu();
@@ -1561,10 +1648,10 @@ const online = new Online({
     const r = online.room;
     if (r && !net) return menus.room(r, p);
     if (r && p === 'buildFailed') {
-      begin('menu');
+      toMenu();
       return menus.room(r, p);
     }
-    begin('menu');
+    toMenu();
     menus.online('', p);
   },
 });
@@ -1585,7 +1672,7 @@ function goHome() {
   muted.clear();
   menus.leftRoom();
   menus.news('');
-  begin('menu');
+  toMenu();
 }
 function leaveRoom() {
   online.say({ t: 'leave' });
@@ -1594,7 +1681,7 @@ function leaveRoom() {
 }
 function toRoom() {
   const r = online.room;
-  begin('menu');
+  toMenu(r?.options);
   if (r) menus.room(r);
 }
 const menuReport = () => {
@@ -1739,7 +1826,7 @@ addEventListener('resize', layout);
 save();
 // Key names follow the keyboard layout once the browser has told us what it is.
 void readLayout().then(() => hud.setKeys(keyOf));
-begin('menu');
+toMenu();
 const invited = cleanCode(new URLSearchParams(location.search).get('room') ?? '');
 if (invited) menus.online(invited);
 requestAnimationFrame(frame);

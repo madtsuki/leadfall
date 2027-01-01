@@ -48,6 +48,13 @@ export function readOptions(from: unknown, now: MatchOptions): MatchOptions {
   return out as unknown as MatchOptions;
 }
 
+/** What Quick match plays, on top of the usual settings. */
+export const QUICK: Record<MatchMode, Partial<MatchOptions>> = {
+  duel: { mode: 'duel' },
+  ffa: { mode: 'ffa', ffa: 8, kills: 15 },
+  teams: { mode: 'teams', teams: 2, team: 4, goal: 'kills', teamKills: 30 },
+};
+
 /** Whether the floor breaks. That is always played in rounds with one life each, whatever the mode. */
 export const breaks = (s: MatchOptions) => (s.mode === 'duel' ? s.map : s.field) === 'breakfloor';
 /** What a match is played for. */
