@@ -10,7 +10,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { Bot, dealStyles, SKILLS, STYLES } from '../src/ai/bot';
-import { DT, FFA, HZ, LEAD, MELEE, MOVE, TEAM, WEAPON_ORDER, WEAPONS, ZONE } from '../src/sim/config';
+import { DT, FFA, FLAG, HZ, LEAD, MELEE, MOVE, TEAM, WEAPON_ORDER, WEAPONS, ZONE } from '../src/sim/config';
 import { isFree, raycast } from '../src/sim/arena';
 import { generate, measure } from '../src/sim/mapgen';
 import { madeFor, type MapId, MAPS } from '../src/sim/maps';
@@ -38,7 +38,9 @@ for (const skill of ['easy', 'normal', 'hard'] as const) {
   ) => {
     for (const map of maps) rows.push({ name: `${mode} ${map} ${skill}`, map, players, teams, skill, rules });
   };
-  const made = (p: number, t: number) => [...new Set([madeFor(p, t) ?? 'new', 'new'] as const)];
+  const made = (p: number, t: number, flags = false) => [
+    ...new Set([madeFor(p, t, flags) ?? 'new', 'new'] as const),
+  ];
   add('duel', 2, 2, { rules: 'rounds', rounds: 4 }, ['foundry', 'anvil', 'new']);
   for (const p of [4, 6, 8, 10])
     add(`ffa${p}`, p, 0, { rules: 'ffa', target: 10, time: 600, respawn: 5 }, made(p, 0));
@@ -47,7 +49,9 @@ for (const skill of ['easy', 'normal', 'hard'] as const) {
     [2, 3],
     [2, 4],
     [2, 5],
+    [3, 2],
     [3, 3],
+    [3, 5],
     [4, 2],
     [4, 3],
     [4, 5],
@@ -56,6 +60,7 @@ for (const skill of ['easy', 'normal', 'hard'] as const) {
     add(`rounds${size}`, t * n, t, { rules: 'rounds', rounds: 3 }, made(t * n, t));
     add(`kills${size}`, t * n, t, { rules: 'kills', target: 20, time: 600, respawn: 5 }, made(t * n, t));
     add(`point${size}`, t * n, t, { rules: 'point', target: 100, time: 600, respawn: 5 }, made(t * n, t));
+    add(`flag${size}`, t * n, t, { rules: 'flag', target: 3, time: 600, respawn: 5 }, made(t * n, t, true));
   }
 }
 
@@ -143,6 +148,10 @@ function play(r: Row, seed: number): Sums {
         // Sides swap every round, so this is the start, not the team.
         plus(`start_${(e.winner + w.round - 1) % w.teams}`);
       }
+      if (e.t === 'flag') {
+        plus(`f_${e.did}`);
+        if (e.did === 'scored') plus(`ft_${w.teamOf(e.by)}`);
+      }
       if (e.t === 'wall') plus('walls');
       if (e.t === 'forged') plus(`made_${e.weapon}`);
     }
@@ -159,6 +168,11 @@ function play(r: Row, seed: number): Sums {
       plus('zt');
       const inside = new Set(w.players.filter(p => p.alive && w.inZone(p)).map(p => p.team));
       plus(inside.size === 0 ? 'zEmpty' : inside.size > 1 ? 'zFight' : 'zHeld');
+    }
+    if (w.flags.length) {
+      plus('ft');
+      // Two sides holding each other's: neither can score.
+      if (w.flags.every(f => f.away)) plus('fStuck');
     }
     if (t % 12) continue;
     for (const p of w.players) {
@@ -249,6 +263,14 @@ function read(s: Sums, teams: number) {
     out.zFight = per(s.zFight, s.zt);
     out.zEmpty = per(s.zEmpty, s.zt);
   }
+  if (s.ft) {
+    out.taken = per(s.f_taken, m);
+    out.scored = per(s.f_scored, m);
+    out.back = per(s.f_back, m);
+    out.stuck = per(s.fStuck, s.ft);
+    // How much more the best team's place scores than an even share.
+    out.best = Math.max(...[0, 1, 2, 3].map(k => per(s[`ft_${k}`], s.f_scored))) - 1 / teams;
+  }
   if (s.swaps) out.swaps = per(s.swaps, m);
   for (const g of WEAPON_ORDER) {
     out[`k_${g}`] = per(s[`kill_${g}`], kills);
@@ -284,6 +306,11 @@ const SHOWN = [
   'zHeld',
   'zFight',
   'zEmpty',
+  'taken',
+  'scored',
+  'back',
+  'stuck',
+  'best',
   'swaps',
   'k_pistol',
   'k_smg',
@@ -311,6 +338,8 @@ const SHARE = new Set([
   'zHeld',
   'zFight',
   'zEmpty',
+  'stuck',
+  'best',
   'k_pistol',
   'k_smg',
   'k_shotgun',
@@ -394,7 +423,7 @@ async function main() {
 
 /** Changes tuning values for this run only: `WEAPONS.smg.damage=9`. */
 function change(list: string) {
-  const all: Record<string, unknown> = { WEAPONS, MELEE, LEAD, MOVE, ZONE, FFA, TEAM, SKILLS, STYLES };
+  const all: Record<string, unknown> = { WEAPONS, MELEE, LEAD, MOVE, ZONE, FFA, FLAG, TEAM, SKILLS, STYLES };
   for (const one of list.split(',').filter(Boolean)) {
     const [path, v] = one.split('='),
       keys = path.split('.'),

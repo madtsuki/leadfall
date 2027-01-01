@@ -21,13 +21,22 @@ export interface Turn {
   c: number;
   s: number;
 }
-export function turned(x: number, y: number, z: number, hx: number, h: number, hz: number, yaw: number): Box {
+export function turned(
+  x: number,
+  y: number,
+  z: number,
+  hx: number,
+  h: number,
+  hz: number,
+  yaw: number,
+  kind: Box['kind'] = 'wall',
+): Box {
   const c = Math.cos(yaw),
     s = Math.sin(yaw),
     ex = hx * Math.abs(c) + hz * Math.abs(s),
     ez = hx * Math.abs(s) + hz * Math.abs(c);
   return {
-    kind: 'wall',
+    kind,
     min: v3(x - ex, y, z - ez),
     max: v3(x + ex, y + h, z + ez),
     turn: { x, z, hx, hz, c, s },
@@ -90,6 +99,8 @@ export interface Arena {
   tiles?: Box[];
   /** Anyone lower than this is gone. */
   melt?: number;
+  /** Where each team's flag stands. Maps without these have them worked out from the starts. */
+  flags?: V3[];
 }
 /** The ground itself is made to be dug through, not just a patch here and there. */
 export const isDeep = (a: Pick<Arena, 'melt'>) => a.melt !== undefined;

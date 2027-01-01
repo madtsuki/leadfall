@@ -1,6 +1,6 @@
-import { badgeIcon, fallIcon, flameIcon, gunIcon, headIcon } from './badges';
+import { badgeIcon, fallIcon, flagIcon, flameIcon, gunIcon, headIcon } from './badges';
 import type { Badge } from './sim/badges';
-import type { Finish } from './sim/world';
+import type { Finish, FlagDid } from './sim/world';
 import type { Action } from './binds';
 import { isDeep } from './sim/arena';
 import { LEAD, type WeaponId, WEAPONS, WEAPON_ORDER } from './sim/config';
@@ -36,7 +36,9 @@ export interface Spot {
   color: string;
   far: number; // metres
   t: number; // seconds until it moves or opens
+  flag?: 'home' | 'out' | 'down'; // a flag, and how it is
 }
+const SPOTS = 5;
 
 export class Hud {
   private el: Record<string, HTMLElement> = {};
@@ -71,7 +73,7 @@ export class Hud {
       <div class="cues" aria-hidden="true"></div>
       <div class="score"><span></span>${pips('you')}${pips('foe')}<span></span></div>
       <div class="sides"></div>
-      <div class="tally"></div><div class="spots" aria-hidden="true"><div><b></b><span></span></div><div><b></b><span></span></div></div>
+      <div class="tally"></div><div class="spots" aria-hidden="true">${`<div><b>${flagIcon}</b><span></span></div>`.repeat(SPOTS)}</div>
       <ol class="board"></ol><div class="clock"></div>
       <div class="feed" aria-live="off"></div><div class="earned" role="status"></div><div class="tags"></div>
       <div class="grab">${S.clickToAim}</div>
@@ -174,7 +176,7 @@ export class Hud {
       ? w.points
           .map(
             (_, t) =>
-              `<div class="${t ? '' : 'you'}" style="--c:${cast[w.players.find(p => p.team === t)!.id].color}"><span>${S.teamNames[t]}</span><b>0</b><i></i></div>`,
+              `<div class="${t ? '' : 'you'}" style="--c:${cast[w.players.find(p => p.team === t)!.id].color}"><span>${S.teamNames[t]}</span><b>0</b><i></i>${w.flags.length ? flagIcon : ''}</div>`,
           )
           .join('')
       : '';
@@ -204,6 +206,26 @@ export class Hud {
     const way = document.createElement('span');
     way.innerHTML = `${how.run > 1 ? `<em class="${how.run >= 5 ? 'hot' : ''}">${flameIcon}${how.run}</em>` : ''}${how.fall ? fallIcon : gunIcon(how.weapon)}${how.head ? headIcon : ''}`;
     d.append(...(by === of ? [way, names[0]] : [names[0], way, names[1]]));
+    this.feedLine(d);
+  }
+  /** Who did what with whose flag. */
+  flag(did: FlagDid, team: string, by: number) {
+    const d = document.createElement('div');
+    d.className = by === 0 ? 'mine' : '';
+    const way = document.createElement('span');
+    way.className = 'flagged';
+    way.style.setProperty('--c', team);
+    way.innerHTML = `${flagIcon}${S.flagFeed[did]}`;
+    if (by >= 0) {
+      const b = document.createElement('b');
+      b.textContent = this.cast[by].name;
+      b.style.setProperty('--c', this.cast[by].color);
+      d.append(b);
+    }
+    d.append(way);
+    this.feedLine(d);
+  }
+  private feedLine(d: HTMLElement) {
     this.el.feed.prepend(d);
     while (this.el.feed.children.length > 4) this.el.feed.lastChild!.remove();
     setTimeout(() => d.remove(), 5000);
@@ -266,6 +288,9 @@ export class Hud {
       const n = String(Math.floor(w.points[t]));
       if (d.children[1].textContent !== n) d.children[1].textContent = n;
       (d.children[2] as HTMLElement).style.transform = `scaleX(${clamp(w.points[t] / w.target, 0, 1)})`;
+      const f = w.flags[t],
+        how = !f?.away ? '' : f.by < 0 ? 'down' : 'out';
+      if (f && d.getAttribute('data-flag') !== how) d.setAttribute('data-flag', how);
     });
     const z = w.zone,
       lives = w.livesLeft[0];
@@ -277,30 +302,42 @@ export class Hud {
           : z.team < 0
             ? S.pointFree
             : fill(S.pointHeld, { name: S.teamNames[z.team] })
-      : isFinite(lives)
-        ? lives < 0
-          ? S.livesOut
-          : lives
-            ? fill(S.livesLeft, { n: lives + 1 })
-            : S.livesLast
-        : '';
+      : w.flags.length
+        ? this.flagLine(w)
+        : isFinite(lives)
+          ? lives < 0
+            ? S.livesOut
+            : lives
+              ? fill(S.livesLeft, { n: lives + 1 })
+              : S.livesLast
+          : '';
     const line = [clock(w.timeLeft), says].filter(Boolean).join('  \u00b7  ');
     if (this.el.clock.textContent !== line) this.el.clock.textContent = line;
   }
-  /** Marks for the point and the next one. */
+  /** The one thing about the flags that matters most to you now. */
+  private flagLine(w: World) {
+    const own = w.flags[0],
+      mate = w.flags.find(f => f.by >= 0 && w.teamOf(f.by) === 0);
+    if (w.carried(0) >= 0) return own.away ? S.flagWait : S.flagCarry;
+    if (own.by >= 0) return fill(S.flagLost, { name: this.cast[own.by].name });
+    if (own.away) return `${S.flagDown}, ${fill(S.seconds, { n: Math.ceil(own.t) })}`;
+    return mate ? fill(S.flagMate, { name: this.cast[mate.by].name }) : S.flagGo;
+  }
+  /** Marks for the point and the next one, or for every flag. */
   spots(list: Spot[]) {
     [...(this.el.spots.children as HTMLCollectionOf<HTMLElement>)].forEach((d, i) => {
       const s = list[i];
       d.hidden = !s;
       if (!s) return;
-      d.className = s.next ? 'next' : '';
+      d.className = s.flag ? `flag ${s.flag}` : s.next ? 'next' : '';
       d.style.setProperty('--c', s.color);
       d.style.transform = `translate(${s.x.toFixed(1)}px, ${s.y.toFixed(1)}px) translate(-50%, -50%)`;
-      const t = s.next
-        ? fill(S.seconds, { n: Math.ceil(s.t) })
-        : s.far > 0
-          ? fill(S.metres, { n: Math.round(s.far) })
-          : '';
+      const t =
+        s.next || s.flag === 'down'
+          ? fill(S.seconds, { n: Math.ceil(s.t) })
+          : s.far > 0
+            ? fill(S.metres, { n: Math.round(s.far) })
+            : '';
       if (d.children[1].textContent !== t) d.children[1].textContent = t;
     });
   }

@@ -40,14 +40,27 @@ const table = (head: string[], rows: string[]) =>
   `<div class="wide"><table><thead><tr>${head.map(h => `<th scope="col">${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
 const cells = (list: string[]) => list.map(v => `<td>${v}</td>`).join('');
 
-const everyone = (list: Entry[]) =>
-  table(
-    [S.player, S.kills, S.deaths, T.accuracy, T.headshots, T.damage, T.healed, T.collected, T.walls],
+const everyone = (list: Entry[]) => {
+  const flags = list.some(e => e.stats.captures || e.stats.returns);
+  return table(
+    [
+      S.player,
+      S.kills,
+      S.deaths,
+      ...(flags ? [T.captures] : []),
+      T.accuracy,
+      T.headshots,
+      T.damage,
+      T.healed,
+      T.collected,
+      T.walls,
+    ],
     list.map(
       ({ name, color, you, stats: s }) =>
         `<tr ${you ? 'class="you"' : ''}><td><i style="background:${color}"></i>${name}</td>${cells([
           whole(s.kills),
           whole(s.deaths),
+          ...(flags ? [whole(s.captures)] : []),
           accuracy(s),
           whole(s.headshots),
           whole(s.damage),
@@ -57,6 +70,7 @@ const everyone = (list: Entry[]) =>
         ])}</tr>`,
     ),
   );
+};
 
 const guns = (s: Stats) =>
   table(
@@ -100,6 +114,8 @@ const details = (s: Stats) => {
     [T.slides, whole(s.slides)],
     [T.walls, whole(s.walls)],
     ...(s.held ? [[T.held, clock(s.held)] as [string, string]] : []),
+    ...(s.captures ? [[T.captures, whole(s.captures)] as [string, string]] : []),
+    ...(s.returns ? [[T.returns, whole(s.returns)] as [string, string]] : []),
     [T.time, clock(s.time)],
   ])}</div>`;
 };

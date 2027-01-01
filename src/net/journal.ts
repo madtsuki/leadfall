@@ -1,7 +1,7 @@
 import { type Cause, WEAPON_ORDER, type WeaponId } from '../sim/config';
 import type { V3 } from '../sim/math';
 import { BADGES, packBadges, unpackBadges } from '../sim/badges';
-import type { Finish, Phase } from '../sim/world';
+import type { Finish, FlagDid, Phase } from '../sim/world';
 import type { Reader, Writer } from './bits';
 
 /** Where one pellet ended up. */
@@ -40,6 +40,7 @@ export type Entry = { tick: number } & (
   | { t: 'settle'; id: number; pos: V3 }
   | { t: 'dropsGone'; ids: number[] }
   | { t: 'zone'; did: 'open' | 'held' | 'contested'; team: number }
+  | { t: 'flag'; did: FlagDid; team: number; by: number }
   | { t: 'phase'; phase: Phase; winner: number }
   | { t: 'clear' }
   | { t: 'tile'; id: number; hp: number }
@@ -67,9 +68,11 @@ const KINDS = [
   'tile',
   'crumble',
   'swing',
+  'flag',
 ] as const;
 const CAUSES: Cause[] = [...WEAPON_ORDER, 'melee'];
 const DID = ['open', 'held', 'contested'] as const,
+  FLAG_DID = ['taken', 'dropped', 'back', 'scored'] as const,
   PHASES = ['countdown', 'live', 'over', 'matchOver'] as const;
 
 const LOW = 4,
@@ -231,6 +234,11 @@ export function codec(half: number) {
       case 'zone':
         w.u(DID.indexOf(e.did), 2).u(e.team + 1, 5);
         break;
+      case 'flag':
+        w.u(FLAG_DID.indexOf(e.did), 2)
+          .u(e.team, 2)
+          .u(e.by + 1, 5);
+        break;
       case 'phase':
         w.u(PHASES.indexOf(e.phase), 2).u(e.winner + 1, 5);
         break;
@@ -354,6 +362,8 @@ export function codec(half: number) {
         return { tick, t: 'settle', id: r.v(7), pos: rpos(r) };
       case 'zone':
         return { tick, t: 'zone', did: DID[r.u(2)], team: r.u(5) - 1 };
+      case 'flag':
+        return { tick, t: 'flag', did: FLAG_DID[r.u(2)], team: r.u(2), by: r.u(5) - 1 };
       case 'phase':
         return { tick, t: 'phase', phase: PHASES[r.u(2)], winner: r.u(5) - 1 };
       case 'tile':

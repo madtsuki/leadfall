@@ -219,6 +219,11 @@ export const ROUND = { countdown: 3, over: 3.4, winsNeeded: 4 };
 export const TEAM = { kills: 20, points: 100 };
 /** The point lets anyone in after `first` seconds, then moves every `stay`. The next one is shown `ahead` of time. */
 export const ZONE = { radius: 4.2, first: 8, stay: 45, ahead: 10 };
+/**
+ * Capture the flag: reach another team's flag to take it, bring it to your own stand to score. A dropped one goes back
+ * after `back` seconds, or as soon as its own team touches it.
+ */
+export const FLAG = { score: 5, reach: 1.3, back: 20 };
 export const FFA = { kills: 10, time: 600, respawn: 5, safe: 1.2, leftovers: 30 };
 /** Map generation. Targets are read off the hand-made duel arena, then tuned by watching bot matches. */
 export const MAP = {

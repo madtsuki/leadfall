@@ -293,7 +293,7 @@ export class Menus {
         'teams',
         fill(text(`teamsNote_${team}`), {
           sizes: Array(s.teams).fill(s.team).join('v'),
-          n: { rounds: s.teamRounds, kills: s.teamKills, point: s.teamPoints }[team],
+          n: { rounds: s.teamRounds, kills: s.teamKills, point: s.teamPoints, flag: s.teamFlags }[team],
         }),
       );
       side.querySelector('#rules')!.textContent =
@@ -305,7 +305,9 @@ export class Menus {
               : fill(s.lives ? S.rulesLives : S.rulesFfa, { n: s.teamKills, l: s.lives, s: s.teamRespawn })
             : goal === 'point'
               ? fill(S.rulesPoint, { n: s.teamPoints, s: s.stay })
-              : fill(S.rulesRounds, { n: s.mode === 'duel' ? s.rounds : s.teamRounds });
+              : goal === 'flag'
+                ? fill(s.teamFlags === 1 ? S.rulesFlagOne : S.rulesFlag, { n: s.teamFlags, s: s.teamRespawn })
+                : fill(S.rulesRounds, { n: s.mode === 'duel' ? s.rounds : s.teamRounds });
     });
     sync();
     side.addEventListener('change', e => {
@@ -665,6 +667,7 @@ export class Menus {
         pick('teamPoints', S.optTeamPointsNote) +
         pick('stay', S.optStayNote, v => fill(S.seconds, { n: v })) +
         back(),
+      flag: () => pick('teamFlags', S.optTeamFlagsNote) + back(),
     };
     const main = () =>
       pick('mode', '', v => text(`quick_${v}`)) +
@@ -705,7 +708,7 @@ export class Menus {
           }
           room({ [i.name]: valueOf(i) });
           // A different mode has different choices. Keep the keyboard where it was.
-          if (!['mode', 'ffa', 'teams', 'team', 'field'].includes(i.name)) return;
+          if (!['mode', 'goal', 'ffa', 'teams', 'team', 'field'].includes(i.name)) return;
           p.innerHTML = html();
           this.paintField(p, s);
           p.querySelector<HTMLElement>(`[name=${i.name}][value="${i.value}"]`)?.focus();

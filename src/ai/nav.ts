@@ -1,4 +1,4 @@
-import { type Arena, type Box, isFree, liveBoxes, overlaps } from '../sim/arena';
+import { type Arena, type Box, inTurn, isFree, liveBoxes, overlaps } from '../sim/arena';
 import type { Wall } from '../sim/world';
 import { type V3, v3 } from '../sim/math';
 
@@ -52,7 +52,12 @@ export function navGrid(arena: Arena): NavGrid {
         z = -HALF + (iz + 0.5) * CELL;
       const tops = new Set<number>();
       for (const b of ARENA) {
-        if (b.kind !== 'bound' && x > b.min.x && x < b.max.x && z > b.min.z && z < b.max.z) tops.add(b.max.y);
+        if (b.kind === 'bound' || x <= b.min.x || x >= b.max.x || z <= b.min.z || z >= b.max.z) continue;
+        if (b.turn) {
+          const { u, w } = inTurn(b.turn, x, z);
+          if (Math.abs(u) >= b.turn.hx || Math.abs(w) >= b.turn.hz) continue;
+        }
+        tops.add(b.max.y);
       }
       for (const y of tops) {
         if (y > 3.5 || !isFree(ARENA, x, y + 0.46, z, HW, 1.36)) continue;

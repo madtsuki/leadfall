@@ -33,7 +33,8 @@ const SMOOTH = 12;
 /**
  * Players are only told where someone is if they could see them, hear them, or soon might. Otherwise an altered game
  * could show everyone through walls. Running can be heard for `loud` metres, and nobody is hidden within `near`. A few metres are allowed to either
- * side of both bodies, more on a slower connection, so nobody appears late round a corner.
+ * side of both bodies, more on a slower connection, so nobody appears late round a corner. Whoever has a flag is shown to
+ * everyone, so they are never hidden.
  */
 const SIGHT = { near: 12, loud: 26, hold: 48, every: 6 };
 /** Bytes of events in one message, so it still fits in a single packet. */
@@ -549,7 +550,13 @@ export class Host {
       const id = q.id;
       // Out for the round, with nobody on your side to watch: you see everyone.
       const over = !me.alive && w.solo && !w.comesBack;
-      if (over || q.team === me.team || !q.alive || (this.loudUntil[id] ?? 0) > this.tick) {
+      if (
+        over ||
+        q.team === me.team ||
+        !q.alive ||
+        (this.loudUntil[id] ?? 0) > this.tick ||
+        this.world.carried(id) >= 0
+      ) {
         bits |= 1 << id;
         // Time enough for the next look, so they don't blink out in between.
         link.views[id] = Math.max(link.views[id] ?? 0, this.tick + SIGHT.every + STEP);
@@ -743,4 +750,4 @@ export class Host {
     return n <= link.got && !link.sent.has(n);
   }
 }
-const PLAIN = { death: 1, land: 1, forged: 1, dig: 1, pickup: 1, zone: 1, crumble: 1 };
+const PLAIN = { death: 1, land: 1, forged: 1, dig: 1, pickup: 1, zone: 1, flag: 1, crumble: 1 };

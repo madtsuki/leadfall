@@ -83,7 +83,7 @@ describe('generated maps', () => {
 });
 
 describe('hand-made maps', () => {
-  const LAPS: Partial<Record<MapId, 2 | 4>> = {
+  const LAPS: Partial<Record<MapId, 2 | 3 | 4>> = {
     foundry: 2,
     anvil: 2,
     crucible: 4,
@@ -91,6 +91,12 @@ describe('hand-made maps', () => {
     causeway: 2,
     railyard: 2,
     quarry: 4,
+    sluice: 2,
+    drydock: 2,
+    trivet: 3,
+    trefoil: 3,
+    bastion: 4,
+    citadel: 4,
   };
   // Floors that break have tests of their own.
   for (const id of (Object.keys(MAPS) as MapId[]).filter(id => !isDeep(MAPS[id])))
@@ -100,11 +106,12 @@ describe('hand-made maps', () => {
         nav = navFor(a);
       console.log(id, show(a));
       expect(m.reach).toBeGreaterThan(0.995);
-      expect(m.open).toBeGreaterThan(0.8);
+      // A hexagon fills only 65% of the square it is measured in.
+      expect(m.open).toBeGreaterThan(LAPS[id] === 3 ? 0.8 * 0.6495 : 0.8);
       expect(m.long).toBeLessThan(0.13);
       const spots = [...a.spawns, ...(a.open ?? [])].map(s => s.pos),
         from = spots[0];
-      for (const p of [...spots, ...a.scrap]) {
+      for (const p of [...spots, ...a.scrap, ...(a.flags ?? [])]) {
         expect(isFree(a.boxes, p.x, p.y + 0.02, p.z, 0.32, 1.78), `${p.x},${p.y},${p.z}`).toBe(true);
         // Something to stand on, not a drop.
         expect(isFree(a.boxes, p.x, p.y - 0.1, p.z, 0.05, 0.05), `${p.x},${p.y},${p.z}`).toBe(false);
@@ -120,18 +127,41 @@ describe('hand-made maps', () => {
         }
         expect(room, `${c.x},${c.z}`).toBeGreaterThan(11);
       }
-      const half = LAPS[id] === 2;
-      const key = (b: Arena['boxes'][0], turned: boolean) =>
-        (turned
-          ? half
-            ? [-b.max.x, b.min.y, -b.max.z, -b.min.x, b.max.y, -b.min.z]
-            : [-b.max.z, b.min.y, b.min.x, -b.min.z, b.max.y, b.max.x]
-          : [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z]
-        )
-          .map(v => (Math.round(v * 100) / 100 + 0).toFixed(2))
-          .join();
-      const all = new Set(a.boxes.map(b => key(b, false)));
-      for (const b of a.boxes) if (b.kind !== 'bound') expect(all.has(key(b, true))).toBe(true);
+      // Turning the map by one lap gives the same map.
+      const lap = (Math.PI * 2) / LAPS[id]!;
+      const shape = (b: Arena['boxes'][0], by = 0) => {
+        const t = b.turn ?? {
+            x: (b.min.x + b.max.x) / 2,
+            z: (b.min.z + b.max.z) / 2,
+            hx: (b.max.x - b.min.x) / 2,
+            hz: (b.max.z - b.min.z) / 2,
+            c: 1,
+            s: 0,
+          },
+          wide = t.hx >= t.hz,
+          // Which way its long side runs, as an angle with no front or back. A square one has none either way.
+          way =
+            (Math.atan2(t.s, t.c) + (wide ? 0 : Math.PI / 2) + by) * (Math.abs(t.hx - t.hz) < 0.01 ? 4 : 2);
+        return [
+          t.x * Math.cos(by) + t.z * Math.sin(by),
+          t.z * Math.cos(by) - t.x * Math.sin(by),
+          b.min.y,
+          b.max.y,
+          Math.max(t.hx, t.hz),
+          Math.min(t.hx, t.hz),
+          Math.cos(way),
+          Math.sin(way),
+        ];
+      };
+      const all = a.boxes.map(b => shape(b));
+      for (const b of a.boxes) {
+        if (b.kind === 'bound' || b.kind === 'floor') continue;
+        const to = shape(b, lap);
+        expect(
+          all.some(q => q.every((v, i) => Math.abs(v - to[i]) < 0.02)),
+          to.map(v => v.toFixed(1)).join(),
+        ).toBe(true);
+      }
       for (const s of a.spawns)
         for (const q of a.spawns) {
           if (s.team < 0 || q.team <= s.team) continue;

@@ -3,7 +3,7 @@
 A third-person stick-figure shooter where lead is your ammo, your guns, your cover and your healing.
 Against bots or online: duel, free-for-all (4 to 10 players) and teams (2 to 4 teams of 2 to 5). There is a practice range too, and a two-minute guided
 first run on it. Plays with mouse and keyboard or a controller.
-Teams play to survive rounds, for kills (with or without limited lives), or to hold a point that moves. Guns: pistol, SMG, shotgun and sniper.
+Teams play to survive rounds, for kills (with or without limited lives), to hold a point that moves, or to capture each other's flags. Guns: pistol, SMG, shotgun and sniper.
 
 ```bash
 npm install
@@ -110,6 +110,12 @@ It needs a mouse and keyboard or a controller, and a browser with WebGL 2.
 | Causeway   | Two teams, up to 3 each               | A bridge to fight over or run under                            |
 | Railyard   | Two teams of 4 or 5                   | Rows of wagons that make lanes                                 |
 | Quarry     | Three or four teams, up to 12 players | A walled start on each side around a stepped middle            |
+| Sluice     | Flags, 2 teams, up to 3 each          | Two channels split by a wall, each under a ledge               |
+| Drydock    | Flags, 2 teams, 4 or 5 each           | A hull across the middle, flags up on decks                    |
+| Trivet     | Flags, 3 teams, up to 3 each          | A hexagon with a deck between every two stands                 |
+| Trefoil    | Flags, 3 teams, 4 or 5 each           | A bigger hexagon round a six-sided tower                       |
+| Bastion    | Flags, 4 teams, up to 3 each          | A walled stand in every corner                                 |
+| Citadel    | Flags, 4 teams, 4 or 5 each           | A keep in the middle, flags on decks by each wall              |
 | Breakfloor | Any size                              | A floor of blocks that break, split by a steel wall            |
 
 **Breakfloor** is always played in rounds with one life each. The ground is five layers of blocks over a pool of melt. Shot
@@ -186,4 +192,10 @@ Crouching cuts everyone's spread by 30% (`CROUCH_SPREAD`), and the crosshair sho
 - The point scores a second at a time for one team alone on it. With three or four teams it goes to whoever has the most
   people on it, because somebody else nearly always is. Spots come with their turned copies, so over a full round
   no team has the shorter walk (three teams on a square map come close).
+- Flags: touch another team's to take it, and bring it to your own stand while yours is on it to score. Your own, lying
+  where somebody fell, goes back when one of you touches it or after 20 s. Everyone is always told where every flag is,
+  whoever is carrying it, so nobody can sit in a corner with one.
+- Flag maps are in `src/sim/maps.ts`, a small and a big one for each number of teams: Sluice and Drydock (2), Trivet and
+  Trefoil (3), Bastion and Citadel (4). The ones for three teams are hexagons, so every team has the same walk. Maps
+  made on the spot get stands from `standsOf` in `src/sim/world.ts`.
 - Rival colors in `src/main.ts` are tuned to stand out equally against the map. Measure again after changing one, or the map colors.

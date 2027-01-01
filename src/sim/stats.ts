@@ -23,6 +23,8 @@ const COUNTS = [
   'slides',
   'distance', // metres
   'held', // seconds holding the point
+  'captures', // flags brought home
+  'returns', // of your own flag, by touching it
   'time', // seconds alive while the fight is on
 ] as const;
 /** Kept as the best ever, not added up. */

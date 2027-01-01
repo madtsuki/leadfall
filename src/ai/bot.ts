@@ -282,6 +282,10 @@ export class Bot {
   private scanT = 0;
   /** Who it is after. */
   target = -1;
+  /** Whose flag it has its eye on. */
+  private prize = -1;
+  /** Getting somewhere matters more than the fight: it shoots on the way, but doesn't stop. */
+  private run = false;
   private plan: WeaponId = 'smg';
   private unstick = 0;
   private caught = 0;
@@ -546,7 +550,13 @@ export class Bot {
         b => b && b !== this && b.target === q.id && w.players[b.id].alive,
       ).length;
       const seen = this.faces(me, q) && (this.los(w, eye, headOf(q)) || this.los(w, eye, chestOf(q)));
-      const cost = dist(me.pos, q.pos) + crowd * 7 - (seen ? 30 : 0) - (q.id === this.target ? 6 : 0);
+      const cost =
+        dist(me.pos, q.pos) +
+        crowd * 7 -
+        (seen ? 30 : 0) -
+        (q.id === this.target ? 6 : 0) -
+        // Whoever has your flag comes before the rest.
+        (w.flags[me.team]?.by === q.id ? 14 : 0);
       if (cost < low) {
         low = cost;
         best = q;
@@ -566,7 +576,8 @@ export class Bot {
 
   private reset(me: Player) {
     this.life = me.life;
-    this.target = -1;
+    this.target = this.prize = -1;
+    this.run = false;
     this.roam = null;
     this.yaw = me.yaw;
     this.pitch = 0;
@@ -612,9 +623,82 @@ export class Bot {
     return copy(c);
   }
 
+  /** Where the flags want it, and whether that comes before whatever fight it is in. */
+  private errand(w: World, me: Player): { at: V3; run: boolean } {
+    const own = w.flags[me.team],
+      size = w.players.length / w.teams,
+      up = w.players.filter(p => p.team === me.team && p.alive && w.carried(p.id) < 0),
+      to = (p: V3) => dist(me.pos, p),
+      nearest = (p: V3) => up.every(q => q === me || dist(q.pos, p) >= to(p));
+    /** Somewhere else near this place each time it gets there. */
+    const about = (c: V3, r: number) => {
+      if (!this.roam || to(this.roam) < 1.2 || dist(this.roam, c) > r + 3) {
+        this.roam = copy(c);
+        for (let i = 0; i < 12; i++) {
+          const a = this.rand() * Math.PI * 2,
+            far = r * (0.4 + 0.6 * this.rand()),
+            n =
+              this.nav.nodes[this.nav.nearestNode(v3(c.x + Math.cos(a) * far, c.y, c.z + Math.sin(a) * far))];
+          if (!n || dist(n, c) > r + 2 || to(n) < 1.5) continue;
+          this.roam = v3(n.x, n.y, n.z);
+          break;
+        }
+      }
+      return this.roam;
+    };
+    const lies = own.away && own.by < 0;
+    if (w.carried(me.id) >= 0) {
+      if (!own.away) return { at: own.home, run: true };
+      // Nothing counts until your own is back: fetch it if it is close, or stay near the stand.
+      return lies && to(own.pos) < 14
+        ? { at: own.pos, run: true }
+        : { at: about(own.home, 7), run: to(own.home) > 14 };
+    }
+    if (lies && (nearest(own.pos) || to(own.pos) < 9)) return { at: own.pos, run: true };
+    // They take turns staying back, always the same number of them: were it up to each, both sides could all be guarding.
+    const shift = Math.floor(w.time / 40),
+      turn = ((me.id % size) + shift) % size,
+      stays =
+        turn < (size > 4 ? 2 : size > 2 ? 1 : 0) &&
+        w.flags.every((f, t) => t === me.team || to(f.home) > to(own.home));
+    if (own.by >= 0 && (stays || nearest(own.pos) || turn % 2)) return { at: own.pos, run: false };
+    if (stays) {
+      const close = this.known && dist(this.known, own.home) < 15;
+      return { at: close ? this.known! : about(own.home, 8), run: false };
+    }
+    let best = -1,
+      low = Infinity;
+    w.flags.forEach((f, t) => {
+      if (t === me.team || w.players[f.by]?.team === me.team) return;
+      const cost =
+        to(f.pos) + ((me.id + me.life + t) % 3) * 9 + (f.by >= 0 ? 10 : 0) - (t === this.prize ? 12 : 0);
+      if (cost < low) {
+        low = cost;
+        best = t;
+      }
+    });
+    this.prize = best;
+    if (best >= 0) {
+      const f = w.flags[best];
+      return { at: f.pos, run: f.by < 0 && to(f.pos) < 9 };
+    }
+    // One of yours has it. See them home, or get your own back so that it counts.
+    if (own.by >= 0) return { at: own.pos, run: false };
+    const mate = w.players.find(p => p.team === me.team && w.carried(p.id) >= 0);
+    return { at: mate ? about(mate.pos, 5) : own.home, run: false };
+  }
+
   private decide(w: World, me: Player, foe: Player, sees: boolean) {
     const low = me.hp < this.style.heal,
-      canHeal = me.lead >= 15;
+      canHeal = me.lead >= 15,
+      job = w.flags.length ? this.errand(w, me) : null;
+    this.run =
+      !!job?.run && !(canHeal && !sees && this.unseen > 0.8 && me.hp < (this.mode === 'heal' ? 70 : 40));
+    if (this.run) {
+      this.mode = 'hunt';
+      this.goal = job!.at;
+      return;
+    }
     if (low && canHeal && !sees && this.wary > 0 && this.lost <= 0 && this.known) {
       // Nothing between here and there to be shot through: this is as good a place as any.
       if (this.tiles && !this.los(w, v3(this.known.x, this.known.y + 1.62, this.known.z), chestOf(me))) {
@@ -651,7 +735,7 @@ export class Bot {
         (!this.tiles || (Math.abs(p.pos.y - me.pos.y) < 1 && dist(p.pos, me.pos) < 6)),
     );
     const saving = this.style.sniper && !me.owned.has('sniper');
-    if (me.lead < (this.tiles ? 25 : w.zone ? 40 : saving ? 130 : 70) && piles.length) {
+    if (me.lead < (this.tiles ? 25 : w.zone || job ? 40 : saving ? 130 : 70) && piles.length) {
       piles.sort((a, b) => dist(a.pos, me.pos) - dist(b.pos, me.pos));
       this.mode = 'loot';
       this.goal = piles[0].pos;
@@ -659,6 +743,7 @@ export class Bot {
     }
     this.mode = 'hunt';
     if (this.tiles) this.burrow(w, me, foe, this.tiles);
+    else if (job) this.goal = job.at;
     else if (w.zone) {
       // The point decides where to be. Someone close by is still worth turning on.
       const at = w.zoneAt(),
@@ -1270,8 +1355,12 @@ export class Bot {
     let yaw = this.yaw,
       pitch = 0,
       glance = false;
-    const tracking = sees,
-      // Shot at, it leaves the digging and turns to whoever it was.
+    // Running with a flag, only who is near and not behind is worth turning to.
+    const way = this.path[Math.min(this.pathI + 2, this.path.length - 1)],
+      ahead =
+        !way || (way.x - me.pos.x) * (foe.pos.x - me.pos.x) + (way.z - me.pos.z) * (foe.pos.z - me.pos.z) > 0;
+    const tracking = sees && !(this.run && (d > 18 || (!ahead && d > 5)));
+    const // Shot at, it leaves the digging and turns to whoever it was.
       turned = this.wary > 0 && this.lost <= 0 && !!this.known,
       cut = !sees && !turned && !(this.inView && foe.alive) ? this.cut : null;
     if (tracking) {

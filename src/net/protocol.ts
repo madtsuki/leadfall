@@ -6,7 +6,7 @@ import type { WorldOptions } from '../sim/world';
 import type { Start } from './host';
 
 /** Goes up whenever the game and the server would no longer understand each other. */
-export const VERSION = 8;
+export const VERSION = 9;
 /** Marks a packed message among the game's own. Matches are numbered 0 to 14, so no snapshot starts this way. */
 export const PACKED = 0xff;
 /** WebSocket connections each player uses, so a lost packet holds up only some of the traffic. */
@@ -27,6 +27,7 @@ const SHARED = [
   'teamKills',
   'lives',
   'teamPoints',
+  'teamFlags',
   'stay',
   'teamRespawn',
   'teamMinutes',
@@ -66,7 +67,10 @@ export function matchRules(s: MatchOptions): { players: number; teams: number; r
       players,
       teams,
       rounds: m === 'duel' ? s.rounds : s.teamRounds,
-      target: m === 'ffa' ? s.kills : s.goal === 'point' ? s.teamPoints : s.teamKills,
+      target:
+        m === 'ffa'
+          ? s.kills
+          : { point: s.teamPoints, flag: s.teamFlags, kills: s.teamKills, rounds: undefined }[s.goal],
       respawn: m === 'ffa' ? s.respawn : s.teamRespawn,
       time: (m === 'ffa' ? s.minutes : s.teamMinutes) * 60,
       lives: s.lives,
@@ -80,7 +84,7 @@ export function mapOf(s: MatchOptions): MapId | null {
   const { players, teams } = matchRules(s);
   if (breaks(s)) return breakfloorFor(players, s.mode === 'ffa' ? 0 : teams);
   if (s.mode === 'duel') return s.map === 'new' ? null : s.map;
-  return s.field === 'new' ? null : madeFor(players, s.mode === 'ffa' ? 0 : teams);
+  return s.field === 'new' ? null : madeFor(players, s.mode === 'ffa' ? 0 : teams, goalOf(s) === 'flag');
 }
 
 export type Look = Pick<Settings, 'hat' | 'hatColor' | 'hatWay'>;

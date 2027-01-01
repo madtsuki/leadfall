@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { Bot, dealStyles, SKILLS } from '../src/ai/bot';
 import { navFor } from '../src/ai/nav';
-import { DT, ROUND, ZONE } from '../src/sim/config';
+import { DT, FLAG, ROUND, ZONE } from '../src/sim/config';
 import { generate } from '../src/sim/mapgen';
-import { MAPS } from '../src/sim/maps';
+import { madeFor, MAPS } from '../src/sim/maps';
 import { copy, v3 } from '../src/sim/math';
-import { emptyInput, World, type WorldOptions } from '../src/sim/world';
+import { emptyInput, standsOf, World, type WorldOptions } from '../src/sim/world';
 
 const idle = (w: World) => w.step(w.players.map(p => ({ ...emptyInput(), yaw: p.yaw })));
 const arena = generate(3, { players: 4, teams: 2 });
@@ -124,6 +124,125 @@ describe('the point', () => {
   });
 });
 
+describe('flags', () => {
+  const flags = (o: WorldOptions = {}) => {
+    const w = start({ rules: 'flag', target: 2, respawn: 3, arena: MAPS.sluice, ...o });
+    w.pickups = [];
+    return w;
+  };
+  const put = (w: World, id: number, at: { x: number; y: number; z: number }) =>
+    (w.players[id].pos = copy(at));
+  const away = v3(-25, 0, 0),
+    said = (w: World) => w.events.flatMap(e => (e.t === 'flag' ? [`${e.did} ${e.team} ${e.by}`] : []));
+
+  it('taken by touch, brought home for a point, and that is how a match is won', () => {
+    const w = flags();
+    for (const n of [1, 2]) {
+      put(w, 0, w.flags[1].home);
+      idle(w);
+      expect(w.carried(0)).toBe(1);
+      put(w, 0, away);
+      idle(w);
+      expect(w.flags[1].pos.x).toBeCloseTo(away.x, 1);
+      put(w, 0, w.flags[0].home);
+      idle(w);
+      expect(w.points).toEqual([n, 0]);
+      expect(w.flags[1]).toMatchObject({ by: -1, away: false, pos: w.flags[1].home });
+    }
+    expect(w.stats[0].captures).toBe(2);
+    expect(said(w)).toEqual(['taken 1 0', 'scored 1 0', 'taken 1 0', 'scored 1 0']);
+    idle(w);
+    expect(w.phase).toBe('matchOver');
+    expect(w.events.filter(e => e.t === 'phase').at(-1)).toMatchObject({ phase: 'matchOver', winner: 0 });
+  });
+  it('counts only while your own flag is on its stand', () => {
+    const w = flags();
+    put(w, 0, w.flags[1].home);
+    put(w, 2, w.flags[0].home);
+    idle(w);
+    expect([w.carried(0), w.carried(2)]).toEqual([1, 0]);
+    put(w, 2, away);
+    put(w, 0, w.flags[0].home);
+    idle(w);
+    expect(w.points).toEqual([0, 0]);
+    // Whoever has yours goes down. Touching it where it fell brings it back, and then yours counts at once.
+    down(w, 2, 1);
+    expect(w.flags[0]).toMatchObject({ by: -1, away: true });
+    put(w, 1, w.flags[0].pos);
+    idle(w);
+    expect(w.points).toEqual([1, 0]);
+    expect(w.stats[1].returns).toBe(1);
+  });
+  it('a dropped flag can be picked up by the other side, or goes back by itself', () => {
+    const w = flags();
+    put(w, 0, w.flags[1].home);
+    idle(w);
+    put(w, 0, v3(away.x, 3, away.z));
+    down(w, 0, 2);
+    expect(w.flags[1].pos.y).toBeCloseTo(0, 2);
+    put(w, 1, w.flags[1].pos);
+    idle(w);
+    expect(w.carried(1)).toBe(1);
+    down(w, 1, 2);
+    wait(w, FLAG.back - 0.2);
+    expect(w.flags[1].away).toBe(true);
+    wait(w, 0.4);
+    expect(w.flags[1].away).toBe(false);
+    expect(said(w).at(-1)).toBe('back 1 -1');
+  });
+  it('one at a time, and kills are not points', () => {
+    const w = flags({ players: 6, teams: 3, arena: MAPS.trivet });
+    put(w, 0, w.flags[1].home);
+    idle(w);
+    put(w, 0, w.flags[2].home);
+    idle(w);
+    expect(w.carried(0)).toBe(1);
+    expect(w.flags[2].by).toBe(-1);
+    down(w, 3, 0);
+    expect(w.points).toEqual([0, 0, 0]);
+  });
+  it('every lobby has a map, and every team as far to go as the others', () => {
+    const used = new Set<string>();
+    for (const teams of [2, 3, 4])
+      for (const size of [2, 3, 4, 5]) {
+        const id = madeFor(teams * size, teams, true)!,
+          a = MAPS[id],
+          far = a.flags!.map(f => a.flags!.map(g => Math.hypot(f.x - g.x, f.z - g.z)).sort((m, n) => m - n));
+        used.add(id);
+        expect(a.flags!.length).toBe(teams);
+        for (const list of far) list.forEach((d, i) => expect(d).toBeCloseTo(far[0][i], 3));
+        for (let t = 0; t < teams; t++) {
+          const own = a.spawns.filter(s => s.team === t);
+          expect(own.length).toBeGreaterThanOrEqual(size);
+          // Each starts by its own flag.
+          for (const s of own)
+            expect(a.flags!.map(f => Math.hypot(f.x - s.pos.x, f.z - s.pos.z)).sort((m, n) => m - n)[0]).toBe(
+              Math.hypot(a.flags![t].x - s.pos.x, a.flags![t].z - s.pos.z),
+            );
+        }
+      }
+    expect(used.size).toBe(6);
+  });
+  it('maps made on the spot get stands that can be walked to', { timeout: 60000 }, () => {
+    for (const [players, teams] of [
+      [4, 2],
+      [10, 2],
+      [9, 3],
+      [15, 3],
+      [20, 4],
+    ])
+      for (const seed of [2, 8, 21]) {
+        const a = generate(seed, { players, teams }),
+          nav = navFor(a),
+          at = standsOf(a, teams);
+        for (const q of at) {
+          const end = nav.findPath(a.spawns[0].pos, q, []).at(-1)!;
+          expect(Math.hypot(end.x - q.x, end.z - q.z)).toBeLessThan(FLAG.reach - 0.3);
+        }
+      }
+  });
+});
+
 describe('maps for teams', () => {
   for (const [players, teams] of [
     [4, 2],
@@ -172,6 +291,10 @@ describe('bots', () => {
     ['point', 6, 2],
     ['point', 9, 3],
     ['point', 20, 4],
+    ['flag', 4, 2],
+    ['flag', 10, 2],
+    ['flag', 9, 3],
+    ['flag', 20, 4],
   ] as const)
     it(`finish a ${rules} match, ${players} players in ${teams} teams`, { timeout: 120000 }, () => {
       const w = new World(4, { rules, players, teams, time: 0, arena: generate(12, { players, teams }) }),

@@ -1840,6 +1840,80 @@ input[role='switch']:checked {
   background: var(--c);
   transform-origin: 0 0;
 }
+/* A flag on its stand, one on somebody's back, and one lying about. */
+.pennant {
+  width: 14px;
+  height: 16px;
+  fill: var(--c);
+  stroke: var(--c);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+}
+.tally .pennant {
+  order: -1;
+  align-self: center;
+  flex: none;
+  margin-right: -4px;
+  overflow: visible;
+}
+.tally [data-flag='out'] .pennant {
+  fill: none;
+}
+.tally [data-flag='down'] .pennant {
+  rotate: 65deg;
+}
+.feed .flagged {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.feed .pennant {
+  width: 12px;
+  height: 14px;
+}
+.spots .pennant {
+  display: none;
+}
+.spots .flag .pennant {
+  display: block;
+  width: 13px;
+  height: 15px;
+  fill: #fff;
+  stroke: #fff;
+  stroke-width: 1;
+}
+.spots .flag b {
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  rotate: none;
+  border-radius: 50%;
+}
+.spots .home b {
+  scale: 0.8;
+}
+.spots .down .pennant {
+  rotate: 65deg;
+}
+.spots .out b {
+  animation: carried 0.9s ease-in-out infinite alternate;
+}
+@keyframes carried {
+  to {
+    box-shadow:
+      0 0 0 2px var(--ink),
+      0 0 0 7px color-mix(in srgb, var(--c) 45%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spots .out b {
+    animation: none;
+    box-shadow:
+      0 0 0 2px var(--ink),
+      0 0 0 5px color-mix(in srgb, var(--c) 45%, transparent);
+  }
+}
 .spots div {
   --c: #fff;
   position: absolute;

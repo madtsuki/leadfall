@@ -420,9 +420,13 @@ const PHASES = ['countdown', 'live', 'over', 'matchOver'] as const;
 const NEVER = 0x7fffffff;
 /** Moments rather than time left, so a running clock costs nothing to send. */
 const ends = (tick: number, s: number) => (Number.isFinite(s) ? tick + Math.round(s * 120) : NEVER);
+/** Places a flag can lie, to this part of a metre. */
+const LIES = 32;
+/** How many numbers it takes. */
+export const scoreSize = (w: World) => 10 + w.teams * 2 + w.players.length * 4 + w.flags.length * 6;
 export function packScore(w: World, tick: number, back: (id: number) => number) {
   const n = w.players.length,
-    out = new Int32Array(10 + w.teams * 2 + n * 4);
+    out = new Int32Array(scoreSize(w));
   let i = 0;
   out[i++] = PHASES.indexOf(w.phase);
   out[i++] = w.phase === 'live' || w.phase === 'matchOver' ? 0 : ends(tick, w.phaseT);
@@ -444,6 +448,14 @@ export function packScore(w: World, tick: number, back: (id: number) => number) 
     out[i++] = Number.isFinite(w.livesLeft[p]) ? w.livesLeft[p] : NEVER;
     out[i++] = w.players[p].alive ? 0 : ends(tick, back(p));
   }
+  for (const f of w.flags) {
+    // On its stand or on somebody's back, where it is goes without saying.
+    const lies = f.away && f.by < 0;
+    out[i++] = f.by + 1;
+    out[i++] = f.away ? 1 : 0;
+    for (const v of [f.pos.x, f.pos.y, f.pos.z]) out[i++] = lies ? Math.round(v * LIES) : 0;
+    out[i++] = lies ? ends(tick, f.t) : 0;
+  }
   return out;
 }
 export interface Score {
@@ -456,8 +468,9 @@ export interface Score {
   wins: number[];
   points: number[];
   players: { kills: number; deaths: number; lives: number; back: number }[];
+  flags: { by: number; away: boolean; x: number; y: number; z: number; ends: number }[];
 }
-export function readScore(s: Int32Array, teams: number, players: number): Score {
+export function readScore(s: Int32Array, teams: number, players: number, flags: number): Score {
   const end = (v: number) => (v === NEVER ? Infinity : v);
   let i = 10;
   return {
@@ -474,6 +487,14 @@ export function readScore(s: Int32Array, teams: number, players: number): Score 
       deaths: s[i++],
       lives: end(s[i++]),
       back: end(s[i++]),
+    })),
+    flags: Array.from({ length: flags }, () => ({
+      by: s[i++] - 1,
+      away: !!s[i++],
+      x: s[i++] / LIES,
+      y: s[i++] / LIES,
+      z: s[i++] / LIES,
+      ends: s[i++],
     })),
   };
 }

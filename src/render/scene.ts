@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { type Arena, type Box, isDeep } from '../sim/arena';
-import { LEAD, TILE, ZONE } from '../sim/config';
+import { FLAG, LEAD, TILE, ZONE } from '../sim/config';
 import { clamp, type V3 } from '../sim/math';
 import type { World } from '../sim/world';
 import { CASTER, matte, molten, Sunlight, TOWARDS_SUN } from './surface';
@@ -49,11 +49,15 @@ function painted(g: THREE.BufferGeometry, color: number) {
   return g;
 }
 const solid = (b: Box) =>
-  new THREE.BoxGeometry(b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z).translate(
-    (b.min.x + b.max.x) / 2,
-    (b.min.y + b.max.y) / 2,
-    (b.min.z + b.max.z) / 2,
-  );
+  b.turn
+    ? new THREE.BoxGeometry(b.turn.hx * 2, b.max.y - b.min.y, b.turn.hz * 2)
+        .rotateY(Math.atan2(b.turn.s, b.turn.c))
+        .translate(b.turn.x, (b.min.y + b.max.y) / 2, b.turn.z)
+    : new THREE.BoxGeometry(b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z).translate(
+        (b.min.x + b.max.x) / 2,
+        (b.min.y + b.max.y) / 2,
+        (b.min.z + b.max.z) / 2,
+      );
 /** Faces of a box come six numbers each, in the order +x -x +y -y +z -z. */
 function keepFaces(g: THREE.BufferGeometry, faces: number[]) {
   const all = Array.from(g.index!.array);
@@ -147,6 +151,79 @@ export class Floor {
   }
 }
 
+const CLOTH = { long: 1.15, tall: 0.72, top: 2.5 };
+/** One team's flag: a ring and a foot that stay, and a pole with cloth on it that goes wherever the flag does. */
+export interface Banner {
+  home: V3;
+  at: V3;
+  color: number;
+  how: 'home' | 'out' | 'down';
+  yaw: number; // of whoever carries it
+  show: boolean;
+}
+class Standard {
+  readonly stand = new THREE.Group();
+  readonly pole = new THREE.Group();
+  private cloth: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+  private color: THREE.MeshBasicMaterial;
+
+  constructor() {
+    const metal = matte({ color: COLOR.line, roughness: 0.6, metalness: 0.3 });
+    this.color = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.85, depthWrite: false });
+    this.stand.add(
+      new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.42, 0.1, 20).translate(0, 0.05, 0), metal),
+      new THREE.Mesh(
+        new THREE.RingGeometry(FLAG.reach - 0.12, FLAG.reach, 56).rotateX(-Math.PI / 2),
+        this.color,
+      ),
+    );
+    this.stand.children[1].position.y = 0.025;
+    const stick = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.03, 0.03, CLOTH.top + 0.08, 8).translate(0, CLOTH.top / 2 + 0.04, 0),
+      metal,
+    );
+    this.cloth = new THREE.Mesh(
+      new THREE.PlaneGeometry(CLOTH.long, CLOTH.tall, 10, 3).translate(
+        CLOTH.long / 2,
+        CLOTH.top - CLOTH.tall / 2,
+        0,
+      ),
+      matte({ side: THREE.DoubleSide, roughness: 0.9 }) as THREE.MeshStandardMaterial,
+    );
+    this.cloth.frustumCulled = false;
+    for (const m of [stick, this.cloth]) m.layers.enable(CASTER);
+    this.pole.add(stick, this.cloth);
+  }
+  set(b: Banner, t: number) {
+    this.stand.position.set(b.home.x, b.home.y, b.home.z);
+    this.stand.visible = true;
+    this.pole.visible = b.show;
+    this.color.color.setHex(b.color);
+    this.color.opacity = b.how === 'home' ? 0.85 : 0.4;
+    this.cloth.material.color.setHex(b.color);
+    this.pole.rotation.set(0, 0, 0, 'YXZ');
+    this.pole.scale.setScalar(b.how === 'out' ? 0.58 : 1);
+    this.cloth.rotation.y = b.how === 'out' ? -2.1 : 0;
+    this.pole.position.set(b.at.x, b.at.y, b.at.z);
+    if (b.how === 'out') {
+      // Smaller on a back, so it hides neither the carrier nor what they are looking at: leaning out over the left
+      // shoulder with the cloth streaming behind.
+      this.pole.position.x += Math.sin(b.yaw) * 0.24;
+      this.pole.position.z += Math.cos(b.yaw) * 0.24;
+      this.pole.position.y += 0.75;
+      this.pole.rotation.set(0.12, b.yaw, 0.3);
+    } else if (b.how === 'down') this.pole.rotation.set(0, 1, -0.5);
+    const p = this.cloth.geometry.attributes.position,
+      fast = b.how === 'out' ? 9 : 3.2;
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i) / CLOTH.long;
+      p.setZ(i, Math.sin(x * 5.5 - t * fast) * 0.11 * x);
+    }
+    p.needsUpdate = true;
+    this.cloth.geometry.computeVertexNormals();
+  }
+}
+
 export class Stage {
   readonly scene = new THREE.Scene();
   private slugs: THREE.InstancedMesh;
@@ -162,6 +239,7 @@ export class Stage {
   private point = new THREE.Group();
   private floor: Floor | null = null;
   private melt = molten();
+  private standards: Standard[] = [];
   private world = new THREE.Group();
   private arena: Arena | null = null;
   private lines = new THREE.LineBasicMaterial({ color: COLOR.line, transparent: true, opacity: 0.42 });
@@ -283,6 +361,18 @@ export class Stage {
     for (const m of [ring, curtain]) m.material.color.setHex(z.color);
     ring.material.opacity = z.open ? 0.9 : 0.35 + 0.2 * Math.sin(z.t * 5);
     curtain.material.opacity = z.open ? 0.26 : 0.12;
+  }
+
+  flags(list: Banner[], t: number) {
+    while (this.standards.length < list.length) {
+      const s = new Standard();
+      this.standards.push(s);
+      this.scene.add(s.stand, s.pole);
+    }
+    this.standards.forEach((s, i) => {
+      if (list[i]) s.set(list[i], t);
+      else s.stand.visible = s.pole.visible = false;
+    });
   }
 
   private pool(g: THREE.BufferGeometry, m: THREE.Material, count: number) {

@@ -24,6 +24,7 @@ import {
   CRUMBLE,
   DT,
   FFA,
+  FLAG,
   HEADSHOT,
   HEAT,
   LEAD,
@@ -194,7 +195,10 @@ export type Ev =
   | { t: 'tile'; id: number; pos: V3 }
   | { t: 'crumble' }
   | { t: 'zone'; did: 'open' | 'held' | 'contested'; team: number }
+  /** `team` is whose flag it is. `by` is who did it, or -1 when it went back by itself. */
+  | { t: 'flag'; did: FlagDid; team: number; by: number }
   | { t: 'phase'; phase: Phase; winner: number };
+export type FlagDid = 'taken' | 'dropped' | 'back' | 'scored';
 
 export type Phase = 'countdown' | 'live' | 'over' | 'matchOver';
 
@@ -249,7 +253,7 @@ const SOON = 1e-5;
 const over = (b: Box, p: { x: number; z: number }, more = 0) =>
   p.x > b.min.x - more && p.x < b.max.x + more && p.z > b.min.z - more && p.z < b.max.z + more;
 
-export type Rules = 'rounds' | 'ffa' | 'kills' | 'point' | 'practice';
+export type Rules = 'rounds' | 'ffa' | 'kills' | 'point' | 'flag' | 'practice';
 /** The spot to hold: which one, for how long, who scores from it (-1 is nobody). */
 export interface Zone {
   i: number;
@@ -257,6 +261,14 @@ export interface Zone {
   open: boolean;
   team: number;
   contested: boolean;
+}
+/** A team's flag: on its stand, on somebody's back, or lying where they fell. */
+export interface Flag {
+  home: V3;
+  pos: V3;
+  by: number; // who carries it, or -1
+  away: boolean; // not on its stand
+  t: number; // seconds until it goes back by itself, while it lies somewhere
 }
 export interface WorldOptions {
   rules?: Rules;
@@ -274,6 +286,41 @@ export interface WorldOptions {
   /** Seconds the point stays in one place. */
   stay?: number;
   arena?: Arena;
+}
+
+/**
+ * A stand for each team. Where a map doesn't say, it goes a few metres in front of the middle of their start, on the
+ * clearest floor there.
+ */
+export function standsOf(a: Arena, teams: number): V3[] {
+  if (a.flags && a.flags.length >= teams) return a.flags.slice(0, teams);
+  const boxes = liveBoxes(a);
+  return Array.from({ length: teams }, (_, t) => {
+    const own = a.spawns.filter(s => s.team === t),
+      mid = (k: 'x' | 'z') => own.reduce((n, s) => n + s.pos[k], 0) / own.length,
+      x = mid('x'),
+      z = mid('z'),
+      // Inwards, and along the start line.
+      ix = Math.abs(x) > Math.abs(z) ? -Math.sign(x) : 0,
+      iz = ix ? 0 : -Math.sign(z);
+    let best = v3(x, 0, z),
+      top = -Infinity;
+    for (let out = 1; out <= 8; out += 0.5)
+      for (let side = -6; side <= 6; side += 0.5) {
+        const q = v3(x + ix * out + iz * side, 0, z + iz * out - ix * side);
+        if (!isFree(boxes, q.x, 0.01, q.z, 0.9, 1.8)) continue;
+        let room = 0;
+        for (let k = 0; k < 12; k++) {
+          const c = (k / 6) * Math.PI;
+          room += +isFree(boxes, q.x + Math.cos(c) * 1.8, 0.01, q.z + Math.sin(c) * 1.8, 0.35, 1.8);
+        }
+        const score = room - Math.abs(out - 4) * 0.5 - Math.abs(side) * 0.3;
+        if (score <= top) continue;
+        top = score;
+        best = q;
+      }
+    return best;
+  });
 }
 
 /** What online play changes about a world. Offline none of it is set. */
@@ -342,6 +389,8 @@ export class World {
   livesLeft: number[];
   zone: Zone | null = null;
   private stay: number;
+  /** One for each team, when that is what they play for. */
+  flags: Flag[] = [];
   round = 1;
   lastWinner = -1;
   rand: () => number;
@@ -367,11 +416,21 @@ export class World {
     this.teams = this.rules === 'ffa' ? n : (o.teams ?? 2);
     this.winsNeeded = o.rounds ?? ROUND.winsNeeded;
     this.target =
-      o.target ?? { ffa: FFA.kills, kills: TEAM.kills, point: TEAM.points }[this.rules as string] ?? 0;
+      o.target ??
+      { ffa: FFA.kills, kills: TEAM.kills, point: TEAM.points, flag: FLAG.score }[this.rules as string] ??
+      0;
     this.points = Array(this.teams).fill(0);
     this.livesLeft = Array(n).fill(((this.rules === 'kills' && o.lives) || Infinity) - 1);
     this.stay = o.stay ?? ZONE.stay;
     if (this.rules === 'point') this.zone = { i: 0, t: ZONE.first, open: false, team: -1, contested: false };
+    if (this.rules === 'flag')
+      this.flags = standsOf(this.arena, this.teams).map(at => ({
+        home: copy(at),
+        pos: copy(at),
+        by: -1,
+        away: false,
+        t: 0,
+      }));
     this.respawn = o.respawn ?? FFA.respawn;
     this.timeLeft = (o.time ?? FFA.time) || Infinity;
     this.wins = Array(this.teams).fill(0);
@@ -398,7 +457,7 @@ export class World {
   }
   /** You come back after going down, instead of waiting for the next round. */
   get comesBack() {
-    return this.rules === 'ffa' || this.rules === 'kills' || this.rules === 'point';
+    return this.rules !== 'rounds' && this.rules !== 'practice';
   }
   /** Everyone is on their own. */
   get solo() {
@@ -413,6 +472,10 @@ export class World {
     const c = this.zoneAt();
     return Math.hypot(p.pos.x - c.x, p.pos.z - c.z) < r;
   }
+  /** Whose flag this player is carrying, or -1. */
+  carried(id: number) {
+    return this.flags.findIndex(f => f.by === id);
+  }
   teamOf(id: number) {
     return Math.floor((id * this.teams) / this.kills.length);
   }
@@ -423,7 +486,7 @@ export class World {
   /**
    * Starts mid-match are scored, not random: away from enemies and out of their sight, not where someone just died or
    * appeared, but not so far off that you spend the match walking. Teams lean towards their own, but never onto the
-   * point.
+   * point. With flags you come back at your own end, but not on top of the stand.
    */
   private openSpawn(id: number) {
     let best = 0,
@@ -445,6 +508,11 @@ export class World {
       if (mates.length) score -= Math.max(0, Math.min(...mates.map(q => dist(q.pos, s.pos))) - 12) * 6;
       if (this.zone)
         for (const k of this.zone.t < 6 ? [0, 1] : [0]) if (dist(this.zoneAt(k), s.pos) < 13) score -= 500;
+      if (this.flags.length) {
+        const own = dist(this.flags[team].home, s.pos);
+        score -= Math.max(0, own - 9) * 25 + Math.max(0, 4 - own) * 60;
+        if (this.flags.some((f, t) => t !== team && dist(f.home, s.pos) < own)) score -= 4000;
+      }
       for (const f of this.fallen)
         if (dist(f.pos, s.pos) < 9) score -= 300 * clamp(1 - (this.time - f.at) / 7, 0, 1);
       // Somebody built a wall here.
@@ -554,6 +622,7 @@ export class World {
     this.fallen = this.fallen.filter(f => this.time - f.at < 7);
     this.pickups = this.pickups.filter(q => q.pile >= 0 || this.time - q.born < FFA.leftovers);
     if (this.zone) this.stepZone(this.zone, dt);
+    this.stepFlags(dt);
     if (this.rules === 'kills') {
       const left = new Set(this.players.filter(p => p.alive || this.livesLeft[p.id] >= 0).map(p => p.team));
       if (left.size === 1) return this.setPhase('matchOver', 0, [...left][0]);
@@ -596,6 +665,60 @@ export class World {
     if (team < 0) return;
     this.points[team] += dt;
     for (const p of inside) if (p.team === team) this.stats[p.id].held += dt;
+  }
+  /**
+   * Touching another team's flag takes it, one at a time. Yours goes straight back to its stand if you touch it where
+   * it lies. Bringing one home only counts while your own is on its stand.
+   */
+  private stepFlags(dt: number) {
+    const at = (p: Player, q: V3) =>
+      Math.hypot(p.pos.x - q.x, p.pos.z - q.z) < FLAG.reach && Math.abs(p.pos.y - q.y) < 1.9;
+    const say = (did: FlagDid, team: number, by: number) => this.events.push({ t: 'flag', did, team, by });
+    this.flags.forEach((f, team) => {
+      if (f.by >= 0) {
+        f.pos = copy(this.players[f.by].pos);
+        return;
+      }
+      // Two sides reaching it in the same step: its own team has it.
+      const near = this.players.filter(p => p.alive && at(p, f.pos)),
+        own = near.find(p => p.team === team);
+      if (f.away && (own || (f.t -= dt) <= 0)) {
+        this.putBack(f);
+        if (own) this.stats[own.id].returns++;
+        say('back', team, own?.id ?? -1);
+        return;
+      }
+      const taker = near.find(p => p.team !== team && this.carried(p.id) < 0);
+      if (!taker) return;
+      f.by = taker.id;
+      f.away = true;
+      f.pos = copy(taker.pos);
+      say('taken', team, taker.id);
+    });
+    this.flags.forEach((f, team) => {
+      if (f.by < 0) return;
+      const p = this.players[f.by],
+        own = this.flags[p.team];
+      if (own.away || !at(p, own.home)) return;
+      this.points[p.team]++;
+      this.stats[p.id].captures++;
+      this.putBack(f);
+      say('scored', team, p.id);
+    });
+  }
+  private putBack(f: Flag) {
+    Object.assign(f, { pos: copy(f.home), by: -1, away: false, t: 0 });
+  }
+  /** Where a carrier falls the flag stays, on the floor under them. A lead wall there may not last, so it doesn't count. */
+  private dropFlag(p: Player) {
+    const team = this.carried(p.id);
+    if (team < 0) return;
+    const f = this.flags[team],
+      down = raycast(this.arena.boxes, v3(p.pos.x, p.pos.y + 0.5, p.pos.z), v3(0, -1, 0), 20);
+    f.by = -1;
+    f.t = FLAG.back;
+    f.pos = v3(p.pos.x, down ? p.pos.y + 0.5 - down.t : 0, p.pos.z);
+    this.events.push({ t: 'flag', did: 'dropped', team, by: p.id });
   }
   /** Seconds until this player is back. */
   backIn(id: number) {
@@ -1091,7 +1214,8 @@ export class World {
     if (by !== v.id) this.kills[by]++;
     this.deaths[v.id]++;
     if (this.comesBack) {
-      if (this.rules !== 'point') this.points[this.teamOf(by)]++;
+      if (this.rules === 'ffa' || this.rules === 'kills') this.points[this.teamOf(by)]++;
+      this.dropFlag(v);
       this.back[v.id] = --this.livesLeft[v.id] >= 0 ? this.respawn : Infinity;
       this.fallen.push({ pos: copy(v.pos), at: this.time });
       return;

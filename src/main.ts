@@ -410,7 +410,12 @@ function enter(next: Mode, w: World, seats: Seated[]) {
     capture();
   }
   if (world.rules === 'rounds' && next !== 'menu') hud.banner(fill(S.round, { n: 1 }), roundNote(), 2.6);
-  if (world.comesBack) hud.banner(next === 'ffa' ? S.ffa : text(`rules_${world.rules}`), aimOf(), 2.6);
+  if (world.comesBack)
+    hud.banner(
+      next === 'ffa' ? S.ffa : world.rules === 'flag' ? S.flagTitle : text(`rules_${world.rules}`),
+      aimOf(),
+      2.6,
+    );
   if (next === 'range') hud.banner(S.range, S.rangeNote, 2.2);
   layout();
 }
@@ -719,6 +724,29 @@ function present(e: Ev) {
         sound.tick(true);
       } else if (e.did === 'held') sound.held(e.team === 0);
       break;
+    case 'flag': {
+      if (quiet) break;
+      const side = e.by < 0 ? -1 : world.teamOf(e.by);
+      hud.flag(e.did, `#${teamColor(e.team).toString(16).padStart(6, '0')}`, e.by);
+      if (e.did === 'scored') {
+        hud.banner(
+          fill(S.flagScored, { name: S.teamNames[side] }),
+          fill(S.flagScoredNote, { name: cast[e.by].name }),
+          2,
+        );
+        if (world.phase === 'live') sound.sting(side === 0, false);
+      } else if (e.did === 'taken' && e.team === 0) {
+        hud.banner(S.flagTaken, fill(S.flagTakenNote, { name: cast[e.by].name }), 1.8);
+        sound.held(false);
+      } else if (e.did === 'taken' && side === 0) {
+        if (e.by === 0) hud.banner(S.flagYou, world.flags[0].away ? S.flagWait : S.flagCarry, 1.8);
+        sound.held(true);
+      } else if (e.did === 'back' && e.team === 0) {
+        hud.banner(S.flagBack, '', 1.4);
+        sound.tick(true);
+      } else if (e.did === 'dropped' && side === 0) sound.held(false);
+      break;
+    }
     case 'phase':
       if (e.phase === 'countdown') freshRound();
       if (quiet) {
@@ -776,7 +804,8 @@ function splash(at: V3) {
 function unseen(e: Ev) {
   if (e.t === 'zone') {
     if (e.did === 'held') present(e);
-  } else if (e.t === 'phase' || (e.t === 'spawn' && e.p === 0)) {
+  } else if (e.t === 'flag') present(e);
+  else if (e.t === 'phase' || (e.t === 'spawn' && e.p === 0)) {
     endFilm();
     present(e);
   } else if (e.t === 'spawn') men[e.p].reset();
@@ -1059,6 +1088,22 @@ function tick(real: number) {
     dt,
   );
   stage.zone(world.zone && { at: world.zoneAt(), open: world.zone.open, color: zoneColor(), t: world.time });
+  const actors = film && reel && world.flags.length ? reel.players() : null;
+  stage.flags(
+    (actors ? reel!.flags : world.flags).map((f, team) => {
+      const by = f.by < 0 ? null : (actors ?? world.players)[f.by];
+      return {
+        home: f.home,
+        at: by ? (actors ? by.pos : shown[f.by]) : f.pos,
+        color: teamColor(team),
+        how: by ? 'out' : f.away ? 'down' : 'home',
+        yaw: by ? (f.by || actors ? by.yaw : controls.yaw) : 0,
+        // Through a scope your own back isn't there.
+        show: !by || (actors ? f.by !== filmBy : f.by !== 0) || rig.scoped < 0.3,
+      };
+    }),
+    world.time,
+  );
   fx.update(dt);
   loops(me);
   // Hear from your own head, facing where the camera faces. Once you are down, hear from the camera.
@@ -1085,7 +1130,7 @@ function tick(real: number) {
   if (mode !== 'menu') hud.update(world, facing, blocked, focal, rig.scoped, dt);
   if (mode !== 'menu') {
     hud.tags(world, film ? [] : tagged(cam));
-    hud.spots(film || !world.zone || world.phase !== 'live' ? [] : spots(cam));
+    hud.spots(film || world.phase !== 'live' ? [] : world.zone ? spots(cam) : flagSpots(cam));
     hud.emotes(me.alive && !film ? controls.emoting() : null);
     hud.grab(controls.active && !controls.locked && !controls.pad);
   }
@@ -1119,37 +1164,77 @@ function follow(c: Client, real: number) {
   for (const e of events) film ? unseen(e) : present(e);
 }
 
+const teamColor = (t: number) => colorOf(world.players.find(p => p.team === t)!.id);
 /** White while nobody has it, gold while it is fought over, else the color of whoever holds it. */
 const zoneColor = () => {
   const z = world.zone!;
-  return z.contested
-    ? 0xe8a020
-    : z.team < 0
-      ? 0xffffff
-      : colorOf(world.players.find(p => p.team === z.team)!.id);
+  return z.contested ? 0xe8a020 : z.team < 0 ? 0xffffff : teamColor(z.team);
 };
-/** The point, and soon the next one: over it when it is on screen, at the nearest edge when it isn't. */
+/** Where on screen to mark a place: over it, or at the nearest edge when it is out of the picture. */
+function pin(cam: THREE.PerspectiveCamera, at: V3, up: number) {
+  const w = canvas.clientWidth,
+    h = canvas.clientHeight;
+  project.set(at.x, at.y + up, at.z).applyMatrix4(cam.matrixWorldInverse);
+  const behind = project.z > -0.1;
+  if (behind) project.z = -0.1;
+  project.applyMatrix4(cam.projectionMatrix);
+  let x = project.x,
+    y = behind ? -1 : project.y;
+  const edge = Math.max(Math.abs(x) / (1 - 110 / w), Math.abs(y) / 0.72);
+  if (edge > 1) {
+    x /= edge;
+    y /= edge;
+  }
+  return { x: ((x + 1) / 2) * w, y: ((1 - y) / 2) * h };
+}
+/** Every flag but the one on your own back. With one there, your stand is where to go. */
+function flagSpots(cam: THREE.PerspectiveCamera): Spot[] {
+  const me = shown[0],
+    mine = world.carried(0);
+  const list = world.flags.flatMap((f, team): Spot[] => {
+    if (team === mine) return [];
+    const at = f.by < 0 ? f.pos : shown[f.by],
+      far = Math.hypot(at.x - me.x, at.z - me.z);
+    // Close enough to see for yourself.
+    if (far < 5 && !f.away) return [];
+    // Your own people have their name over them already: the mark goes above it, and says no more.
+    const named = f.by > 0 && world.teamOf(f.by) === 0,
+      spot = pin(cam, at, f.by < 0 ? 3 : 2.9);
+    return [
+      {
+        x: spot.x,
+        y: spot.y - (named ? 30 : 0),
+        next: false,
+        color: `#${teamColor(team).toString(16).padStart(6, '0')}`,
+        far: named ? 0 : far,
+        t: f.t,
+        flag: f.by >= 0 ? 'out' : f.away ? 'down' : 'home',
+      },
+    ];
+  });
+  if (mine >= 0 && world.flags[0].away)
+    list.push({
+      ...pin(cam, world.flags[0].home, 1),
+      next: false,
+      color: `#${teamColor(0).toString(16).padStart(6, '0')}`,
+      far: Math.hypot(world.flags[0].home.x - me.x, world.flags[0].home.z - me.z),
+      t: 0,
+    });
+  // Several off the same side: each waits below the last.
+  list.sort((a, b) => a.y - b.y);
+  list.forEach((b, i) => {
+    for (const a of list.slice(0, i)) if (Math.abs(a.x - b.x) < 44 && b.y - a.y < 56) b.y = a.y + 56;
+  });
+  return list;
+}
+/** The point, and soon the next one. */
 function spots(cam: THREE.PerspectiveCamera): Spot[] {
   const z = world.zone!,
-    me = shown[0],
-    w = canvas.clientWidth,
-    h = canvas.clientHeight;
+    me = shown[0];
   const list = (z.open && z.t < ZONE.ahead ? [0, 1] : [0]).map(k => {
     const at = world.zoneAt(k);
-    project.set(at.x, at.y + 2.6, at.z).applyMatrix4(cam.matrixWorldInverse);
-    const behind = project.z > -0.1;
-    if (behind) project.z = -0.1;
-    project.applyMatrix4(cam.projectionMatrix);
-    let x = project.x,
-      y = behind ? -1 : project.y;
-    const edge = Math.max(Math.abs(x) / (1 - 110 / w), Math.abs(y) / 0.72);
-    if (edge > 1) {
-      x /= edge;
-      y /= edge;
-    }
     return {
-      x: ((x + 1) / 2) * w,
-      y: ((1 - y) / 2) * h,
+      ...pin(cam, at, 2.6),
       next: k === 1 || !z.open,
       color: k ? '#ffffff' : `#${zoneColor().toString(16).padStart(6, '0')}`,
       far: Math.max(0, Math.hypot(at.x - me.x, at.z - me.z) - ZONE.radius),
@@ -1300,9 +1385,16 @@ function report(title: string, sub: string): Report {
 const aimOf = () =>
   world.rules === 'rounds'
     ? fill(S.rulesRounds, { n: world.winsNeeded })
-    : fill(world.rules === 'point' ? (world.teams > 2 ? S.pointMostStart : S.pointStart) : S.ffaStart, {
-        n: world.target,
-      });
+    : fill(
+        world.rules === 'point'
+          ? world.teams > 2
+            ? S.pointMostStart
+            : S.pointStart
+          : world.rules === 'flag'
+            ? S.flagStart
+            : S.ffaStart,
+        { n: world.target },
+      );
 const text = (k: string) => (S as unknown as Record<string, string>)[k];
 const score = () =>
   mode === 'teams'

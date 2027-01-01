@@ -1,17 +1,45 @@
-import { type Arena, type Box, FOUNDRY, mk, raycast, type Spawn, tileId } from './arena';
+import { type Arena, type Box, FOUNDRY, mk, raycast, type Spawn, tileId, turned } from './arena';
 import { TILE } from './config';
 import { dirFrom, type V3, v3 } from './math';
 
 /**
  * Maps made by hand, each for one kind of match and lobby size. They are drawn as one piece that is then turned: two
- * copies for two sides, four for everyone for themselves or four teams, so no start is better than another.
+ * copies for two sides, four for everyone for themselves or four teams, so no start is better than another. Maps for
+ * exactly three teams are hexagons, turned by thirds.
  * Heights: 1.2 covers you crouched, 2.4 can be climbed, 3.2 can't.
  */
+const FLAT = Math.cos(Math.PI / 6); // of a hexagon: from the middle to a side, over the middle to a corner
+/** A place turned about the middle, by degrees. */
+function about(x: number, z: number, deg: number): [number, number] {
+  const a = (deg * Math.PI) / 180,
+    c = Math.cos(a),
+    s = Math.sin(a);
+  return [x * c + z * s, z * c - x * s];
+}
+/** A box turned about the middle of the map, by degrees. Ones already turned go on from there. */
+function spin(b: Box, deg: number): Box {
+  if (!deg) return b;
+  const t = b.turn,
+    [x, z] = about(t?.x ?? (b.min.x + b.max.x) / 2, t?.z ?? (b.min.z + b.max.z) / 2, deg),
+    yaw = (t ? Math.atan2(t.s, t.c) : 0) + (deg * Math.PI) / 180;
+  return turned(
+    x,
+    b.min.y,
+    z,
+    t?.hx ?? (b.max.x - b.min.x) / 2,
+    b.max.y - b.min.y,
+    t?.hz ?? (b.max.z - b.min.z) / 2,
+    yaw,
+    b.kind,
+  );
+}
+const fan = (deg: number, ...list: (Box | Box[])[]) => list.flat().map(b => spin(b, deg));
+
 class Sketch {
   boxes: Box[] = [];
   constructor(
     readonly half: number,
-    readonly copies: 2 | 4,
+    readonly copies: 2 | 3 | 4,
   ) {
     const w = half * 2;
     this.boxes.push(
@@ -21,6 +49,11 @@ class Sketch {
       mk('bound', half + 0.5, 0, 0, 1, 6, w),
       mk('bound', -half - 0.5, 0, 0, 1, 6, w),
     );
+    if (copies !== 3) return;
+    // Solid out to the corners of the square, so there is no floor behind the six walls.
+    const deep = half * 0.55,
+      wall = mk('bound', 0, 0, half * FLAT + deep / 2, half * 2, 6, deep);
+    for (let k = 0; k < 6; k++) this.boxes.push(spin(wall, k * 60));
   }
   /** Something in the very middle, which is its own copy. */
   middle(...list: Box[]) {
@@ -30,6 +63,10 @@ class Sketch {
   add(...list: (Box | Box[])[]) {
     for (const b of list.flat())
       for (let k = 0; k < this.copies; k++) {
+        if (this.copies === 3) {
+          this.boxes.push(spin(b, k * 120));
+          continue;
+        }
         const [ax, az] = this.turn(b.min.x, b.min.z, k),
           [bx, bz] = this.turn(b.max.x, b.max.z, k);
         this.boxes.push({
@@ -42,6 +79,7 @@ class Sketch {
   }
   private turn(x: number, z: number, k: number): [number, number] {
     if (this.copies === 2) return k ? [-x, -z] : [x, z];
+    if (this.copies === 3) return about(x, z, k * 120);
     for (; k > 0; k--) [x, z] = [-z, x];
     return [x, z];
   }
@@ -410,7 +448,7 @@ const DEPTH = 2,
   TOP = DEPTH + TILE.tall * TILE.layers,
   WALL = { deep: 2, high: 9 };
 type Cell = [x: number, z: number];
-const turned = ([x, z]: Cell, k: number): Cell => {
+const quarter = ([x, z]: Cell, k: number): Cell => {
   for (; k > 0; k--) [x, z] = [-z + 0, x];
   return [x, z];
 };
@@ -421,7 +459,7 @@ function breakfloor(n: number, cross: boolean, piers: Cell[], crates: Cell[], st
     high = TOP + WALL.high,
     mid = (n - 1) / 2,
     all = (list: Cell[]) =>
-      new Set(list.flatMap(c => (cross ? [0, 1, 2, 3] : [0, 2]).map(k => turned(c, k).join()))),
+      new Set(list.flatMap(c => (cross ? [0, 1, 2, 3] : [0, 2]).map(k => quarter(c, k).join()))),
     steel = all(piers),
     stacked = all(crates),
     boxes = [
@@ -464,7 +502,7 @@ function breakfloor(n: number, cross: boolean, piers: Cell[], crates: Cell[], st
     centre: v3(S * 2, TOP, S * 2),
   };
 }
-const around = (list: Cell[], quarters: number[]) => quarters.map(k => list.map(c => turned(c, k)));
+const around = (list: Cell[], quarters: number[]) => quarters.map(k => list.map(c => quarter(c, k)));
 /** Duels and two against two. */
 const small = () =>
   breakfloor(
@@ -545,6 +583,391 @@ const CORNER: Cell = [10, 10],
   LEFT: Cell = [3, 8],
   RIGHT: Cell = [8, 3];
 
+/** Where a team of up to five lines up, in the lane behind its flag. */
+const line = (z: number) => [
+  [0, z],
+  [-3.2, z],
+  [3.2, z],
+  [-6.4, z],
+  [6.4, z],
+];
+
+/** Flags, two teams of 2 or 3: a wall down the middle splits the map into two channels, each with a ledge over it. */
+function sluice(): Arena {
+  const s = new Sketch(28, 2).middle(tall(0, 0, 1.4, 10)).add(
+    // the stand
+    tall(0, 15, 8, 1),
+    tall(7.5, 20.5, 1, 5),
+    low(-7, 19.5, 1, 3.4),
+    // the ledge on the left, with its stairs on your side
+    deck(-10, 2, 6, 8),
+    stairs(-10, 6, 0, 1),
+    low(-7.2, 0.5, 0.4, 3, 2.4),
+    // the way round it
+    tall(-20, 4, 1, 8),
+    low(-24, 9.5, 3, 1),
+    low(-16.5, 11.5, 2.2, 2.2),
+    tall(-15, 17.5, 5, 1),
+    low(-3.5, 9.5, 2.2, 2.2),
+    // the right channel
+    low(3.4, 6.8, 2.2, 2.2),
+    tall(9.5, 9.5, 7, 1),
+    low(18.5, 6.5, 2.4, 2.4),
+    tall(21, 14, 1, 5),
+    low(14, 16.5, 3, 1),
+    low(-20, 23.5, 2.2, 2.2),
+    low(16, 23.5, 1, 3),
+  );
+  return {
+    half: s.half,
+    boxes: s.boxes,
+    spawns: s.starts(line(25.5), true),
+    flags: s.spots([[0, 19.5]]),
+    open: s.starts([
+      [0, 25.5],
+      [-5, 24.5],
+      [5, 25.5],
+      [-12.5, 23.5],
+      [12, 22.5],
+      [-16, 21],
+      [20, 21.5],
+    ]),
+    points: s.spots([
+      [0, 8.5],
+      [-16, 7],
+      [16, 12],
+    ]),
+    scrap: s.spots([
+      [-3.5, 0],
+      [-10, 0.5, 2.4],
+      [-24, 3],
+      [15, 13],
+      [-10.5, 14.5],
+      [10.5, 20],
+    ]),
+    centre: v3(3.5, 0, 0),
+  };
+}
+
+/** Flags, two teams of 4 or 5: a hull lies across the middle, and each flag stands on a deck of its own. */
+function drydock(): Arena {
+  const s = new Sketch(37, 2).middle(deck(0, 0, 16, 5), mk('block', 0, 2.4, 0, 4, 2.4, 1.4)).add(
+    stairs(-5.5, 2.5, 0, 1),
+    low(3.5, 2.3, 4, 0.4, 2.4),
+    // the stand
+    deck(0, 27, 7, 5),
+    stairs(3.5, 27, 1, 0),
+    stairs(-3.5, 27, -1, 0),
+    low(0, 24.7, 3.4, 0.4, 2.4),
+    tall(-6.5, 20, 7, 1),
+    low(4.5, 20, 4, 1),
+    // left
+    tall(-14.5, 4, 1, 8),
+    low(-20, 2, 3, 1),
+    deck(-27, 8, 7, 7),
+    stairs(-27, 11.5, 0, 1),
+    low(-27, 4.7, 3, 0.4, 2.4),
+    tall(-9.5, 12.5, 1, 7),
+    low(-17, 15, 2.4, 2.4),
+    tall(-18.5, 24, 1, 7),
+    tall(-26, 22.5, 4, 1),
+    low(-12.5, 29.5, 2.2, 2.2),
+    // right
+    low(2.5, 9.5, 2.2, 2.2),
+    tall(9, 13, 1, 6),
+    tall(16.5, 7, 5, 1),
+    tall(17, 16.5, 1, 5),
+    tall(26, 19, 6, 1),
+    low(31, 11, 2.2, 2.2),
+    low(13, 25.5, 1, 3.4),
+    tall(20, 28.5, 1, 5),
+    low(28.5, 28, 2.4, 2.4),
+    low(-31, 30, 2.2, 2.2),
+    // along the edges
+    tall(-11, 34.5, 1, 5),
+    tall(11, 34.5, 1, 5),
+    tall(34, 3, 6, 1),
+    tall(-34.5, 15.5, 5, 1),
+  );
+  return {
+    half: s.half,
+    boxes: s.boxes,
+    spawns: s.starts(line(34), true),
+    flags: s.spots([[0, 27, 2.4]]),
+    open: s.starts([
+      [0, 34],
+      [-8, 33.5],
+      [8, 33.5],
+      [-15, 33],
+      [15.5, 33],
+      [-22.5, 30],
+      [24, 33],
+      [-14, 25.5],
+      [16.5, 23],
+      [-23, 25.5],
+    ]),
+    points: s.spots([
+      [0, 7],
+      [-21.5, 18],
+      [23, 12.5],
+    ]),
+    scrap: s.spots([
+      [-3.5, 0, 2.4],
+      [6, 5.5],
+      [-27, 8, 2.4],
+      [-20.5, 6],
+      [22.5, 23],
+      [13, 10],
+      [-12, 16.5],
+      [0, 22.3],
+      [-24, 28],
+      [32, 5],
+    ]),
+    centre: v3(-3.5, 2.4, 0),
+  };
+}
+
+/** Flags, three teams of 2 or 3: a hexagon. Between every two stands there is a deck over the way from one to the other. */
+function trivet(): Arena {
+  const s = new Sketch(30 / FLAT, 3).add(
+    // round the middle
+    tall(0, 5.5, 5, 1),
+    fan(60, low(0, 7.5, 3, 1)),
+    // the stand
+    tall(0, 17, 7, 1),
+    tall(-7.5, 22, 1, 5),
+    low(7.5, 21.5, 1, 3.4),
+    // between two stands
+    fan(
+      60,
+      deck(0, 21, 8, 5),
+      stairs(4, 21, 1, 0),
+      stairs(-4, 21, -1, 0),
+      low(0, 18.7, 4, 0.4, 2.4),
+      tall(0, 14, 1, 7.4),
+    ),
+    low(0, 11.5, 3, 1),
+    fan(30, tall(0, 14.5, 1, 4.5)),
+    fan(-30, low(0, 15.5, 2.2, 2.2)),
+  );
+  return {
+    half: s.half,
+    boxes: s.boxes,
+    spawns: s.starts(line(27.5), true),
+    flags: s.spots([[0, 21.5]]),
+    open: s.starts([
+      [0, 27.5],
+      [-5.5, 26.5],
+      [5.5, 27],
+      [-11.5, 24],
+      [11.5, 24.5],
+      [-11, 19.5],
+      [11, 19.5],
+    ]),
+    points: [v3(0, 0, 0), ...s.spots([about(0, 26.5, 30)])],
+    scrap: [
+      v3(0, 0, 0),
+      ...s.spots([[0, 14.2], [...about(0, 21, 60), 2.4], about(4.5, 10.5, 60), about(0, 27, 60)]),
+    ],
+    centre: v3(0, 0, 0),
+  };
+}
+
+/** Flags, three teams of 4 or 5: a six-sided tower in the middle, and every flag on a deck. */
+function trefoil(): Arena {
+  const s = new Sketch(38 / FLAT, 3).add(
+    // the tower: three slabs across each other make six sides
+    deck(0, 0, 9, 9 / Math.sqrt(3)),
+    mk('block', 0, 2.4, 0, 2.4, 2.4, 2.4 / Math.sqrt(3)),
+    fan(30, stairs(0, 4.5, 0, 1)),
+    fan(-30, low(0, 4.3, 3, 0.4, 2.4)),
+    // the stand
+    deck(0, 28.5, 7, 5),
+    stairs(3.5, 28.5, 1, 0),
+    stairs(-3.5, 28.5, -1, 0),
+    low(0, 26.2, 3.4, 0.4, 2.4),
+    tall(-4.5, 21.5, 6, 1),
+    low(4.5, 21.5, 4, 1),
+    low(-12.5, 31, 2.2, 2.2),
+    low(12.5, 30.5, 1, 3.4),
+    // in front of it
+    tall(0, 12.5, 7, 1),
+    low(-3, 16.5, 3, 1),
+    fan(22, tall(0, 18, 1, 5)),
+    fan(-22, low(0, 17.5, 2.2, 2.2)),
+    // between two stands
+    fan(
+      60,
+      low(0, 10.5, 4, 1),
+      tall(-2, 16, 6, 1),
+      low(4.5, 20, 2.2, 2.2),
+      tall(-6.5, 23, 1, 8),
+      low(0, 25, 3, 1),
+      tall(6.5, 28, 1, 6),
+      low(-2, 32.5, 2.2, 2.2),
+    ),
+    fan(33, tall(0, 27.5, 5, 1)),
+    fan(-33, low(0, 26, 3, 1)),
+    fan(30, tall(0, 39.5, 1, 7)),
+    fan(-30, tall(0, 39.5, 1, 7)),
+  );
+  return {
+    half: s.half,
+    boxes: s.boxes,
+    spawns: s.starts(line(35.3), true),
+    flags: s.spots([[0, 28.5, 2.4]]),
+    open: s.starts([
+      [0, 35.3],
+      [-8, 34.5],
+      [8, 34.5],
+      [-14.5, 33.5],
+      [14.5, 33.5],
+      [-11, 27],
+      [10.5, 26],
+      [-9.5, 23],
+      [0, 24],
+    ]),
+    points: [v3(0, 2.4, 0), ...s.spots([about(0, 20.5, 60)])],
+    scrap: s.spots([
+      [...about(0, 3.2, 90), 2.4],
+      [0, 9.5],
+      [0, 23.8],
+      about(0, 13, 60),
+      about(0, 29, 60),
+      about(0, 22.5, -33),
+      about(0, 31.5, 33),
+    ]),
+    centre: v3(0, 0, 8),
+  };
+}
+
+/** Flags, four teams of 2 or 3: a walled stand in every corner, and a deck on the way between each two. */
+function bastion(): Arena {
+  const s = new Sketch(34, 4).add(
+    // the square in the middle
+    tall(0, 7, 6, 1),
+    low(7.5, 7.5, 2.2, 2.2),
+    // the corner
+    tall(18.5, 25.3, 1, 6.6),
+    tall(25.3, 18.5, 6.6, 1),
+    low(18, 18, 2.2, 2.2),
+    // between two corners
+    deck(0, 26, 10, 5),
+    stairs(5, 26, 1, 0),
+    stairs(-5, 26, -1, 0),
+    low(0, 23.7, 4, 0.4, 2.4),
+    tall(-4, 32, 1, 4),
+    tall(3, 30, 1, 3),
+    tall(0, 17, 7, 1),
+    low(-7.5, 20, 3, 1),
+    low(9.5, 18.5, 1, 3),
+    low(-3, 12, 3, 1),
+    tall(11, 12.5, 1, 5),
+    tall(-9, 13.5, 5, 1),
+  );
+  return {
+    half: s.half,
+    boxes: s.boxes,
+    spawns: s.starts(
+      [
+        [30.5, 30.5],
+        [26.5, 31.5],
+        [31.5, 26.5],
+        [22.5, 31.5],
+        [31.5, 22.5],
+      ],
+      true,
+    ),
+    flags: s.spots([[24.5, 24.5]]),
+    open: s.starts([
+      [30.5, 30.5],
+      [24, 31.5],
+      [31.5, 24],
+      [21.5, 28],
+      [28, 21.5],
+      [15.5, 31],
+      [31, 15.5],
+    ]),
+    points: s.spots([
+      [0, 0],
+      [14, 20],
+    ]),
+    scrap: s.spots([
+      [0, 3],
+      [0, 26, 2.4],
+      [14.5, 14.5],
+      [0, 20],
+      [13, 29],
+    ]),
+    centre: v3(0, 0, 3),
+  };
+}
+
+/** Flags, four teams of 4 or 5: a keep in the middle, a deck in every corner, and each flag up on its own. */
+function citadel(): Arena {
+  const s = new Sketch(43, 4).middle(deck(0, 0, 9, 9), mk('block', 0, 2.4, 0, 2, 2.4, 2)).add(
+    stairs(2.5, 4.5, 0, 1),
+    low(-2, 4.3, 3.4, 0.4, 2.4),
+    // the stand
+    deck(0, 33, 8, 5),
+    stairs(4, 33, 1, 0),
+    stairs(-4, 33, -1, 0),
+    low(0, 30.7, 4, 0.4, 2.4),
+    tall(-5.5, 25.5, 7, 1),
+    low(5, 26, 4, 1),
+    tall(-12.5, 34, 1, 6),
+    low(12, 33.5, 1, 3.4),
+    // from there to the keep
+    tall(0, 13.5, 8, 1),
+    low(-3.5, 19, 3, 1),
+    low(5, 20, 2.2, 2.2),
+    tall(10.5, 20.5, 1, 6),
+    low(-10.5, 10.5, 2.2, 2.2),
+    tall(-11, 17.5, 5, 1),
+    // the corner
+    deck(22, 22, 8, 8),
+    stairs(18, 23, -1, 0),
+    low(23, 18.2, 3, 0.4, 2.4),
+    tall(33, 27, 6, 1),
+    tall(26, 33.5, 1, 6),
+    low(34.5, 34.5, 2.4, 2.4),
+    low(19, 30, 3, 1),
+    low(30.5, 19, 1, 3),
+    low(18, 38, 2.2, 2.2),
+  );
+  return {
+    half: s.half,
+    boxes: s.boxes,
+    spawns: s.starts(line(40), true),
+    flags: s.spots([[0, 33, 2.4]]),
+    open: s.starts([
+      [0, 40],
+      [-8, 39.5],
+      [8, 39.5],
+      [-16, 39],
+      [14, 39],
+      [-9.5, 29],
+      [9.5, 29],
+      [0, 28.5],
+      [22, 39],
+    ]),
+    points: s.spots([
+      [0, 0, 2.4],
+      [16, 13.5],
+    ]),
+    scrap: s.spots([
+      [2.7, -2.7, 2.4],
+      [22, 22, 2.4],
+      [0, 16.5],
+      [0, 23.5],
+      [15.5, 31],
+      [30, 31],
+      [13, 13],
+    ]),
+    centre: v3(0, 2.4, 2.5),
+  };
+}
+
 /** Coming back with your nose against a wall is no start: face the longest view that isn't away from the middle. */
 function facing(a: Arena): Arena {
   for (const p of a.open ?? a.spawns) {
@@ -573,7 +996,13 @@ export const MAPS = {
   breakfloor: small(),
   breakfloorWide: wide(),
   breakfloorFour: quarters(around([CORNER, [8, 10], [10, 8], [8, 11], [11, 8]], [0, 2, 1, 3])),
-  breakfloorAll: quarters([CORNER, LEFT, RIGHT].flatMap(c => [0, 2, 1, 3].map(k => [turned(c, k)]))),
+  breakfloorAll: quarters([CORNER, LEFT, RIGHT].flatMap(c => [0, 2, 1, 3].map(k => [quarter(c, k)]))),
+  sluice: facing(sluice()),
+  drydock: facing(drydock()),
+  trivet: facing(trivet()),
+  trefoil: facing(trefoil()),
+  bastion: facing(bastion()),
+  citadel: facing(citadel()),
 };
 export type MapId = keyof typeof MAPS;
 /** Its name, if it is one of these. */
@@ -581,8 +1010,15 @@ export const nameOf = (a: Arena) => (Object.keys(MAPS) as MapId[]).find(k => MAP
 /** Breakfloor for a lobby of this size. `teams` is 0 when everyone is on their own. */
 export const breakfloorFor = (players: number, teams: number): MapId =>
   !teams ? 'breakfloorAll' : teams > 2 ? 'breakfloorFour' : players <= 4 ? 'breakfloor' : 'breakfloorWide';
-/** What was made for a lobby of this size. `teams` is 0 when everyone is on their own. Duels choose for themselves. */
-export function madeFor(players: number, teams: number): MapId | null {
+/** What was made for a lobby of this size. `teams` is 0 when everyone is on their own. Duels choose for themselves. Flags
+ * have maps of their own: one for small teams and one for big ones, for every number of teams. */
+export function madeFor(players: number, teams: number, flags = false): MapId | null {
+  if (flags) {
+    const big = players / teams > 3;
+    if (teams === 2) return big ? 'drydock' : 'sluice';
+    if (teams === 3) return big ? 'trefoil' : 'trivet';
+    return big ? 'citadel' : 'bastion';
+  }
   if (!teams) return players <= 6 ? 'crucible' : 'smelter';
   if (teams === 2) return players <= 6 ? 'causeway' : 'railyard';
   return players <= 12 ? 'quarry' : null;

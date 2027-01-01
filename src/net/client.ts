@@ -14,6 +14,7 @@ import {
   readInts,
   readPoses,
   readScore,
+  scoreSize,
   readSelf,
   type Score,
   STEP,
@@ -107,6 +108,8 @@ export class Client {
     this.me = start.you;
     this.seq = this.flushed = this.done = start.seq;
     this.match = start.match;
+    // Your team is shown as team 0, and so is its flag.
+    w.flags = w.flags.map((_, t) => w.flags[this.team(t)]);
     this.luck = start.luck;
     this.nextEntry = start.journal;
     this.code = codec(arena.half);
@@ -262,7 +265,7 @@ export class Client {
     const w = this.world,
       self = readSelf(r, self0 ?? null),
       poses = readPoses(r, base ?? null, n, this.n, w.arena.half),
-      score = readInts(r, base?.score ?? null, 10 + w.teams * 2 + this.n * 4),
+      score = readInts(r, base?.score ?? null, scoreSize(w)),
       frame: Frame = { n, poses, score },
       came: [number, Entry][] = [];
     for (let runs = r.v(2); runs > 0; runs--) {
@@ -288,7 +291,7 @@ export class Client {
       this.mask = d > 32 ? 0 : (d === 32 ? 0 : this.mask << d) | (1 << (d - 1));
       this.newest = n;
       this.done = done;
-      this.latest = readScore(score, w.teams, this.n);
+      this.latest = readScore(score, w.teams, this.n, w.flags.length);
     } else {
       const d = this.newest - n;
       if (d <= 32) this.mask |= 1 << (d - 1);
@@ -428,6 +431,7 @@ export class Client {
         break;
       case 'phase':
       case 'zone':
+      case 'flag':
       case 'slugsGone':
       case 'crumble':
         due = Math.ceil(e.tick / STEP) * STEP;
@@ -521,6 +525,9 @@ export class Client {
       case 'zone':
         say({ t: 'zone', did: e.did, team: e.team < 0 ? -1 : this.team(e.team) });
         return;
+      case 'flag':
+        say({ t: 'flag', did: e.did, team: this.team(e.team), by: e.by < 0 ? -1 : this.local(e.by) });
+        return;
       case 'phase':
         if (e.phase === 'live') this.goLive();
         else {
@@ -594,6 +601,7 @@ export class Client {
     w.time = this.view * DT;
     this.applyScore();
     for (let i = 1; i < this.n; i++) this.pose(w.players[i], dt);
+    for (const f of w.flags) if (f.by >= 0) f.pos = copy(w.players[f.by].pos);
     if (this.wallsMoved) this.setWallsNow();
     this.queue.sort((a, b) => a.due - b.due);
     while (this.queue.length && this.queue[0].due <= this.view) this.show(this.queue.shift()!.e);
@@ -611,7 +619,7 @@ export class Client {
     let f = this.frames[0];
     for (const q of this.frames) if (q.n * STEP <= this.view) f = q;
     const w = this.world,
-      s = readScore(f.score, w.teams, this.n),
+      s = readScore(f.score, w.teams, this.n, w.flags.length),
       at = this.view,
       mine = this.tickOf(this.seq);
     w.phase = s.phase;
@@ -648,6 +656,13 @@ export class Client {
       w.deaths[i] = q.deaths;
       w.livesLeft[i] = q.lives;
       w.back[i] = Math.max(0, (q.back - at) * DT);
+    });
+    s.flags.forEach((q, team) => {
+      const f = w.flags[this.team(team)];
+      f.by = q.by < 0 ? -1 : this.local(q.by);
+      f.away = q.away;
+      f.t = Math.max(0, (q.ends - at) * DT);
+      if (f.by < 0) f.pos = q.away ? v3(q.x, q.y, q.z) : copy(f.home);
     });
   }
 
@@ -706,7 +721,7 @@ export class Client {
   }
   private double: Player | null = null;
   /** Everyone as the server had them at the moment shown, you included, for the replay of how you died. */
-  record(dt: number): Pick<World, 'time' | 'players' | 'walls' | 'tiles'> {
+  record(dt: number): Pick<World, 'time' | 'players' | 'walls' | 'tiles' | 'flags'> {
     const w = this.world,
       got = poseAt(this.frames, this.me, this.view, w.arena.half);
     this.double ??= { ...w.players[0], forge: null, mantle: null };
@@ -716,6 +731,7 @@ export class Client {
       players: [this.double, ...w.players.slice(1)],
       walls: w.walls,
       tiles: w.tiles,
+      flags: w.flags,
     };
   }
   private heardAt = 0;

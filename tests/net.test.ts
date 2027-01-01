@@ -4,6 +4,7 @@ import { readUpload, round, writeUpload } from '../src/net/commands';
 import { codec, type Entry } from '../src/net/journal';
 import { liveBoxes, turned } from '../src/sim/arena';
 import { generate } from '../src/sim/mapgen';
+import { MAPS } from '../src/sim/maps';
 import { rng } from '../src/sim/math';
 import { emptyInput } from '../src/sim/world';
 import { at, Lab, report, type Weather } from './netlab';
@@ -104,6 +105,8 @@ describe('messages', () => {
         { tick: 1002, t: 'phase', phase: 'over', winner: -1 },
         { tick: 1003, t: 'slide', p: 4 },
         { tick: 1003, t: 'swing', p: 7, seq: 900, hit: true, on: null },
+        { tick: 1003, t: 'flag', did: 'back', team: 3, by: -1 },
+        { tick: 1003, t: 'flag', did: 'scored', team: 0, by: 19 },
         {
           tick: 1004,
           t: 'death',
@@ -256,6 +259,54 @@ describe('a match over a network', () => {
     expect(r.downKBs).toBeLessThan(45);
     expect(r.upKBs).toBeLessThan(15);
     expect(at(big, 0.99)).toBeLessThan(1200);
+    agree(lab);
+  }, 60_000);
+});
+
+describe('flags over a network', () => {
+  // The last seat is on the last team, so every number has to be turned round to put them on team 0.
+  test('everyone sees the same flags in the same places, as their own team 0', () => {
+    const lab = new Lab({
+      rules: { rules: 'flag', players: 9, teams: 3, arena: MAPS.trivet, target: 999, time: 0, respawn: 2 },
+      people: [0, 4, 8],
+      skill: 'normal',
+      weather: { delay: 40, jitter: 15, loss: 0.03, kind: 'udp' },
+    });
+    const w = lab.host.world,
+      was: string[] = [];
+    let carried = 0,
+      lying = 0;
+    for (const s of lab.seats) expect(s.client.world.flags[0].home).toEqual(w.flags[w.teamOf(s.id)].home);
+    lab.run(60, i => {
+      const now = w.flags.map(f => (f.by >= 0 ? `${f.by}` : f.away ? 'down' : 'home'));
+      was.push(now.join());
+      if (i < 600 || i % 20) return;
+      for (const s of lab.seats) {
+        const c = s.client,
+          at = was[Math.round(c.view) - 1]?.split(',');
+        // Only while nothing has changed hands for a moment, so rounding of the time shown doesn't matter.
+        if (!at || was.slice(Math.round(c.view) - 5, Math.round(c.view) + 5).some(q => q !== at.join()))
+          continue;
+        c.world.flags.forEach((f, t) => {
+          const real = at[c.team(t)];
+          expect(f.by >= 0 ? `${c.remote(f.by)}` : f.away ? 'down' : 'home').toBe(real);
+          if (f.by > 0) {
+            carried++;
+            // Whoever has one is never hidden.
+            if (c.world.players[f.by].alive) expect(c.world.players[f.by].hidden).toBe(false);
+          }
+          if (real !== 'down') return;
+          lying++;
+          const there = w.flags[c.team(t)];
+          if (there.away && there.by < 0)
+            expect(Math.hypot(f.pos.x - there.pos.x, f.pos.z - there.pos.z)).toBeLessThan(0.1);
+        });
+      }
+    });
+    expect(carried).toBeGreaterThan(20);
+    expect(lying).toBeGreaterThan(0);
+    expect(w.points.reduce((a, b) => a + b)).toBeGreaterThan(0);
+    for (const s of lab.seats) expect(s.events.flag).toBeGreaterThan(3);
     agree(lab);
   }, 60_000);
 });

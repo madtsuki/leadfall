@@ -22,6 +22,9 @@ export const fallIcon =
 export const flameIcon =
   '<svg viewBox="0 0 12 14"><path d="M6.5 0c.6 2.6 4.5 4.300 4.500 8.400A4.900 4.900 0 0 1 6 13.800 4.900 4.900 0 0 1 1 8.700C1 6.400 2.600 5.200 3 3.500c1 .5 1.500 1.300 1.700 2.200C6 4.400 6.700 2.300 6.500 0z"/></svg>';
 
+export const flagIcon =
+  '<svg class="pennant" viewBox="0 0 14 16"><path d="M2 1h1.800v1L13 5.800 3.800 9.800V16H2z"/></svg>';
+
 const bullets = (n: number) =>
   Array.from({ length: n }, (_, i) => {
     const x = 20 + (i - (n - 1) / 2) * 6;
