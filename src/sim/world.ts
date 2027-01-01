@@ -1,5 +1,6 @@
 import { type Badge, badgesFor, BURST } from './badges';
 import {
+  facing,
   type Arena,
   type Box,
   FOUNDRY,
@@ -281,6 +282,8 @@ export class World {
   deaths: number[];
   /** By player, for the whole match. */
   stats: Stats[];
+  /** Each player's last hit: who by, when, and which way the shot was going. */
+  struck: ({ by: number; at: number; dir: V3 } | null)[];
   private streak: number[];
   private burst: { n: number; at: number }[];
   private nemesis: number[];
@@ -329,6 +332,7 @@ export class World {
     this.kills = Array(n).fill(0);
     this.deaths = Array(n).fill(0);
     this.streak = Array(n).fill(0);
+    this.struck = Array(n).fill(null);
     this.burst = Array.from({ length: n }, () => ({ n: 0, at: -99 }));
     this.nemesis = Array(n).fill(-1);
     this.stats = Array.from({ length: n }, newStats);
@@ -609,8 +613,8 @@ export class World {
         ] as const)
       : ([[a, -1]] as const)) {
       const vel = copy(p.vel);
-      this.moveAxis(p, 'x', x * push * s, false);
-      this.moveAxis(p, 'z', z * push * s, false);
+      this.moveAxis(p, 'x', x * push * s, 0);
+      this.moveAxis(p, 'z', z * push * s, 0);
       p.vel = vel;
     }
   }
@@ -640,7 +644,7 @@ export class World {
     if (p.infiniteLead) p.lead = 999;
 
     this.stepActions(p, inp, dt, frozen);
-    if (p.mantle) this.stepMantle(p, dt);
+    if (p.mantle) this.stepMantle(p, inp, dt);
     else this.stepMove(p, inp, dt, frozen);
   }
 
@@ -886,6 +890,7 @@ export class World {
     }
     const took = Math.min(dmg, v.hp);
     this.stats[v.id].taken += took;
+    this.struck[v.id] = { by, at: this.time, dir };
     v.hp -= dmg;
     v.vel.x += dir.x * push * 0.5;
     v.vel.z += dir.z * push * 0.5;
@@ -1240,6 +1245,11 @@ export class World {
         p.vel.x *= cap / n;
         p.vel.z *= cap / n;
       }
+    } else if (hs > 0 && hs <= MOVE.sprint + 0.1) {
+      // Only running speed: a shotgun jump or a slide off a ledge still carries you.
+      const k = Math.max(0, 1 - (MOVE.airBrake * dt) / hs);
+      p.vel.x *= k;
+      p.vel.z *= k;
     }
 
     // Jump, with buffering and coyote time.
@@ -1266,8 +1276,10 @@ export class World {
     if (!p.grounded && wishing && !jumped && p.vel.y < 6.5 && this.tryMantle(p, wx, wz)) return;
 
     const wasGrounded = p.grounded;
-    this.moveAxis(p, 'x', p.vel.x * dt, wasGrounded);
-    this.moveAxis(p, 'z', p.vel.z * dt, wasGrounded);
+    // Landing with your toes just under an edge still counts as landing on it.
+    const step = wasGrounded ? MOVE.step : p.vel.y <= 0 ? MOVE.mantleMin : 0;
+    this.moveAxis(p, 'x', p.vel.x * dt, step);
+    this.moveAxis(p, 'z', p.vel.z * dt, step);
 
     const fall = p.vel.y;
     let ny = p.pos.y + p.vel.y * dt;
@@ -1317,14 +1329,14 @@ export class World {
     return best;
   }
 
-  private moveAxis(p: Player, k: 'x' | 'z', d: number, canStep: boolean) {
+  private moveAxis(p: Player, k: 'x' | 'z', d: number, step: number) {
     if (!d) return;
     const hw = MOVE.halfWidth;
     p.pos[k] += d;
     for (const b of near(this.boxes, p.pos.x, p.pos.z)) {
       if (!overlaps(b, p.pos.x, p.pos.y, p.pos.z, hw, p.height)) continue;
       const rise = b.max.y - p.pos.y;
-      if (canStep && rise <= MOVE.step && this.free(p, p.pos.x, b.max.y, p.pos.z, p.height)) {
+      if (rise <= step && this.free(p, p.pos.x, b.max.y, p.pos.z, p.height)) {
         p.pos.y = b.max.y;
         continue;
       }
@@ -1359,16 +1371,28 @@ export class World {
     p.vel.z -= nz * into;
   }
 
+  /**
+   * Climbing is for going up: on its own it only happens above where you jumped from, onto something higher still.
+   * On the way down you fall past ledges, unless you press jump in the air to catch one.
+   */
   private tryMantle(p: Player, wx: number, wz: number): boolean {
+    const grab = p.jumpHeld && MOVE.jumpBuffer - p.jumpBuf < p.airTime;
+    if (!grab && p.pos.y <= p.stoodAt) return false;
     const l = Math.hypot(wx, wz),
       dx = wx / l,
       dz = wz / l,
       hw = MOVE.halfWidth;
     const nx = p.pos.x + dx * 0.2,
       nz = p.pos.z + dz * 0.2;
-    let top = -Infinity;
-    for (const b of near(this.boxes, p.pos.x, p.pos.z))
-      if (overlaps(b, nx, p.pos.y + 0.1, nz, hw, p.height)) top = Math.max(top, b.max.y);
+    let top = -Infinity,
+      square = 0;
+    for (const b of near(this.boxes, p.pos.x, p.pos.z)) {
+      if (b.max.y < top || !overlaps(b, nx, p.pos.y + 0.1, nz, hw, p.height)) continue;
+      const at = facing(b, p.pos.x, p.pos.z, dx, dz);
+      square = b.max.y > top ? at : Math.max(square, at);
+      top = b.max.y;
+    }
+    if (square < MOVE.mantleFacing || (!grab && top - p.stoodAt < MOVE.mantleMin)) return false;
     const rise = top - p.pos.y;
     if (rise < MOVE.mantleMin || rise > MOVE.mantleMax) return false;
     if (top - p.stoodAt > MOVE.climb && rise > MOVE.mantleFree) return false;
@@ -1383,12 +1407,17 @@ export class World {
     const dur = (0.2 + rise * 0.13) * (rise < 1.3 ? 1 - 0.3 * clamp(speed / MOVE.sprint, 0, 1) : 1);
     p.mantle = { t: 0, dur, from: copy(p.pos), to, dir: v3(dx, 0, dz), speed };
     p.sliding = false;
+    p.jumpBuf = 0;
     this.events.push({ t: 'mantle', p: p.id });
     return true;
   }
 
-  private stepMantle(p: Player, dt: number) {
+  private stepMantle(p: Player, inp: Input, dt: number) {
     const m = p.mantle!;
+    // Press jump during a climb and you leave the top with one.
+    if (inp.jump && !p.jumpHeld) p.jumpBuf = MOVE.jumpBuffer;
+    p.jumpHeld = inp.jump;
+    p.jumpBuf -= dt;
     m.t = Math.min(1, m.t + dt / m.dur);
     const up = 1 - (1 - Math.min(1, m.t / 0.75)) ** 2;
     const fwd = clamp((m.t - 0.35) / 0.65, 0, 1) ** 1.5;
@@ -1402,7 +1431,11 @@ export class World {
     p.mantle = null;
     p.grounded = true;
     p.airTime = 0;
-    const out = clamp(m.speed * 0.95, 4.5, MOVE.sprint);
+    // Run on if you are still pushing that way. Otherwise stop on top rather than being thrown off the far side.
+    const on =
+      (Math.cos(p.yaw) * inp.mx - Math.sin(p.yaw) * inp.mz) * m.dir.x -
+      (Math.sin(p.yaw) * inp.mx + Math.cos(p.yaw) * inp.mz) * m.dir.z;
+    const out = on > 0.2 ? clamp(m.speed * 0.95, 4.5, MOVE.sprint) : 0;
     p.vel = v3(m.dir.x * out, 0, m.dir.z * out);
     if (!this.free(p, p.pos.x, p.pos.y, p.pos.z, p.height)) p.height = MOVE.crouch;
   }

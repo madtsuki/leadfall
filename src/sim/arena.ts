@@ -44,6 +44,23 @@ function meets(t: Turn, x: number, z: number, hw: number, eps: number) {
   const d = depth(t, x, z, hw);
   return d.du > eps && d.dw > eps;
 }
+/** How squarely a push points at the side of a box you are next to: 1 is straight at it, 0 is along it. */
+export function facing(b: Box, x: number, z: number, dx: number, dz: number) {
+  const t = b.turn ?? {
+      x: (b.min.x + b.max.x) / 2,
+      z: (b.min.z + b.max.z) / 2,
+      c: 1,
+      s: 0,
+      hx: (b.max.x - b.min.x) / 2,
+      hz: (b.max.z - b.min.z) / 2,
+    },
+    { u, w } = inTurn(t, x, z),
+    out = Math.abs(u) - t.hx - (Math.abs(w) - t.hz),
+    byU = -Math.sign(u) * (dx * t.c - dz * t.s),
+    byW = -Math.sign(w) * (dx * t.s + dz * t.c);
+  // At a corner either side will do.
+  return Math.abs(out) < 0.05 ? Math.max(byU, byW) : out > 0 ? byU : byW;
+}
 
 export interface Spawn {
   pos: V3;

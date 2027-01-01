@@ -86,7 +86,7 @@ const seg = (
   )
     .map(
       v =>
-        `<label><input type="radio" name="${id}" value="${v}" ${v === now ? 'checked' : ''}><span>${name(v)}</span></label>`,
+        `<label><input type="radio" name="${id}" value="${v}" ${v === now ? 'checked' : ''}><span data-name="${name(v)}">${name(v)}</span></label>`,
     )
     .join('')}</div></fieldset>`;
 /** Numbers come back as numbers, 0 included. */
@@ -190,7 +190,16 @@ export class Menus {
 
   /** The map made for a lobby like this, by name. */
   private field = (v: string | number, s: MatchOptions) =>
-    text(`map_${v === 'made' ? mapOf({ ...s, field: 'made' }) : v}`);
+    text(`map_${v === 'made' ? (mapOf({ ...s, field: 'made' }) ?? 'none') : v}`);
+  /** The biggest lobbies have no map made for them. The row stays, so nothing below it moves, and shows what you get. */
+  private paintField(root: HTMLElement, s: MatchOptions) {
+    const [made, fresh] = root.querySelectorAll<HTMLInputElement>('[name=field]');
+    if (!made) return;
+    made.disabled = !mapOf({ ...s, field: 'made' });
+    const tag = made.nextElementSibling as HTMLElement;
+    tag.textContent = tag.dataset.name = this.field('made', s);
+    (made.disabled || s.field === 'new' ? fresh : made).checked = true;
+  }
 
   /** Set when the browser is drawing without the graphics card. */
   software = false;
@@ -198,10 +207,10 @@ export class Menus {
   home() {
     const s = this.saved;
     const side = this.show(
-      `<main class="side">
+      // What every mode has comes first and stays put. What only some have goes under it, into empty space.
+      `<main class="side home">
         <header><h1>${S.title}</h1><p>${S.tagline}</p></header>
-        ${!s.taught && !this.on.career().matches && !this.fingers ? `<section class="intro"><div><b>${S.learnTitle}</b><p>${S.learnNote}</p></div><button class="btn dark" id="learn" type="button">${S.learnGo}</button><button class="btn quiet" id="later" type="button">${S.learnNo}</button></section>` : ''}
-        <form>
+        <form id="setup">
           <fieldset class="modes"><legend class="unseen">${S.mode}</legend>${CHOICES.mode
             .map(
               m =>
@@ -210,17 +219,20 @@ export class Menus {
             .join('')}</fieldset>
           ${seg('map', S.map, v => text(`map_${v}`), s.map, 'data-for="duel"')}
           ${seg('field', S.map, v => this.field(v, s), s.field, 'data-for="made"')}
+          ${seg('skill', S.skill, v => text(String(v)), s.skill)}
+          <div class="row"><span id="rulesOf">${S.rules}</span><button class="btn quiet rules" id="rules" type="button" aria-describedby="rulesOf"></button></div>
           ${seg('ffa', S.players, String, s.ffa, 'data-for="ffa"')}
           ${seg('goal', S.goal, v => text(`goal_${v}`), s.goal, 'data-for="teams"')}
           ${seg('teams', S.teamCount, String, s.teams, 'data-for="teams"')}
           ${seg('team', S.teamSize, String, s.team, 'data-for="teams"')}
-          ${seg('skill', S.skill, v => text(String(v)), s.skill)}
-          <div class="row"><span id="rulesOf">${S.rules}</span><button class="btn quiet rules" id="rules" type="button" aria-describedby="rulesOf"></button></div>
-          <div class="plays"><button class="btn main play" type="submit"><i></i><span>${S.play}</span></button><button class="btn dark" type="button" id="online">${S.playOnline}</button></div>
-          <p class="problem" role="alert"></p>
         </form>
-        ${this.software ? notice() : ''}
-        <nav><button class="btn" id="range">${S.range}</button><button class="btn" id="stats">${S.stats}</button><button class="btn" id="settings">${S.settings}</button></nav>
+        <div class="foot">
+          ${!s.taught && !this.on.career().matches && !this.fingers ? `<section class="intro"><div><b>${S.learnTitle}</b><p>${S.learnNote}</p></div><button class="btn dark" id="learn" type="button">${S.learnGo}</button><button class="btn quiet" id="later" type="button">${S.learnNo}</button></section>` : ''}
+          ${this.software ? notice() : ''}
+          <p class="problem" role="alert"></p>
+          <div class="plays"><button class="btn main play" type="submit" form="setup"><i></i><span>${S.play}</span></button><button class="btn dark" type="button" id="online">${S.playOnline}</button></div>
+          <nav><button class="btn" id="range">${S.range}</button><button class="btn" id="stats">${S.stats}</button><button class="btn" id="settings">${S.settings}</button></nav>
+        </div>
       </main>`,
       '.play',
       {
@@ -251,14 +263,8 @@ export class Menus {
     const sync = (this.sync = () => {
       side
         .querySelectorAll<HTMLElement>('[data-for]')
-        .forEach(
-          r =>
-            (r.hidden =
-              r.dataset.for === 'made'
-                ? s.mode === 'duel' || !mapOf({ ...s, field: 'made' })
-                : r.dataset.for !== s.mode),
-        );
-      side.querySelector('[name=field][value=made] + span')!.textContent = this.field('made', s);
+        .forEach(r => (r.hidden = r.dataset.for === 'made' ? s.mode === 'duel' : r.dataset.for !== s.mode));
+      this.paintField(side, s);
       say('duel', fill(S.duelNote, { n: s.rounds }));
       say('ffa', fill(S.ffaNote, { n: s.kills }));
       say(
@@ -419,11 +425,13 @@ export class Menus {
       ? Array.from({ length: teams }, (_, t) => {
           const here = r.players.filter(p => p.team === t),
             can = t !== me.team && here.length < each && r.phase === 'lobby';
-          return `<div class="squad" style="--c:var(--team${as(t)})"><h3>${S.teamNames[as(t)]}<small>${here.length}/${each}</small>${
+          return `<div class="squad" style="--c:var(--team${as(t)});--seats:${Math.min(each, 7 - teams - (teams > 2 ? 2 : 0))}"><h3>${S.teamNames[as(t)]}<small>${here.length}/${each}</small>${
             can ? `<button class="btn quiet" id="team${t}" type="button">${S.moveHere}</button>` : ''
           }</h3><ul>${here.map(line).join('')}</ul></div>`;
         }).join('')
       : `<ul class="all">${r.players.map(line).join('')}</ul>`;
+    // Redrawn whenever anyone comes or goes, which must not scroll it back to the top.
+    const scrolled = side.querySelector('.who')?.scrollTop ?? 0;
     side.innerHTML = `
       <header><h2>${r.open ? S.openRoom : fill(S.room, { code: `<b>${r.code}</b>` })}</h2><p>${
         r.open ? S.onlineNote : mine ? S.roomNote : fill(S.roomNoteGuest, { name: host?.name ?? '' })
@@ -431,6 +439,7 @@ export class Menus {
       ${r.open ? '' : `<button class="btn" id="copy" type="button" aria-live="polite">${this.framed ? S.copyCode : S.copyLink}</button>`}
       <div class="who">${list}<p>${left > 1 ? fill(S.botsFill.many, { n: left }) : left ? S.botsFill.one : S.botsFill.none}</p></div>
       <div class="stack">
+        <p class="problem" role="alert"></p>
         <div class="row"><span id="matchOf">${S.matchSettings}</span>${
           mine && !r.open && r.phase === 'lobby'
             ? `<button class="btn quiet rules" id="match" type="button" aria-describedby="matchOf">${this.summary(r.options)}</button>`
@@ -449,9 +458,9 @@ export class Menus {
                       : fill(S.waitingHost, { name: host?.name ?? '' })
               }</p>`
         }
-        <p class="problem" role="alert"></p>
         <div class="pair"><button class="btn" id="settings" type="button">${S.settings}</button><button class="btn" id="leave" type="button">${S.leaveRoom}</button></div>
       </div>`;
+    side.querySelector('.who')!.scrollTop = scrolled;
     const act = (q: string, f: () => void) =>
       side.querySelector(q)?.addEventListener('click', () => {
         this.on.sound();
@@ -569,7 +578,7 @@ export class Menus {
   ended(r: Report) {
     this.show(
       `<div class="side" role="dialog" aria-modal="true" aria-label="${r.title}">${this.report(r)}
-        <form class="stack"><button class="btn main play" type="submit"><i></i><span>${S.rematch}</span></button><p class="problem" role="alert"></p><div class="pair"><button class="btn" type="button" id="stats">${S.matchStats}</button><button class="btn" type="button" id="leave">${S.menu}</button></div></form></div>`,
+        <form class="stack"><button class="btn main play" type="submit"><i></i><span>${S.rematch}</span></button><div class="pair"><button class="btn" type="button" id="stats">${S.matchStats}</button><button class="btn" type="button" id="leave">${S.menu}</button></div><p class="problem" role="alert"></p></form></div>`,
       '.play',
       { '#stats': () => this.openStats(r.stats), '#leave': this.on.leave },
     )
@@ -639,11 +648,13 @@ export class Menus {
       pick('mode', '', v => text(`quick_${v}`)) +
       (s.mode === 'duel'
         ? pick('map', '', v => text(`map_${v}`))
+        : pick('field', '', v => this.field(v, s))) +
+      pick('skill', '', v => text(String(v))) +
+      (s.mode === 'duel'
+        ? ''
         : s.mode === 'ffa'
           ? pick('ffa', '')
-          : pick('goal', '', v => text(`goal_${v}`)) + pick('teams', '') + pick('team', '')) +
-      (s.mode !== 'duel' && mapOf({ ...s, field: 'made' }) ? pick('field', '', v => this.field(v, s)) : '') +
-      pick('skill', '', v => text(String(v)));
+          : pick('goal', '', v => text(`goal_${v}`)) + pick('teams', '') + pick('team', ''));
     const now = () => (s.mode === 'teams' ? s.goal : s.mode);
     this.openSheet(
       room ? S.matchSettings : S.rulesTitle,
@@ -660,6 +671,7 @@ export class Menus {
       id => {
         const html = () => (id === 'main' ? main() : pages[id === 'now' ? now() : id]()),
           p = el(`<div class="opts">${html()}</div>`);
+        this.paintField(p, s);
         p.addEventListener('change', e => {
           const i = e.target as HTMLInputElement;
           (s as unknown as Record<string, unknown>)[i.name] = valueOf(i);
@@ -673,6 +685,7 @@ export class Menus {
           // A different mode has different choices. Keep the keyboard where it was.
           if (!['mode', 'ffa', 'teams', 'team'].includes(i.name)) return;
           p.innerHTML = html();
+          this.paintField(p, s);
           p.querySelector<HTMLElement>(`[name=${i.name}][value="${i.value}"]`)?.focus();
         });
         return p;
@@ -701,7 +714,7 @@ export class Menus {
     const wrap =
       el(`<div class="shade"><section class="sheet" role="dialog" aria-modal="true" aria-label="${title}">
       <header><h2>${title}</h2>
-        <div class="tabs" role="tablist">${tabs.map(([id, t]) => `<button role="tab" type="button" data-tab="${id}">${t}</button>`).join('')}</div>
+        <div class="tabs" role="tablist">${tabs.map(([id, t]) => `<button role="tab" type="button" data-tab="${id}" data-name="${t}">${t}</button>`).join('')}</div>
         <button class="btn quiet done" type="button">${S.done}</button></header>
       <div class="page" role="tabpanel"></div></section></div>`);
     wrap.querySelector('.done')!.addEventListener('click', () => {

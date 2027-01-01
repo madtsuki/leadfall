@@ -132,7 +132,8 @@ export const MOVE = {
   decel: 105,
   overspeedDecel: 9,
   sprintBuild: 70, // run to sprint in about 40 ms
-  airAccel: 48,
+  airAccel: 60,
+  airBrake: 11, // let go of the keys in the air and you come down shorter
   gravity: 22,
   jump: 7.4,
   apexSpeed: 1.6,
@@ -150,7 +151,8 @@ export const MOVE = {
   slideMin: 0.3,
   slideEnd: 4.4,
   slideCooldown: 0.7,
-  mantleMin: 0.35,
+  mantleMin: 0.35, // anything lower is stepped onto, in the air too
+  mantleFacing: 0.5, // how squarely you must push at a wall to climb it: brushing along one never does
   mantleMax: 1.55,
   climb: 2.45, // highest ledge above where you last stood. Tall blocks are 3.2: out of reach from the floor, not from a crate
   mantleFree: 0.85, // a ledge this near is yours however you got up there, such as a shotgun jump

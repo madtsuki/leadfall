@@ -101,6 +101,58 @@ describe('movement', () => {
   });
 });
 
+describe('climbing only when you mean to', () => {
+  /** Roof 2.4 high, ending at z = 2, and a 1.2 m ledge beside the drop, a small gap away. */
+  const roofs = () => yard(mk('block', 0, 0, 6, 4, 2.4, 8), mk('block', 0, 0, -1, 4, 1.2, 4));
+  const climbs = (w: World, secs: number, f: Partial<Input> | ((i: number) => Partial<Input>)) => {
+    let n = 0;
+    for (let i = 0; i < secs * HZ; i++) {
+      w.step([{ ...idle(), ...(typeof f === 'function' ? f(i) : f) }, idle()]);
+      n += w.events.filter(e => e.t === 'mantle').length;
+      w.events.length = 0;
+    }
+    return n;
+  };
+  it('falls past a ledge, unless jump is pressed on the way down', () => {
+    const fall = (press: boolean) => {
+      const w = roofs();
+      // In the gap, already falling, pushing at the lower block.
+      place(w, 0, 0, 1.1, 1.5);
+      w.players[0].grounded = false;
+      w.players[0].stoodAt = 2.4;
+      w.players[0].vel = v3(0, -3, 0);
+      w.players[0].airTime = 0.3;
+      w.players[0].jumpBuf = -1;
+      return [climbs(w, 0.6, i => ({ mz: 1, jump: press && i > 3 })), w.players[0].pos.y];
+    };
+    const past = fall(false),
+      held = fall(true);
+    expect(past[0]).toBe(0);
+    expect(past[1]).toBeCloseTo(0);
+    expect(held[0]).toBe(1);
+    expect(held[1]).toBeCloseTo(1.2);
+  });
+  it('does not climb a wall you jump along', () => {
+    const w = yard(mk('block', 2, 0, 0, 2, 1.2, 40));
+    place(w, 0, 0.67, 0, 15);
+    expect(climbs(w, 1.5, i => ({ mz: 1, mx: 0.3, sprint: true, jump: i % 60 > 5 }))).toBe(0);
+  });
+  it('steps onto an edge it lands just under, without a climb', () => {
+    const w = yard(mk('block', 0, 0, 0, 4, 1.2, 4));
+    place(w, 0, 0, 0.95, 2.5);
+    w.players[0].grounded = false;
+    w.players[0].vel = v3(0, -1, -5);
+    expect(climbs(w, 0.2, { mz: 1 })).toBe(0);
+    expect(w.players[0].pos.y).toBeCloseTo(1.2);
+  });
+  it('stays on top of a narrow block when you let go', () => {
+    const w = yard(mk('block', 0, 0, 0, 4, 1.2, 1.2));
+    place(w, 0, 0, 0, 1.6);
+    run(w, 2, i => ({ mz: w.players[0].mantle || w.players[0].pos.y > 1 ? 0 : 1, jump: i > 5 && i < 40 }));
+    expect(w.players[0].pos.y).toBeCloseTo(1.2);
+  });
+});
+
 describe('responsiveness', () => {
   const time = (w: World, inp: Partial<Input>, done: () => boolean) => {
     let n = 0;

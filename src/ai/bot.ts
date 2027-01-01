@@ -29,6 +29,10 @@ export interface Skill {
   trigger: number; // fraction of the time it holds fire while on target
   close: number; // metres it tries to keep when using a shotgun
   tech: number; // how readily it uses player tricks: crouching mid-fight, sliding in and out
+  view: number; // how far to either side it notices anyone, radians
+  swing: number; // the fastest it can turn, radians a second
+  lost: number; // seconds to work out that it is being shot from somewhere it can't see
+  guess: number; // how wrong its first idea of where from can be, radians
 }
 export const SKILLS: Record<'easy' | 'normal' | 'hard', Skill> = {
   easy: {
@@ -43,6 +47,10 @@ export const SKILLS: Record<'easy' | 'normal' | 'hard', Skill> = {
     trigger: 0.35,
     close: 9,
     tech: 0.08,
+    view: 0.85,
+    swing: 3.4,
+    lost: 0.75,
+    guess: 0.95,
   },
   normal: {
     reaction: 0.5,
@@ -56,6 +64,10 @@ export const SKILLS: Record<'easy' | 'normal' | 'hard', Skill> = {
     trigger: 0.42,
     close: 7.5,
     tech: 0.4,
+    view: 0.95,
+    swing: 4.6,
+    lost: 0.5,
+    guess: 0.65,
   },
   hard: {
     reaction: 0.26,
@@ -69,6 +81,10 @@ export const SKILLS: Record<'easy' | 'normal' | 'hard', Skill> = {
     trigger: 0.85,
     close: 5,
     tech: 0.9,
+    view: 1.1,
+    swing: 8,
+    lost: 0.25,
+    guess: 0.3,
   },
 };
 
@@ -87,6 +103,7 @@ export interface Style {
   wallAt: number; // health at which it starts thinking of cover
   wallRest: number; // seconds between walls
   heal: number; // health it backs off at
+  watch: number; // times the usual quickness to notice people, and how widely it looks
 }
 const PLAIN: Style = {
   guns: ['smg', 'smg', 'shotgun'],
@@ -102,6 +119,7 @@ const PLAIN: Style = {
   wallAt: 50,
   wallRest: 12,
   heal: 45,
+  watch: 1,
 };
 export const STYLES = {
   /** Shotgun, slides into your face, backs off late. */
@@ -119,7 +137,7 @@ export const STYLES = {
   /** Keeps far away, ducks between shots, buys a sniper when it can. */
   marksman: {
     ...PLAIN,
-    guns: ['smg'],
+    guns: ['smg', 'shotgun'],
     sniper: true,
     range: 17,
     crouch: 1,
@@ -127,6 +145,7 @@ export const STYLES = {
     strafe: 1.5,
     jump: 0.04,
     heal: 55,
+    watch: 1.35,
   },
   /** Casts cover early and often, and heals behind it. */
   builder: { ...PLAIN, range: 12, crouch: 0.7, slide: 0.3, walls: 3, wallAt: 80, wallRest: 6, heal: 60 },
@@ -145,6 +164,10 @@ export const STYLES = {
 
 /** How much of its usual wobble a bot has behind a sniper. */
 const STEADY = 0.22;
+/** Seconds it keeps looking round after a hit or a shot from out of sight. */
+const WARY = 2.6;
+/** Metres at which it notices someone behind it anyway. */
+const TOUCH = 2;
 /** Metres from which it may run straight at somebody. */
 const CHARGE = 15;
 
@@ -193,6 +216,17 @@ export class Bot {
   private lookT = 0;
   private lookedAt = -1;
   private inView = false;
+  /** How quickly it takes in somebody in view, less at the edge of sight and far off. */
+  private notice = 1;
+  private sees = false;
+  /** Seconds left of not knowing where a shot came from, then of looking for whoever fired. */
+  private lost = 0;
+  private wary = 0;
+  private hint: V3 | null = null;
+  private struckAt = -1;
+  private heardT = 0;
+  private flinch = 0;
+  private clock = 0;
   private nav!: Nav;
   private stop = -1;
   private roam: V3 | null = null;
@@ -201,6 +235,8 @@ export class Bot {
   target = -1;
   private plan: WeaponId = 'smg';
   private unstick = 0;
+  private caught = 0;
+  private side = 1;
   private clickT = 0;
   private duck = 0;
   private slideHold = 0;
@@ -237,14 +273,32 @@ export class Bot {
       const eye = eyeOf(me);
       this.lookT = 1 / 30;
       this.lookedAt = foe.id;
-      this.inView = foe.alive && (this.los(w, eye, headOf(foe)) || this.los(w, eye, chestOf(foe)));
+      this.inView =
+        foe.alive &&
+        this.faces(me, foe, this.sees ? 0.35 : 0) &&
+        (this.los(w, eye, headOf(foe)) || this.los(w, eye, chestOf(foe)));
+      const side = Math.min(1, this.offside(me, foe) / this.skill.view);
+      this.notice =
+        this.style.watch *
+        (1 - 0.55 * side * side) *
+        (1 - 0.15 * clamp((dist(me.pos, foe.pos) - 14) / 25, 0, 1));
     }
-    const sees = this.inView && foe.alive;
-    this.seenFor = sees ? this.seenFor + dt : Math.max(0, this.seenFor - dt * 2);
+    const inView = this.inView && foe.alive,
+      { reaction, settle } = this.skill;
+    this.clock += dt;
+    this.flinch = Math.max(0, this.flinch - dt * 2);
+    this.seenFor = inView
+      ? Math.min(reaction + settle, this.seenFor + dt * (this.seenFor < reaction ? this.notice : 1))
+      : Math.max(0, this.seenFor - dt * 2);
+    // Nothing it does may depend on someone in view before it has had the time to notice them.
+    const sees = inView && this.seenFor > reaction;
+    if (sees && !this.sees) this.found(me, foe);
+    this.sees = sees;
     this.unseen = sees ? 0 : this.unseen + dt;
+    this.sense(w, me, foe, sees, dt);
     // Sight, gunfire, and after a while a rough hunch about where you are.
-    if (sees || (foe.sinceShot < 0.1 && dist(me.pos, foe.pos) < 30)) this.known = copy(foe.pos);
-    else if (this.unseen > 5 && foe.alive && this.think <= 0) {
+    if (sees) this.known = copy(foe.pos);
+    else if (this.unseen > 5 && this.wary <= 0 && foe.alive && this.think <= 0) {
       this.known = v3(foe.pos.x + (this.rand() - 0.5) * 8, foe.pos.y, foe.pos.z + (this.rand() - 0.5) * 8);
     }
 
@@ -274,13 +328,80 @@ export class Bot {
         if (me.hp > 92 || me.lead < 1) this.think = 0;
       } else this.travel(w, me, inp, dt);
       // Dig up spent lead when it's quiet.
-      if (!sees && this.unseen > 1 && this.mode !== 'heal' && me.lead < 120 && w.slugs.length && w.canDig(me))
+      if (
+        !sees &&
+        this.unseen > 1 &&
+        this.wary <= 0 &&
+        this.mode !== 'heal' &&
+        me.lead < 120 &&
+        w.slugs.length &&
+        w.canDig(me)
+      )
         inp.dig = true;
       this.tricks(w, me, foe, sees, hurt, inp, dt);
     }
     this.lastHp = me.hp;
     this.aim(w, me, foe, sees, d, inp, dt);
     return inp;
+  }
+
+  /** How far round from where it is looking somebody is. */
+  private offside(me: Player, q: Player) {
+    return Math.abs(wrapAngle(anglesOf(sub(q.pos, me.pos)).yaw - this.yaw));
+  }
+  private faces(me: Player, q: Player, more = 0) {
+    return (
+      dist(me.pos, q.pos) < TOUCH ||
+      this.offside(me, q) < this.skill.view * Math.sqrt(this.style.watch) + more
+    );
+  }
+  /** Swinging round onto somebody carries the aim past them, or stops it short. */
+  private found(me: Player, foe: Player) {
+    const off = Math.min(1.6, this.offside(me, foe));
+    this.wob[0] += (this.rand() - 0.5) * off * this.skill.guess * 1.4;
+    this.wob[1] += (this.rand() - 0.5) * off * this.skill.guess * 0.5;
+    this.wary = this.lost = 0;
+  }
+  /** Being hit, and hearing shots: it only learns roughly where from, and not at once. */
+  private sense(w: World, me: Player, foe: Player, sees: boolean, dt: number) {
+    const { guess, lost, reaction } = this.skill,
+      hit = w.struck[me.id];
+    this.wary -= dt;
+    this.heardT -= dt;
+    if (hit && hit.at !== this.struckAt) {
+      const fresh = hit.at - this.struckAt > 0.05;
+      this.struckAt = hit.at;
+      if (fresh) this.flinch = Math.min(1, this.flinch + 0.35);
+      if (!sees) {
+        // Each further hit narrows it down.
+        const again = this.wary > 0,
+          a = Math.atan2(-hit.dir.x, -hit.dir.z) + (this.rand() - 0.5) * 2 * guess * (again ? 0.5 : 1),
+          far = clamp(dist(me.pos, w.players[hit.by].pos) * (0.6 + this.rand() * 0.7), 3, 30);
+        if (fresh) this.hint = v3(me.pos.x + Math.sin(a) * far, me.pos.y, me.pos.z + Math.cos(a) * far);
+        if (!again) {
+          this.lost = lost * (0.7 + this.rand() * 0.6);
+          this.strafeDir = this.rand() < 0.5 ? 1 : -1;
+        }
+        this.wary = WARY + Math.max(0, this.lost);
+      }
+    } else if (!sees && this.wary <= 0 && this.heardT <= 0 && foe.alive && foe.sinceShot < 0.1) {
+      const d = dist(me.pos, foe.pos);
+      if (d < 30) {
+        const r = (this.rand() - 0.5) * d * guess,
+          s = (this.rand() - 0.5) * d * guess;
+        this.heardT = 0.8;
+        this.hint = v3(foe.pos.x + r, foe.pos.y, foe.pos.z + s);
+        this.lost = reaction;
+        this.wary = reaction + 1;
+      }
+    }
+    if (!this.hint) return;
+    if (sees) this.hint = null;
+    else if ((this.lost -= dt) <= 0) {
+      this.known = this.hint;
+      this.hint = null;
+      this.think = 0;
+    }
   }
 
   /** Ducking under return fire and sliding. The timing is the same for everyone; how often comes with skill. */
@@ -290,7 +411,7 @@ export class Bot {
     this.duck -= dt;
     this.slideHold -= dt;
     this.slideT -= dt;
-    const fighting = this.mode === 'fight' && sees && this.seenFor > this.skill.reaction;
+    const fighting = this.mode === 'fight' && sees;
     if (!fighting) this.duck = Math.min(this.duck, 0);
     // Duck when hit, or as a burst starts. Never where a low wall would then block the shot.
     else if (this.duck < -0.5 && me.grounded && (hurt || inp.fire || me.sinceShot < 0.1)) {
@@ -326,7 +447,7 @@ export class Bot {
       const crowd = this.pool.filter(
         b => b && b !== this && b.target === q.id && w.players[b.id].alive,
       ).length;
-      const seen = this.los(w, eye, headOf(q)) || this.los(w, eye, chestOf(q));
+      const seen = this.faces(me, q) && (this.los(w, eye, headOf(q)) || this.los(w, eye, chestOf(q)));
       const cost = dist(me.pos, q.pos) + crowd * 7 - (seen ? 30 : 0) - (q.id === this.target ? 6 : 0);
       if (cost < low) {
         low = cost;
@@ -339,7 +460,8 @@ export class Bot {
       this.trail = [];
       this.seenFor = 0;
       this.unseen = 1;
-      this.known = null;
+      this.sees = false;
+      if (this.wary <= 0) this.known = null;
     }
     return best;
   }
@@ -356,6 +478,9 @@ export class Bot {
     this.known = null;
     this.trail = [];
     this.seenFor = 0;
+    this.sees = false;
+    this.hint = null;
+    this.lost = this.wary = this.heardT = this.flinch = 0;
     this.unseen = 9;
     this.lastHp = 100;
     this.wallIn = 0;
@@ -387,6 +512,13 @@ export class Bot {
   private decide(w: World, me: Player, foe: Player, sees: boolean) {
     const low = me.hp < this.style.heal,
       canHeal = me.lead >= 15;
+    if (low && canHeal && !sees && this.wary > 0 && this.lost <= 0 && this.known) {
+      // Hit by someone it can't find: away first, heal after.
+      if (this.mode !== 'hide' || !this.goal) this.goal = this.cover(w, me, this.known);
+      this.mode = this.goal ? 'hide' : 'hunt';
+      if (!this.goal) this.goal = this.known;
+      return;
+    }
     if (low && canHeal && !sees && this.unseen > 0.5) {
       this.mode = 'heal';
       return;
@@ -394,7 +526,7 @@ export class Bot {
     if (this.mode === 'heal' && !sees && me.hp < 90 && canHeal) return;
     if (low && canHeal && sees && foe.hp > me.hp * 0.8) {
       if (this.mode !== 'hide' || !this.goal || dist(this.goal, me.pos) < 1)
-        this.goal = this.cover(w, me, foe);
+        this.goal = this.cover(w, me, foe.pos);
       this.mode = this.goal ? 'hide' : 'fight';
       return;
     }
@@ -421,20 +553,22 @@ export class Bot {
         this.roam = this.spot(w);
       }
       this.goal = near && this.rand() < 0.5 ? this.known : this.roam;
-    } else if (w.players.length === 2) this.goal = this.known ?? copy(w.arena.centre);
-    else {
-      // Big maps: patrol between lead piles, so lobbies spread out and keep crossing paths.
+    } else {
+      // Patrol between lead piles, so lobbies spread out and keep crossing paths.
       const s = w.arena.scrap;
       if (!this.roam || dist(this.roam, me.pos) < 1.6)
-        this.roam = copy(s[Math.floor(this.rand() * s.length)]);
+        this.roam =
+          w.players.length === 2 && this.rand() < 0.5
+            ? copy(w.arena.centre)
+            : copy(s[Math.floor(this.rand() * s.length)]);
       this.goal = this.known ?? this.roam;
     }
   }
 
-  private cover(w: World, me: Player, foe: Player): V3 | null {
+  private cover(w: World, me: Player, foe: V3): V3 | null {
     let best: V3 | null = null,
       bs = Infinity;
-    const eye = eyeOf(foe);
+    const eye = v3(foe.x, foe.y + 1.62, foe.z);
     for (let i = 0; i < 60; i++) {
       const id = this.nav.nearestNode(
         v3(me.pos.x + (this.rand() - 0.5) * 24, me.pos.y, me.pos.z + (this.rand() - 0.5) * 24),
@@ -444,7 +578,7 @@ export class Bot {
       const d = dist(n, me.pos);
       if (d > 13 || d < 1.5 || Math.abs(n.y - me.pos.y) > 1) continue;
       if (this.los(w, eye, v3(n.x, n.y + 1.3, n.z))) continue;
-      const score = d - dist(n, foe.pos) * 0.4;
+      const score = d - dist(n, foe) * 0.4;
       if (score < bs) {
         bs = score;
         best = v3(n.x, n.y, n.z);
@@ -563,23 +697,28 @@ export class Bot {
     if (h < 0.3 && this.pathI >= this.path.length - 1) {
       this.think = 0;
       if (this.mode === 'hunt') this.known = null;
+      // As near as it can get, and the lead is still lying there.
+      if (this.mode === 'loot') this.noWay.push({ at: copy(this.goal), until: w.time + 12 });
       return;
     }
     if (next.y - me.pos.y > 0.46 && l < 1.8) inp.jump = me.grounded;
     this.steer(inp, mx / l, mz / l);
     inp.sprint = true;
 
-    this.stuck = dist(me.pos, this.lastPos) < 0.6 * dt ? this.stuck + dt : 0;
-    this.lastPos = copy(me.pos);
-    if (this.stuck > 0.4) {
-      inp.jump = me.grounded;
-      this.repath = 0;
-      if (this.stuck > 1) {
-        this.unstick = 0.5;
-        this.stuck = 0;
-      }
+    // Caught on a corner: a hop first, then a step to one side, then to the other.
+    if ((this.stuck += dt) > 0.45) {
+      if (Math.hypot(me.pos.x - this.lastPos.x, me.pos.z - this.lastPos.z) < 0.35 && !me.mantle) {
+        if (++this.caught > 1) {
+          this.unstick = 0.25;
+          this.side = -this.side;
+        }
+        inp.jump = me.grounded;
+        this.repath = 0;
+      } else this.caught = 0;
+      this.stuck = 0;
+      this.lastPos = copy(me.pos);
     }
-    if ((this.unstick -= dt) > 0) this.steer(inp, -mz / l, mx / l);
+    if ((this.unstick -= dt) > 0) this.steer(inp, (-mz / l) * this.side, (mx / l) * this.side);
   }
 
   /** World direction to local strafe/forward. */
@@ -602,14 +741,16 @@ export class Bot {
         k.error *
         (me.weapon === 'sniper' ? STEADY : 1) *
         fresh *
+        (1 + this.flinch * k.guess) *
         (0.75 + Math.hypot(foe.vel.x, foe.vel.z) / 14);
       this.wobT = [(this.rand() - 0.5) * 2 * e, (this.rand() - 0.5) * 1.3 * e];
     }
     for (const i of [0, 1]) this.wob[i] += (this.wobT[i] - this.wob[i]) * Math.min(1, dt * 7);
 
     let yaw = this.yaw,
-      pitch = 0;
-    const tracking = sees && this.seenFor > k.reaction;
+      pitch = 0,
+      glance = false;
+    const tracking = sees;
     if (tracking) {
       const now = this.aimHead ? headOf(foe) : chestOf(foe);
       // A scope is held ahead of someone moving, so less of the delay shows.
@@ -619,18 +760,29 @@ export class Bot {
       pitch = a.pitch + this.wob[1];
     } else {
       // Look where we're going, or at the last place the target was.
-      const look =
-        this.mode !== 'hunt' && this.known
-          ? this.known
-          : (this.path[Math.min(this.pathI + 3, this.path.length - 1)] ?? this.known);
+      const searching = ((this.wary > 0 && this.lost <= 0) || this.unseen < 1.5) && this.known,
+        look =
+          searching || (this.mode !== 'hunt' && this.known)
+            ? this.known
+            : (this.path[Math.min(this.pathI + 3, this.path.length - 1)] ?? this.known);
       if (look && Math.hypot(look.x - me.pos.x, look.z - me.pos.z) > 0.6)
         yaw = anglesOf(sub(look, me.pos)).yaw;
+      // Nobody stares straight ahead: glance to the sides on the move, and sweep wider when something is out there.
+      yaw += Math.sin(this.clock * (searching ? 3.4 : 1.5) + this.id) * (searching ? 0.75 : 0.5);
+      // Still working out where that came from: keep facing the way it was.
+      if (this.lost > 0) yaw = this.yaw;
+      // Something moved at the edge of sight: the head comes round before it knows what it is looking at.
+      if (this.inView && foe.alive) {
+        yaw = this.seenFor > k.reaction * 0.35 ? anglesOf(sub(foe.pos, me.pos)).yaw + this.wob[0] : this.yaw;
+        glance = true;
+      }
     }
-    const r = 1 - Math.exp(-(tracking ? k.turn : 6) * dt);
+    const r = 1 - Math.exp(-(tracking ? k.turn : 6) * dt),
+      most = k.swing * (glance ? 0.6 : 1) * dt;
     // Keep world-space movement intact while the view turns.
     const wx = Math.cos(this.yaw) * inp.mx - Math.sin(this.yaw) * inp.mz,
       wz = -Math.sin(this.yaw) * inp.mx - Math.cos(this.yaw) * inp.mz;
-    this.yaw += wrapAngle(yaw - this.yaw) * r;
+    this.yaw += clamp(wrapAngle(yaw - this.yaw) * r, -most, most);
     this.pitch += (pitch - this.pitch) * r;
     this.steer(inp, wx, wz);
     inp.yaw = this.yaw;

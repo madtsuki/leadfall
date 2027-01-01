@@ -44,6 +44,7 @@
   "map_railyard": "Railyard",
   "map_quarry": "Quarry",
   "map_new": "Random",
+  "map_none": "None this big",
   "players": "Players",
   "teamSize": "Team size",
   "skill": "Bots",

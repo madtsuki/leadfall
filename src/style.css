@@ -80,6 +80,7 @@ fieldset {
   flex-direction: column;
   gap: clamp(14px, 3vh, 32px);
   overflow-y: auto;
+  scrollbar-gutter: stable;
   animation: slide-in 0.2s cubic-bezier(0.2, 0.8, 0.3, 1);
 }
 @keyframes slide-in {
@@ -209,6 +210,7 @@ fieldset {
 .seg span {
   display: grid;
   place-items: center;
+  align-content: center;
   min-height: 34px;
   padding: 0 8px;
   border-radius: 3px;
@@ -223,6 +225,13 @@ fieldset {
   background: var(--paper);
   font-weight: 600;
   box-shadow: 0 1px 2px #1b1d2233;
+}
+.seg input:disabled {
+  cursor: default;
+}
+.seg input:disabled + span {
+  background: none;
+  color: #736a5d;
 }
 .seg.small span {
   min-height: 28px;
@@ -288,7 +297,35 @@ fieldset {
   line-height: 1.35;
   color: #9c2408;
 }
-.stack .problem:empty {
+/* Everything you press to play stays at the bottom, wherever the choices above it end. */
+.side.home {
+  padding-bottom: 0;
+}
+.side.home > * {
+  flex: none;
+}
+.foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: grid;
+  gap: 10px;
+  margin-top: auto;
+  padding-bottom: clamp(16px, 3vh, 32px);
+  background: var(--paper);
+}
+.foot::before {
+  content: '';
+  position: absolute;
+  inset: -14px 0 auto;
+  height: 14px;
+  background: linear-gradient(transparent, var(--paper));
+  pointer-events: none;
+}
+.foot .problem {
+  min-height: 0;
+}
+:is(.stack, .foot) .problem:empty {
   display: none;
 }
 /* Pause and results carry the score themselves. */
@@ -296,7 +333,7 @@ body:has(#overlay .side) #hud {
   visibility: hidden;
 }
 .notice {
-  margin: auto 0 0;
+  margin: 0;
   padding: 12px 14px;
   border-radius: 5px;
   background: #f6d9bd;
@@ -315,16 +352,9 @@ body:has(#overlay .side) #hud {
 .notice .btn:hover {
   background: #dfae7e;
 }
-.notice + nav {
-  margin-top: 0;
-}
 /* The extra panel must not push the buttons under it off the screen. */
 .side:has(.notice) {
   gap: 14px;
-  padding-bottom: 18px;
-}
-.side:has(.notice) .problem:empty {
-  display: none;
 }
 @media (max-height: 860px) {
   .side:has(.notice) {
@@ -551,6 +581,16 @@ body:has(#overlay .side) #hud {
   color: #5a5348;
   cursor: pointer;
 }
+/* As wide as it is in bold, so choosing one doesn't nudge the rest. */
+.tabs button::before,
+.seg span::before {
+  content: attr(data-name);
+  display: block;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  font-weight: 600;
+}
 .tabs button:hover {
   background: #e8dcc9;
 }
@@ -572,6 +612,7 @@ body:has(#overlay .side) #hud {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 .binds {
   min-height: 100%;
@@ -992,9 +1033,6 @@ input[role='switch']:checked {
   }
   .side .btn.quiet {
     min-height: 40px;
-  }
-  .problem:empty {
-    min-height: 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1894,7 +1932,7 @@ input[role='switch']:checked {
 .side.room h2 {
   font-size: 40px;
 }
-.who {
+.side > .who {
   flex: 1 1 auto;
   min-height: 92px;
   overflow-y: auto;
@@ -1934,6 +1972,10 @@ input[role='switch']:checked {
 }
 .squad + .squad {
   margin-top: 10px;
+}
+/* Room kept for everyone who can join, so the next team's button stays where it is. */
+.squad ul {
+  min-height: calc(var(--seats) * 34px);
 }
 .squad h3 {
   display: flex;

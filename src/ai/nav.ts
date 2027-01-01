@@ -98,6 +98,9 @@ export function navGrid(arena: Arena): NavGrid {
                   HW,
                   1.75,
                 );
+              // Nor overhead: from under a bridge there is no way up through it.
+              const low = dy > 0 ? a : b;
+              clear &&= isFree(ARENA, low.x, low.y + 0.46, low.z, HW, hi + 1.75 - low.y - 0.46);
               if (!clear) continue;
               a.links.push({ to, cost: CELL * s + (dy > 0 ? 2.5 + dy : 0.3) });
               found = true;
