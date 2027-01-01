@@ -1,0 +1,470 @@
+import { badgeIcon, flameIcon, gunIcon, headIcon } from './badges';
+import type { Badge } from './sim/badges';
+import type { Finish } from './sim/world';
+import type { Action } from './binds';
+import { LEAD, WEAPONS, WEAPON_ORDER } from './sim/config';
+import { Cues } from './cues';
+import { clamp, damp } from './sim/math';
+import type { World } from './sim/world';
+
+/** Who is who this match. Index is the player id; 0 is you. */
+export interface Cast {
+  name: string;
+  color: string;
+}
+export interface Tag {
+  id: number;
+  x: number;
+  y: number;
+}
+const BOARD = 6;
+import { fill, S } from './strings';
+
+const $ = <T extends HTMLElement>(root: HTMLElement, q: string) => root.querySelector(q) as T;
+
+const clock = (t: number) =>
+  isFinite(t) ? `${Math.floor(Math.ceil(t) / 60)}:${String(Math.ceil(t) % 60).padStart(2, '0')}` : '';
+/** Where on screen to mark a point, and what to say by it. */
+export interface Spot {
+  x: number;
+  y: number;
+  next: boolean;
+  color: string;
+  far: number; // metres
+  t: number; // seconds until it moves or opens
+}
+
+export class Hud {
+  private el: Record<string, HTMLElement> = {};
+  private slots: HTMLElement[];
+  private shownLead = 0;
+  private hpGhost = 100;
+  private markAge = 9;
+  private markSize = 1;
+  private markTilt = 0;
+  private markKind = '';
+  private total = 0;
+  private dmgAge = 9;
+  readonly cues: Cues;
+  private vig = 0;
+  private gainT = 0;
+  private gained = 0;
+  private bump = 0;
+  private deny = 0;
+  private keyName: (a: Action) => string = () => '';
+  private cast: Cast[] = [];
+  private bannerT = 0;
+  private gap = 8;
+
+  constructor(private root: HTMLElement) {
+    const pips = (c: string) => `<div class="pips ${c}"></div>`;
+    root.innerHTML = `
+      <div class="scope"><i></i></div>
+      <div class="vig"></div>
+      <div class="cross"><i class="t"></i><i class="b"></i><i class="l"></i><i class="r"></i><i class="d"></i></div>
+      <div class="blocked"></div>
+      <div class="mark"><i></i><i></i><i></i><i></i></div><div class="ring"></div><div class="dmg"></div>
+      <div class="cues" aria-hidden="true"></div>
+      <div class="score"><span></span>${pips('you')}${pips('foe')}<span></span></div>
+      <div class="sides"></div>
+      <div class="tally"></div><div class="spots" aria-hidden="true"><div><b></b><span></span></div><div><b></b><span></span></div></div>
+      <ol class="board"></ol><div class="clock"></div>
+      <div class="feed" aria-live="off"></div><div class="earned" role="status"></div><div class="tags"></div>
+      <div class="grab">${S.clickToAim}</div>
+      <div class="banner" role="status"><b></b><span></span></div>
+      <div class="prompt"><b></b><span></span></div>
+      <div class="voices" aria-hidden="true"></div>
+      <div class="vitals">
+        <div class="leadrow" aria-label="${S.lead}">
+          <svg viewBox="0 0 38 26" aria-hidden="true"><path d="M1 25 8 5h22l7 20z" fill="#59616e"/><path d="M8 5h22l-3 6H11z" fill="#8b94a2"/></svg>
+          <span class="leadnum">0</span><span class="gain"></span>
+        </div>
+        <div class="hp" aria-label="${S.health}"><i class="ghost"></i><i class="fill"></i><b></b></div>
+      </div>
+      <div class="film"><p><b></b><span></span></p><p><kbd></kbd><em>${S.replaySkip}</em></p></div>
+      <div class="slots">${WEAPON_ORDER.map(() => `<div class="slot"><b></b><span></span><em></em><i></i></div>`).join('')}</div>`;
+    for (const q of [
+      'vig',
+      'scope',
+      'cross',
+      'blocked',
+      'mark',
+      'ring',
+      'dmg',
+      'cues',
+      'score',
+      'sides',
+      'board',
+      'clock',
+      'tally',
+      'spots',
+      'feed',
+      'earned',
+      'voices',
+      'tags',
+      'grab',
+      'banner',
+      'prompt',
+      'leadnum',
+      'gain',
+      'ghost',
+      'fill',
+    ])
+      this.el[q] = $(root, '.' + q);
+    this.cues = new Cues(this.el.cues);
+    this.el.hpn = $(root, '.hp b');
+    this.slots = [...root.querySelectorAll<HTMLElement>('.slot')];
+    WEAPON_ORDER.forEach((w, i) => {
+      $(this.slots[i], 'b').textContent = WEAPONS[w].name;
+    });
+  }
+
+  /** Weapon slots and prompts always name the keys the player actually bound. */
+  setKeys(name: (a: Action) => string) {
+    this.keyName = name;
+    WEAPON_ORDER.forEach((w, i) => ($(this.slots[i], 'em').textContent = name(w)));
+  }
+
+  reset() {
+    this.cues.clear();
+    this.vig = this.bannerT = this.gainT = 0;
+    this.hpGhost = 100;
+    this.markAge = this.dmgAge = 9;
+    this.el.feed.replaceChildren();
+    this.el.earned.replaceChildren();
+  }
+
+  /** Said while you aim a wall. */
+  plan = '';
+
+  /** Lays out the scoreboard for a match. */
+  setCast(w: World, cast: Cast[]) {
+    const e = this.el,
+      ffa = w.rules === 'ffa',
+      teams = w.rules === 'rounds' && cast.length > 2,
+      many = teams && w.teams > 2;
+    this.cast = cast;
+    e.score.hidden = w.rules !== 'rounds' || many;
+    for (const p of e.score.querySelectorAll('.pips')) p.innerHTML = '<i></i>'.repeat(w.winsNeeded);
+    e.score.children[0].textContent = teams ? S.teamNames[0] : S.you;
+    e.score.children[3].textContent = teams ? S.teamNames[1] : (cast[1]?.name ?? S.bot);
+    e.sides.hidden = !teams;
+    e.board.hidden = !ffa;
+    e.clock.hidden = !w.comesBack;
+    // Teams that come back: each side's score and how near it is to winning.
+    const tally = w.comesBack && !ffa;
+    e.tally.hidden = !tally;
+    e.clock.classList.toggle('low', tally);
+    e.tally.innerHTML = tally
+      ? w.points
+          .map(
+            (_, t) =>
+              `<div class="${t ? '' : 'you'}" style="--c:${cast[w.players.find(p => p.team === t)!.id].color}"><span>${S.teamNames[t]}</span><b>0</b><i></i></div>`,
+          )
+          .join('')
+      : '';
+    this.spots([]);
+    // Two teams sit under their scores. More than two carry their round wins in their own column.
+    e.sides.classList.toggle('many', many);
+    e.sides.innerHTML = Array.from({ length: teams ? w.teams : 0 }, (_, t) => {
+      const list = cast.flatMap((c, i) => (w.teamOf(i) === t ? [c] : []));
+      return `<div style="--c:${list[0].color}"><p>${list.map(() => '<i></i>').join('')}</p>${
+        many ? `<div class="pips">${'<i></i>'.repeat(w.winsNeeded)}</div>` : ''
+      }</div>`;
+    }).join('');
+    e.board.innerHTML = '<li><i></i><span></span><b></b></li>'.repeat(Math.min(BOARD, cast.length));
+    e.tags.innerHTML = cast
+      .map(c => `<div style="--c:${c.color}"><span>${c.name}</span><i></i></div>`)
+      .join('');
+  }
+  kill(by: number, of: number, how: Finish) {
+    const d = document.createElement('div');
+    d.className = by === 0 || of === 0 ? 'mine' : '';
+    const names = [by, of].map(i => {
+      const b = document.createElement('b');
+      b.textContent = this.cast[i].name;
+      b.style.setProperty('--c', this.cast[i].color);
+      return b;
+    });
+    const way = document.createElement('span');
+    way.innerHTML = `${how.run > 1 ? `<em class="${how.run >= 5 ? 'hot' : ''}">${flameIcon}${how.run}</em>` : ''}${gunIcon(how.weapon)}${how.head ? headIcon : ''}`;
+    d.append(names[0], way, names[1]);
+    this.el.feed.prepend(d);
+    while (this.el.feed.children.length > 4) this.el.feed.lastChild!.remove();
+    setTimeout(() => d.remove(), 5000);
+  }
+  private earnedAt = 0;
+  /** Shows what you just earned, one after another. */
+  earned(list: Badge[]) {
+    const now = performance.now();
+    list.slice(0, 4).forEach(b => {
+      const at = Math.max(now, this.earnedAt);
+      this.earnedAt = at + 240;
+      const d = document.createElement('div');
+      d.innerHTML = `${badgeIcon(b)}<span>${S.badge[b]}</span>`;
+      d.style.animationDelay = `${Math.round(at - now)}ms`;
+      this.el.earned.append(d);
+      while (this.el.earned.children.length > 4) this.el.earned.firstChild!.remove();
+      setTimeout(() => d.remove(), at - now + 2600);
+    });
+  }
+  /** Shown while the browser hasn't handed over the mouse. */
+  grab(on: boolean) {
+    this.el.grab.classList.toggle('show', on);
+  }
+  /** Names over the players worth naming: your side always, an enemy while you aim at them. */
+  tags(w: World, list: Tag[]) {
+    const kids = this.el.tags.children as HTMLCollectionOf<HTMLElement>;
+    for (let i = 0; i < kids.length; i++) {
+      const t = list.find(q => q.id === i);
+      kids[i].style.opacity = t ? '1' : '0';
+      if (!t) continue;
+      kids[i].style.transform = `translate(${t.x.toFixed(1)}px, ${t.y.toFixed(1)}px) translate(-50%, -100%)`;
+      (kids[i].children[1] as HTMLElement).style.transform = `scaleX(${w.players[i].hp / 100})`;
+    }
+  }
+  private standings(w: World) {
+    const order = w.kills
+      .map((_, i) => i)
+      .sort((a, b) => w.kills[b] - w.kills[a] || w.deaths[a] - w.deaths[b] || a - b);
+    const top = order.slice(0, BOARD);
+    if (!top.includes(0)) top[top.length - 1] = 0;
+    const rows = this.el.board.children;
+    top.forEach((id, k) => {
+      const [dot, name, n] = rows[k].children as unknown as HTMLElement[];
+      const key = `${id}:${w.kills[id]}`;
+      if ((rows[k] as HTMLElement).dataset.k === key) return;
+      (rows[k] as HTMLElement).dataset.k = key;
+      rows[k].className = id ? '' : 'you';
+      dot.style.background = this.cast[id].color;
+      name.textContent = this.cast[id].name;
+      n.textContent = String(w.kills[id]);
+    });
+    this.el.clock.textContent = clock(w.timeLeft);
+  }
+  private tally(w: World) {
+    [...this.el.tally.children].forEach((d, t) => {
+      const n = String(Math.floor(w.points[t]));
+      if (d.children[1].textContent !== n) d.children[1].textContent = n;
+      (d.children[2] as HTMLElement).style.transform = `scaleX(${clamp(w.points[t] / w.target, 0, 1)})`;
+    });
+    const z = w.zone,
+      lives = w.livesLeft[0];
+    const says = z
+      ? !z.open
+        ? S.pointSoon
+        : z.contested
+          ? S.pointContested
+          : z.team < 0
+            ? S.pointFree
+            : fill(S.pointHeld, { name: S.teamNames[z.team] })
+      : isFinite(lives)
+        ? lives < 0
+          ? S.livesOut
+          : lives
+            ? fill(S.livesLeft, { n: lives + 1 })
+            : S.livesLast
+        : '';
+    const line = [clock(w.timeLeft), says].filter(Boolean).join('  \u00b7  ');
+    if (this.el.clock.textContent !== line) this.el.clock.textContent = line;
+  }
+  /** Marks for the point and the next one. */
+  spots(list: Spot[]) {
+    [...(this.el.spots.children as HTMLCollectionOf<HTMLElement>)].forEach((d, i) => {
+      const s = list[i];
+      d.hidden = !s;
+      if (!s) return;
+      d.className = s.next ? 'next' : '';
+      d.style.setProperty('--c', s.color);
+      d.style.transform = `translate(${s.x.toFixed(1)}px, ${s.y.toFixed(1)}px) translate(-50%, -50%)`;
+      const t = s.next
+        ? fill(S.seconds, { n: Math.ceil(s.t) })
+        : s.far > 0
+          ? fill(S.metres, { n: Math.round(s.far) })
+          : '';
+      if (d.children[1].textContent !== t) d.children[1].textContent = t;
+    });
+  }
+  hit(kind: '' | 'head' | 'kill', dmg: number) {
+    // A body hit in the same tick as the kill must not downgrade the kill marker.
+    if (this.markKind === 'kill' && this.markAge < 0.12 && kind !== 'kill') return;
+    this.markKind = kind;
+    this.markAge = 0;
+    this.markSize = kind === 'kill' ? 1.45 : kind === 'head' ? 1.2 : 0.95 + Math.min(0.35, dmg / 200);
+    this.markTilt = kind === 'kill' ? 0 : (Math.random() - 0.5) * 14;
+    this.el.mark.className = `mark ${kind}`;
+    this.gap += kind ? 9 : 5;
+    if (dmg > 0) {
+      this.total = this.dmgAge < 0.9 ? this.total + dmg : dmg;
+      this.dmgAge = 0;
+      this.el.dmg.classList.toggle('head', kind === 'head');
+    }
+  }
+  hurt(dmg: number) {
+    this.vig = Math.min(1, this.vig + dmg / 45);
+  }
+  gain(n: number) {
+    this.gained = this.gainT > 0 ? this.gained + n : n;
+    this.gainT = 1.3;
+    this.bump = 1;
+  }
+  denied() {
+    this.deny = 1;
+  }
+  banner(title: string, note: string, secs: number) {
+    this.el.banner.children[0].textContent = title;
+    this.el.banner.children[1].textContent = note;
+    this.bannerT = secs;
+  }
+
+  /** Bars across the top and bottom say this is a replay, and whose eyes it is through. */
+  film(by: Cast | null, key = '') {
+    this.root.classList.toggle('filming', !!by);
+    if (!by) return;
+    const [b, note] = this.root.querySelectorAll<HTMLElement>('.film b, .film span');
+    b.textContent = S.replay;
+    note.textContent = fill(S.replayBy, { name: by.name });
+    const [cap, says] = this.root.querySelectorAll<HTMLElement>('.film kbd, .film em');
+    cap.textContent = key;
+    cap.hidden = says.hidden = !key;
+    this.cues.clear();
+  }
+
+  private talkers = '';
+  /** Who is speaking near you, and whether you are. */
+  voices(you: boolean, ids: number[], news = '') {
+    const key = `${you}|${ids}|${news}`;
+    if (key === this.talkers) return;
+    this.talkers = key;
+    const row = (name: string, color: string, cls = '') => {
+      const d = document.createElement('p'),
+        b = document.createElement('b');
+      d.className = cls;
+      d.style.setProperty('--c', color);
+      if (cls !== 'said')
+        d.innerHTML =
+          '<svg viewBox="0 0 16 16"><rect x="5.5" y="1" width="5" height="9" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5V15" fill="none"/></svg>';
+      b.textContent = name;
+      d.append(b);
+      return d;
+    };
+    this.el.voices.replaceChildren(
+      ...(news ? [row(news, '', 'said')] : []),
+      ...ids.slice(0, 4).map(i => row(this.cast[i]?.name ?? '', this.cast[i]?.color ?? '')),
+      ...(you ? [row(S.you, this.cast[0]?.color ?? '', 'you')] : []),
+    );
+  }
+
+  /** Changes only the line under the banner. */
+  note(t: string) {
+    if (this.el.banner.children[1].textContent !== t) this.el.banner.children[1].textContent = t;
+  }
+
+  update(
+    w: World,
+    viewYaw: number,
+    blockedAt: { x: number; y: number } | null,
+    focal: number,
+    scoped: number,
+    dt: number,
+  ) {
+    const me = w.players[0],
+      e = this.el;
+    this.shownLead =
+      Math.abs(me.lead - this.shownLead) < 0.6 ? me.lead : damp(this.shownLead, me.lead, 16, dt);
+    e.leadnum.textContent = me.infiniteLead ? '∞' : String(Math.floor(this.shownLead + 1e-3));
+    this.bump = Math.max(0, this.bump - dt * 6);
+    this.deny = Math.max(0, this.deny - dt * 3);
+    e.leadnum.style.transform = `translateX(${Math.sin(this.deny * 28) * this.deny * 7}px) scale(${1 + this.bump * 0.1})`;
+    e.leadnum.style.color = this.deny > 0.05 ? '#c8260b' : '';
+    this.gainT -= dt;
+    e.gain.textContent = `+${Math.round(this.gained)}`;
+    e.gain.style.opacity = me.infiniteLead || this.gained < 0.5 ? '0' : String(clamp(this.gainT * 2.5, 0, 1));
+
+    const hp = Math.max(0, me.hp);
+    this.hpGhost = this.hpGhost > hp ? damp(this.hpGhost, hp, 4, dt) : hp;
+    e.fill.style.transform = `scaleX(${hp / 100})`;
+    e.ghost.style.transform = `scaleX(${this.hpGhost / 100})`;
+    e.hpn.textContent = String(Math.ceil(hp));
+
+    WEAPON_ORDER.forEach((id, i) => {
+      const s = this.slots[i],
+        g = WEAPONS[id],
+        own = me.owned.has(id),
+        making = me.forge?.weapon === id;
+      s.classList.toggle('on', making || (own && me.weapon === id && !me.forge));
+      s.classList.toggle('no', !own && !making && me.lead < g.forge);
+      s.children[1].textContent = own
+        ? g.perShot
+          ? fill(S.ammo, { n: g.perShot })
+          : S.free
+        : fill(S.forge, { n: g.forge });
+      (s.children[3] as HTMLElement).style.transform = `scaleX(${making ? me.forge!.t / LEAD.forgeTime : 0})`;
+    });
+
+    if (w.rules === 'ffa') this.standings(w);
+    else if (w.comesBack) this.tally(w);
+    if (!e.sides.hidden)
+      [...e.sides.children].forEach((d, t) => {
+        const size = this.cast.length / w.teams;
+        [...d.children[0].children].forEach((c, n) =>
+          c.classList.toggle('out', !w.players[t * size + n].alive),
+        );
+        [...(d.children[1]?.children ?? [])].forEach((c, n) => c.classList.toggle('on', n < w.wins[t]));
+      });
+    [...e.score.querySelectorAll('.pips')].forEach((p, i) =>
+      [...p.children].forEach((c, n) => c.classList.toggle('on', n < w.wins[i])),
+    );
+
+    // The crosshair opens to the real spread cone, so what it shows is what you get.
+    this.gap = damp(this.gap, Math.max(3, Math.tan(w.spreadOf(me)) * focal), 26, dt);
+    e.cross.style.setProperty('--gap', `${this.gap.toFixed(1)}px`);
+    const inScope =
+      me.alive || this.root.classList.contains('filming') ? clamp((scoped - 0.7) / 0.25, 0, 1) : 0;
+    e.scope.style.opacity = String(inScope);
+    e.scope.parentElement!.classList.toggle('scoped', inScope > 0.5);
+    e.cross.style.opacity =
+      !me.alive || inScope > 0 ? '0' : me.sprinting || me.healing || me.forge || me.mantle ? '0.25' : '1';
+    e.blocked.style.opacity = blockedAt ? '1' : '0';
+    if (blockedAt) {
+      e.blocked.style.left = `${blockedAt.x}px`;
+      e.blocked.style.top = `${blockedAt.y}px`;
+    }
+
+    // Snap in oversized, settle in 70 ms, hold, then get out of the way.
+    const kill = this.markKind === 'kill',
+      hold = kill ? 0.34 : 0.13;
+    this.markAge += dt;
+    const punch = Math.max(0, 1 - this.markAge / 0.07) ** 2;
+    e.mark.style.opacity = String(clamp(1 - (this.markAge - hold) / 0.1, 0, 1));
+    e.mark.style.transform = `rotate(${this.markTilt}deg) scale(${this.markSize * (1 + punch * 0.7)})`;
+    const ring = kill ? clamp(this.markAge / 0.32, 0, 1) : 1;
+    e.ring.style.opacity = String(1 - ring);
+    e.ring.style.transform = `scale(${0.4 + 1.1 * (1 - (1 - ring) ** 3)})`;
+    this.dmgAge += dt;
+    e.dmg.textContent = String(Math.round(this.total));
+    e.dmg.style.opacity = String(clamp((1 - this.dmgAge) / 0.25, 0, 1));
+    e.dmg.style.transform = `scale(${1 + Math.max(0, 1 - this.dmgAge / 0.09) * 0.35})`;
+    this.cues.update(viewYaw, me.pos, dt);
+    this.vig = Math.max(0, this.vig - dt * 1.6);
+    e.vig.style.opacity = String(Math.max(this.vig * 0.75, me.alive ? clamp((32 - hp) / 32, 0, 1) * 0.5 : 0));
+
+    this.bannerT -= dt;
+    e.banner.style.opacity = String(clamp(this.bannerT * 4, 0, 1));
+
+    const dig = me.alive && !me.forge && !me.digging && w.phase !== 'countdown' && w.canDig(me);
+    const heal = me.alive && !me.healing && me.hp < 60 && me.lead >= 10;
+    e.prompt.classList.toggle('show', dig || heal || !!me.forge || !!this.plan);
+    if (this.plan) this.prompt('', this.plan);
+    else if (me.forge)
+      this.prompt(this.keyName(me.forge.weapon), fill(S.forging, { weapon: WEAPONS[me.forge.weapon].name }));
+    else if (heal) this.prompt(this.keyName('heal'), S.healHint);
+    else if (dig) this.prompt(this.keyName('dig'), S.dig);
+  }
+  private prompt(key: string, text: string) {
+    const [k, t] = this.el.prompt.children;
+    if (k.textContent !== key) k.textContent = key;
+    (k as HTMLElement).hidden = !key;
+    if (t.textContent !== text) t.textContent = text;
+  }
+}

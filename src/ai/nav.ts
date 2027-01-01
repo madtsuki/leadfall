@@ -1,0 +1,221 @@
+import { type Arena, isFree, overlaps } from '../sim/arena';
+import type { Wall } from '../sim/world';
+import { type V3, v3 } from '../sim/math';
+
+const CELL = 0.5,
+  HW = 0.3;
+interface Node {
+  x: number;
+  y: number;
+  z: number;
+  links: { to: number; cost: number }[];
+}
+
+export type Nav = ReturnType<typeof buildNav>;
+const built = new WeakMap<Arena, Nav>();
+/** Built once per map, on first use. */
+export function navFor(a: Arena): Nav {
+  let n = built.get(a);
+  if (!n) built.set(a, (n = buildNav(a)));
+  return n;
+}
+
+/** The slow part, on its own so a server can have it worked out on another thread. */
+export interface NavGrid {
+  nodes: Node[];
+  columns: number[][];
+}
+export const giveNav = (a: Arena, grid: NavGrid) => void built.set(a, buildNav(a, grid));
+
+export function navGrid(arena: Arena): NavGrid {
+  const ARENA = arena.boxes,
+    HALF = arena.half,
+    N = Math.floor((HALF * 2) / CELL);
+  const nodes: Node[] = [];
+  const columns: number[][] = Array.from({ length: N * N }, () => []);
+  const col = (ix: number, iz: number) =>
+    ix < 0 || iz < 0 || ix >= N || iz >= N ? [] : columns[iz * N + ix];
+  for (let iz = 0; iz < N; iz++)
+    for (let ix = 0; ix < N; ix++) {
+      const x = -HALF + (ix + 0.5) * CELL,
+        z = -HALF + (iz + 0.5) * CELL;
+      const tops = new Set<number>();
+      for (const b of ARENA) {
+        if (b.kind !== 'bound' && x > b.min.x && x < b.max.x && z > b.min.z && z < b.max.z) tops.add(b.max.y);
+      }
+      for (const y of tops) {
+        if (y > 3.5 || !isFree(ARENA, x, y + 0.46, z, HW, 1.36)) continue;
+        columns[iz * N + ix].push(nodes.length);
+        nodes.push({ x, y, z, links: [] });
+      }
+    }
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  for (let iz = 0; iz < N; iz++)
+    for (let ix = 0; ix < N; ix++)
+      for (const id of col(ix, iz)) {
+        const a = nodes[id];
+        for (const [dx, dz] of dirs) {
+          let walked = false;
+          for (const to of col(ix + dx, iz + dz)) {
+            if (Math.abs(nodes[to].y - a.y) <= 0.45) {
+              a.links.push({ to, cost: CELL });
+              walked = true;
+            }
+          }
+          if (walked) continue;
+          // Bodies can't stand right against a ledge, so drops and mantles span up to 1.5 m.
+          for (let s = 1; s <= 3; s++) {
+            let found = false;
+            for (const to of col(ix + dx * s, iz + dz * s)) {
+              const b = nodes[to],
+                dy = b.y - a.y,
+                hi = Math.max(a.y, b.y);
+              if (dy > 2.5 || Math.abs(dy) <= 0.45) continue;
+              if (
+                !isFree(ARENA, a.x, hi + 0.05, a.z, HW, 1.75) ||
+                !isFree(ARENA, b.x, hi + 0.05, b.z, HW, 1.75)
+              )
+                continue;
+              // Nothing may stand in between, such as a parapet along the edge.
+              let clear = true;
+              for (let q = 1; q < s * 2; q++)
+                clear &&= isFree(
+                  ARENA,
+                  a.x + (b.x - a.x) * (q / (s * 2)),
+                  hi + 0.05,
+                  a.z + (b.z - a.z) * (q / (s * 2)),
+                  HW,
+                  1.75,
+                );
+              if (!clear) continue;
+              a.links.push({ to, cost: CELL * s + (dy > 0 ? 2.5 + dy : 0.3) });
+              found = true;
+            }
+            if (found) break;
+          }
+        }
+      }
+  return { nodes, columns };
+}
+
+function buildNav(arena: Arena, grid = navGrid(arena)) {
+  const { nodes, columns } = grid,
+    HALF = arena.half,
+    N = Math.floor((HALF * 2) / CELL);
+  const col = (ix: number, iz: number) =>
+    ix < 0 || iz < 0 || ix >= N || iz >= N ? [] : columns[iz * N + ix];
+  const cellOf = (v: number) => Math.floor((v + HALF) / CELL);
+
+  function nearestNode(p: V3): number {
+    const cx = cellOf(p.x),
+      cz = cellOf(p.z);
+    let best = -1,
+      bd = Infinity;
+    // Keep looking past a node overhead: under a bridge, the floor beside you is where you are.
+    for (let r = 0; r <= 3 && bd > 6; r++) {
+      for (let iz = cz - r; iz <= cz + r; iz++)
+        for (let ix = cx - r; ix <= cx + r; ix++) {
+          for (const id of col(ix, iz)) {
+            const n = nodes[id],
+              dy = p.y - n.y;
+            const d = Math.hypot(n.x - p.x, n.z - p.z) + (dy < -0.5 ? 6 : Math.abs(dy) * 1.5);
+            if (d < bd) {
+              bd = d;
+              best = id;
+            }
+          }
+        }
+    }
+    return best;
+  }
+
+  const blocked = (id: number, walls: Wall[]) => {
+    const n = nodes[id];
+    return walls.some(w => overlaps(w.box, n.x, n.y + 0.1, n.z, 0.34, 1.6));
+  };
+
+  const g = new Float32Array(nodes.length),
+    from = new Int32Array(nodes.length),
+    seen = new Uint8Array(nodes.length);
+
+  function findPath(a: V3, b: V3, walls: Wall[]): V3[] {
+    const s = nearestNode(a),
+      e = nearestNode(b);
+    if (s < 0 || e < 0) return [];
+    g.fill(Infinity);
+    from.fill(-1);
+    seen.fill(0);
+    const goal = nodes[e];
+    const h = (id: number) => Math.hypot(nodes[id].x - goal.x, nodes[id].z - goal.z);
+    const heap: [number, number][] = [];
+    const push = (f: number, id: number) => {
+      let i = heap.push([f, id]) - 1;
+      while (i > 0) {
+        const q = (i - 1) >> 1;
+        if (heap[q][0] <= heap[i][0]) break;
+        [heap[q], heap[i]] = [heap[i], heap[q]];
+        i = q;
+      }
+    };
+    const pop = () => {
+      const top = heap[0],
+        last = heap.pop()!;
+      if (heap.length) {
+        heap[0] = last;
+        for (let i = 0; ;) {
+          const l = i * 2 + 1,
+            r = l + 1;
+          let m = i;
+          if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
+          if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
+          if (m === i) break;
+          [heap[m], heap[i]] = [heap[i], heap[m]];
+          i = m;
+        }
+      }
+      return top[1];
+    };
+    g[s] = 0;
+    push(h(s), s);
+    while (heap.length) {
+      const id = pop();
+      if (seen[id]) continue;
+      seen[id] = 1;
+      if (id === e) break;
+      for (const l of nodes[id].links) {
+        if (seen[l.to]) continue;
+        const c = g[id] + l.cost;
+        if (c >= g[l.to] || (walls.length && blocked(l.to, walls))) continue;
+        g[l.to] = c;
+        from[l.to] = id;
+        push(c + h(l.to), l.to);
+      }
+    }
+    if (from[e] < 0 && e !== s) return [];
+    const out: V3[] = [];
+    for (let id = e; id >= 0; id = from[id]) out.push(v3(nodes[id].x, nodes[id].y, nodes[id].z));
+    return out.reverse();
+  }
+
+  /** Can a body walk a straight line between two points without jumping or dropping? */
+  function walkable(a: V3, b: V3, walls: Wall[]): boolean {
+    const d = Math.hypot(b.x - a.x, b.z - a.z),
+      n = Math.ceil(d / 0.25);
+    let y = a.y;
+    for (let i = 1; i <= n; i++) {
+      const x = a.x + ((b.x - a.x) * i) / n,
+        z = a.z + ((b.z - a.z) * i) / n;
+      const id = col(cellOf(x), cellOf(z)).find(q => Math.abs(nodes[q].y - y) <= 0.45);
+      if (id === undefined || blocked(id, walls)) return false;
+      y = nodes[id].y;
+    }
+    return true;
+  }
+
+  return { nodes: nodes as readonly Node[], nearestNode, findPath, walkable };
+}

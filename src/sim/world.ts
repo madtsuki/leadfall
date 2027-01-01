@@ -1,0 +1,1393 @@
+import { type Badge, badgesFor, BURST } from './badges';
+import {
+  type Arena,
+  type Box,
+  FOUNDRY,
+  isFree,
+  liveBoxes,
+  near,
+  overlaps,
+  raycast,
+  depth,
+  inTurn,
+  type Turn,
+  turned,
+} from './arena';
+import {
+  CROUCH_SPREAD,
+  DT,
+  FFA,
+  HEADSHOT,
+  HEAT,
+  LEAD,
+  MOVE,
+  ROUND,
+  THIN,
+  type WeaponId,
+  WEAPON_ORDER,
+  WEAPONS,
+  TEAM,
+  ZONE,
+} from './config';
+import { add, clamp, copy, dirFrom, dist, dot, len, norm, rng, sub, type V3, v3 } from './math';
+
+import { newStats, type Stats } from './stats';
+
+export interface Input {
+  mx: number;
+  mz: number; // strafe right, forward; length <= 1
+  yaw: number;
+  pitch: number;
+  aim: V3; // world point under the crosshair
+  jump: boolean;
+  sprint: boolean;
+  crouch: boolean;
+  fire: boolean;
+  ads: boolean;
+  heal: boolean;
+  dig: boolean;
+  select: WeaponId | null; // edge-triggered
+  wall: boolean; // edge-triggered
+  wallAimed: boolean; // where you point, instead of straight ahead
+  wallTurn: number; // eighths of a turn from facing you
+  melt: boolean; // edge-triggered
+}
+export const emptyInput = (): Input => ({
+  mx: 0,
+  mz: 0,
+  yaw: 0,
+  pitch: 0,
+  aim: v3(),
+  jump: false,
+  sprint: false,
+  crouch: false,
+  fire: false,
+  ads: false,
+  heal: false,
+  dig: false,
+  select: null,
+  wall: false,
+  wallAimed: false,
+  wallTurn: 0,
+  melt: false,
+});
+
+export interface Player {
+  id: number;
+  team: number;
+  life: number; // goes up with every spawn
+  clock: number; // seconds this player has been moved for: online, that is counted per player
+  safe: number; // seconds of spawn protection left
+  pos: V3;
+  prev: V3;
+  vel: V3;
+  yaw: number;
+  pitch: number;
+  aim: V3;
+  height: number;
+  grounded: boolean;
+  airTime: number;
+  stoodAt: number; // height of the last ground underfoot
+  jumpBuf: number;
+  jumpHeld: boolean;
+  sprinting: boolean;
+  crouching: boolean;
+  ads: boolean;
+  sliding: boolean;
+  slideTime: number;
+  slideCd: number;
+  mantle: { t: number; dur: number; from: V3; to: V3; dir: V3; speed: number } | null;
+  hp: number;
+  lead: number;
+  alive: boolean;
+  weapon: WeaponId;
+  owned: Set<WeaponId>;
+  cooldown: number;
+  readyAt: Partial<Record<WeaponId, number>>; // when, on their own clock, each holstered gun can fire again
+  bloom: number;
+  heat: number; // 0 to 1
+  triggerHeld: boolean;
+  sinceShot: number;
+  forge: { weapon: WeaponId; t: number } | null;
+  healing: number; // seconds held
+  digging: boolean;
+  digT: number;
+  infiniteLead: boolean;
+}
+
+export interface Slug {
+  id: number;
+  pos: V3;
+  normal: V3;
+  value: number;
+  born: number;
+  wallId?: number;
+}
+export interface Wall {
+  id: number;
+  owner: number;
+  box: Box;
+  hp: number;
+  yaw: number;
+  born: number;
+  mined: number;
+}
+export interface Pickup {
+  id: number;
+  pos: V3;
+  vel: V3;
+  value: number;
+  rest: boolean;
+  born: number;
+  pile: number;
+}
+
+/** How a kill was made, for the feed and the badges. */
+export interface Finish {
+  weapon: WeaponId;
+  head: boolean;
+  run: number; // the killer's kills since last dying
+  badges: Badge[];
+}
+
+export type Ev =
+  | { t: 'shot'; p: number; weapon: WeaponId; ends: V3[] }
+  | { t: 'dry'; p: number }
+  | { t: 'spawn'; p: number }
+  | { t: 'impact'; pos: V3; normal: V3; lead: boolean; metal: boolean }
+  | { t: 'hit'; from: number; to: number; dmg: number; head: boolean; pos: V3; dir: V3 }
+  | ({ t: 'death'; p: number; by: number; pos: V3; dir: V3; force: number } & Finish)
+  | { t: 'jump' | 'slide' | 'mantle' | 'equip' | 'forgeStart' | 'forgeCancel' | 'melt' | 'denied'; p: number }
+  | { t: 'land'; p: number; speed: number }
+  | { t: 'forged'; p: number; weapon: WeaponId }
+  | { t: 'dig'; p: number; pos: V3 }
+  | { t: 'pickup'; p: number; pos: V3; value: number }
+  | { t: 'wall'; p: number; id: number; pos: V3 }
+  | { t: 'wallGone'; id: number; pos: V3; yaw: number; mined: boolean }
+  | { t: 'zone'; did: 'open' | 'held' | 'contested'; team: number }
+  | { t: 'phase'; phase: Phase; winner: number };
+
+export type Phase = 'countdown' | 'live' | 'over' | 'matchOver';
+
+export const eyeOf = (p: Player): V3 => v3(p.pos.x, p.pos.y + p.height * 0.86, p.pos.z);
+export const chestOf = (p: Player): V3 => v3(p.pos.x, p.pos.y + p.height * 0.62, p.pos.z);
+/** Low stances keep the whole head inside the body's height, so 1.2 m cover hides all of you. */
+export const headOf = (p: Player): V3 =>
+  v3(p.pos.x, p.pos.y + p.height - (p.height < 1.5 ? 0.24 : 0.18), p.pos.z);
+
+/** How wide the body is for its health: 1 unhurt, down to 0.77 nearly dead. What you see is what can be hit. */
+export const slimOf = (hp: number) => THIN.least + (1 - THIN.least) * clamp(hp / 100, 0, 1);
+
+/** Distance along the ray where it enters a fat segment, or null. */
+function rayCapsule(o: V3, d: V3, a: V3, b: V3, r: number): number | null {
+  const u = sub(b, a),
+    w = sub(o, a);
+  const uu = dot(u, u),
+    ud = dot(u, d),
+    wu = dot(w, u),
+    wd = dot(w, d);
+  const den = uu - ud * ud;
+  let s = uu < 1e-9 ? 0 : den < 1e-9 ? 0 : clamp((wu - wd * ud) / den, 0, 1);
+  const t = s * ud - wd;
+  if (t < 0) return null;
+  s = uu < 1e-9 ? 0 : clamp(dot(sub(add(o, d, t), a), u) / uu, 0, 1);
+  const c = add(a, u, s),
+    p = add(o, d, t);
+  const q = dist(c, p);
+  return q > r ? null : Math.max(0, t - Math.sqrt(r * r - q * q));
+}
+
+export function rayPlayer(o: V3, d: V3, p: Player): { t: number; head: boolean } | null {
+  const h = headOf(p);
+  const th = rayCapsule(o, d, h, h, 0.23);
+  const tb = rayCapsule(
+    o,
+    d,
+    v3(p.pos.x, p.pos.y + 0.25, p.pos.z),
+    v3(p.pos.x, p.pos.y + p.height - 0.5, p.pos.z),
+    THIN.body * slimOf(p.hp),
+  );
+  if (th === null && tb === null) return null;
+  // Favour the head when both are crossed: the body capsule is wider than the visible stick.
+  if (th !== null && (tb === null || th <= tb + 0.12)) return { t: th, head: true };
+  return { t: tb!, head: false };
+}
+
+/** Rounding must not move anything to another step: online, two machines keep the same timers to different precision. */
+const SOON = 1e-5;
+
+export type Rules = 'rounds' | 'ffa' | 'kills' | 'point' | 'practice';
+/** The spot to hold: which one, for how long, who scores from it (-1 is nobody). */
+export interface Zone {
+  i: number;
+  t: number;
+  open: boolean;
+  team: number;
+  contested: boolean;
+}
+export interface WorldOptions {
+  rules?: Rules;
+  players?: number;
+  /** How many teams, when the rules are rounds. Players are split evenly, in order. */
+  teams?: number;
+  /** Rounds that win the match. */
+  rounds?: number;
+  /** When you come back: kills or points that win, seconds until you are back, and seconds a match may last (0 is no limit). */
+  target?: number;
+  respawn?: number;
+  time?: number;
+  /** Team kills: lives each player has. 0 is no limit. */
+  lives?: number;
+  /** Seconds the point stays in one place. */
+  stay?: number;
+  arena?: Arena;
+}
+
+/** What online play changes about a world. Offline none of it is set. */
+export interface Online {
+  /** This copy decides what happens. A player's own machine only predicts, so there nobody is hurt and nothing is used up. */
+  decides: boolean;
+  /** Random numbers for this player's next shot, the same on both machines. */
+  luck: () => () => number;
+  /** An enemy as the shooter saw them, or null if they weren't there to be hit. */
+  seen: (q: Player) => Player | null;
+  /** What stood in the way, as the shooter saw it. */
+  cover: () => Box[];
+  /** The same number for a wall on both machines. */
+  wallId: () => number;
+}
+
+export class World {
+  online: Online | null = null;
+  readonly rules: Rules;
+  readonly arena: Arena;
+  players: Player[] = [];
+  boxes: Box[];
+  slugs: Slug[] = [];
+  walls: Wall[] = [];
+  pickups: Pickup[] = [];
+  scrapTimers: number[];
+  events: Ev[] = [];
+  time = 0;
+  phase: Phase = 'countdown';
+  phaseT = ROUND.countdown;
+  /** Rounds won, by team. */
+  wins: number[];
+  readonly teams: number;
+  /** By player. */
+  kills: number[];
+  deaths: number[];
+  /** By player, for the whole match. */
+  stats: Stats[];
+  private streak: number[];
+  private burst: { n: number; at: number }[];
+  private nemesis: number[];
+  private drawn = false; // the match has had its first kill
+  timeLeft: number;
+  readonly winsNeeded: number;
+  readonly target: number;
+  readonly respawn: number;
+  /** Kills or seconds held, by team, when the rules let you come back. */
+  points: number[];
+  /** Lives left after this one, by player. */
+  livesLeft: number[];
+  zone: Zone | null = null;
+  private stay: number;
+  round = 1;
+  lastWinner = -1;
+  rand: () => number;
+  /** Seconds until each player is back. */
+  back: number[] = [];
+  private fallen: { pos: V3; at: number }[] = [];
+  private usedAt = new Map<number, number>();
+  private lives = 0;
+  private nextId = 1;
+  private respawnT = 0;
+
+  constructor(seed = 1, o: WorldOptions = {}) {
+    this.rand = rng(seed);
+    this.rules = o.rules ?? 'rounds';
+    this.arena = o.arena ?? FOUNDRY;
+    this.boxes = liveBoxes(this.arena);
+    this.scrapTimers = this.arena.scrap.map(() => 0);
+    const n = o.players ?? 2;
+    this.teams = this.rules === 'ffa' ? n : (o.teams ?? 2);
+    this.winsNeeded = o.rounds ?? ROUND.winsNeeded;
+    this.target =
+      o.target ?? { ffa: FFA.kills, kills: TEAM.kills, point: TEAM.points }[this.rules as string] ?? 0;
+    this.points = Array(this.teams).fill(0);
+    this.livesLeft = Array(n).fill(((this.rules === 'kills' && o.lives) || Infinity) - 1);
+    this.stay = o.stay ?? ZONE.stay;
+    if (this.rules === 'point') this.zone = { i: 0, t: ZONE.first, open: false, team: -1, contested: false };
+    this.respawn = o.respawn ?? FFA.respawn;
+    this.timeLeft = (o.time ?? FFA.time) || Infinity;
+    this.wins = Array(this.teams).fill(0);
+    this.kills = Array(n).fill(0);
+    this.deaths = Array(n).fill(0);
+    this.streak = Array(n).fill(0);
+    this.burst = Array.from({ length: n }, () => ({ n: 0, at: -99 }));
+    this.nemesis = Array(n).fill(-1);
+    this.stats = Array.from({ length: n }, newStats);
+    for (let i = 0; i < n; i++) this.players.push(this.spawn(i, LEAD.start));
+    if (this.practice) {
+      this.phase = 'live';
+      this.players[0].infiniteLead = true;
+      this.players[0].lead = 999;
+      this.players[1].pos = v3(0, 0, 9.5);
+      this.players[1].prev = copy(this.players[1].pos);
+    }
+  }
+
+  /** Practice range: no rounds, targets respawn. */
+  get practice() {
+    return this.rules === 'practice';
+  }
+  /** You come back after going down, instead of waiting for the next round. */
+  get comesBack() {
+    return this.rules === 'ffa' || this.rules === 'kills' || this.rules === 'point';
+  }
+  /** Where the point is `ahead` moves from now. */
+  zoneAt(ahead = 0): V3 {
+    const list = this.arena.points ?? [this.arena.centre];
+    return list[(this.zone!.i + ahead) % list.length];
+  }
+  inZone(p: Player, r = ZONE.radius) {
+    const c = this.zoneAt();
+    return Math.hypot(p.pos.x - c.x, p.pos.z - c.z) < r;
+  }
+  teamOf(id: number) {
+    return Math.floor((id * this.teams) / this.kills.length);
+  }
+  enemies(p: Player) {
+    return this.players.filter(q => q.team !== p.team);
+  }
+
+  /**
+   * Starts mid-match are scored, not random: away from enemies and out of their sight, not where someone just died or
+   * appeared, but not so far off that you spend the match walking. Teams lean towards their own, but never onto the
+   * point.
+   */
+  private openSpawn(id: number) {
+    let best = 0,
+      top = -Infinity;
+    const team = this.teamOf(id),
+      list = this.arena.open ?? this.arena.spawns,
+      foes = this.players.filter(q => q.alive && q.team !== team),
+      mates = this.players.filter(q => q.alive && q.team === team && q.id !== id);
+    list.forEach((s, i) => {
+      let score = this.rand() * 120 - 500 * clamp(1 - (this.time - (this.usedAt.get(i) ?? -9)) / 3, 0, 1);
+      let near = Infinity;
+      const eye = v3(s.pos.x, s.pos.y + 1.5, s.pos.z);
+      for (const q of foes) {
+        const d = dist(q.pos, s.pos);
+        near = Math.min(near, d);
+        if (d < 45 && !raycast(this.boxes, eye, norm(sub(eyeOf(q), eye)), dist(eyeOf(q), eye))) score -= 450;
+      }
+      if (foes.length) score -= Math.max(0, 20 - near) * 60 + Math.max(0, near - 32) * 12;
+      if (mates.length) score -= Math.max(0, Math.min(...mates.map(q => dist(q.pos, s.pos))) - 12) * 6;
+      if (this.zone)
+        for (const k of this.zone.t < 6 ? [0, 1] : [0]) if (dist(this.zoneAt(k), s.pos) < 13) score -= 500;
+      for (const f of this.fallen)
+        if (dist(f.pos, s.pos) < 9) score -= 300 * clamp(1 - (this.time - f.at) / 7, 0, 1);
+      // Somebody built a wall here.
+      if (!isFree(this.boxes, s.pos.x, s.pos.y + 0.01, s.pos.z, MOVE.halfWidth, MOVE.stand)) score -= 1e5;
+      if (score > top) {
+        top = score;
+        best = i;
+      }
+    });
+    this.usedAt.set(best, this.time);
+    return list[best];
+  }
+
+  private spawn(id: number, lead: number): Player {
+    const team = this.teamOf(id);
+    const s =
+      this.rules === 'ffa' || (this.comesBack && this.players.length > id)
+        ? this.openSpawn(id)
+        : this.arena.spawns.filter(q => q.team === (team + this.round - 1) % this.teams)[
+            id - (team * this.kills.length) / this.teams
+          ];
+    return {
+      id,
+      team,
+      life: ++this.lives,
+      clock: 0,
+      safe: 0,
+      pos: copy(s.pos),
+      prev: copy(s.pos),
+      vel: v3(),
+      yaw: s.yaw,
+      pitch: 0,
+      aim: v3(),
+      height: MOVE.stand,
+      grounded: true,
+      airTime: 0,
+      stoodAt: s.pos.y,
+      jumpBuf: 0,
+      jumpHeld: false,
+      sprinting: false,
+      crouching: false,
+      ads: false,
+      sliding: false,
+      slideTime: 0,
+      slideCd: 0,
+      mantle: null,
+      hp: 100,
+      lead,
+      alive: true,
+      weapon: 'pistol',
+      owned: new Set<WeaponId>(['pistol']),
+      cooldown: 0,
+      readyAt: {},
+      bloom: 0,
+      heat: 0,
+      triggerHeld: false,
+      sinceShot: 9,
+      forge: null,
+      healing: 0,
+      digging: false,
+      digT: 0,
+      infiniteLead: false,
+    };
+  }
+
+  private setPhase(phase: Phase, t: number, winner = -1) {
+    this.phase = phase;
+    this.phaseT = t;
+    this.events.push({ t: 'phase', phase, winner });
+  }
+
+  private nextRound() {
+    const lead = this.players.map(p =>
+      p.team === this.lastWinner
+        ? LEAD.winnerBase + Math.min(LEAD.winnerCarryMax, Math.floor(p.lead))
+        : LEAD.loserStart,
+    );
+    // Teams move one start round each time, so over a match no team keeps the better one.
+    this.round++;
+    this.players = lead.map((l, i) => this.spawn(i, l));
+    this.slugs = [];
+    this.walls = [];
+    this.pickups = [];
+    this.boxes = liveBoxes(this.arena);
+    this.scrapTimers.fill(0);
+    this.setPhase('countdown', ROUND.countdown);
+  }
+
+  /** Kills or points decide it; when time runs out the leader wins, and a tie plays on until someone scores. */
+  private stepOpen(dt: number) {
+    if (this.phase === 'countdown') {
+      if ((this.phaseT -= dt) <= 0) this.setPhase('live', 0);
+      return;
+    }
+    if (this.phase !== 'live') return;
+    this.timeLeft = Math.max(0, this.timeLeft - dt);
+    this.players.forEach((p, i) => {
+      if (p.alive || (this.back[i] -= dt) > 0) return;
+      this.players[i] = this.spawn(i, LEAD.start);
+      this.players[i].safe = FFA.safe;
+      this.events.push({ t: 'spawn', p: i });
+    });
+    this.fallen = this.fallen.filter(f => this.time - f.at < 7);
+    this.pickups = this.pickups.filter(q => q.pile >= 0 || this.time - q.born < FFA.leftovers);
+    if (this.zone) this.stepZone(this.zone, dt);
+    if (this.rules === 'kills') {
+      const left = new Set(this.players.filter(p => p.alive || this.livesLeft[p.id] >= 0).map(p => p.team));
+      if (left.size === 1) return this.setPhase('matchOver', 0, [...left][0]);
+    }
+    const top = Math.max(...this.points),
+      lead = this.points.filter(k => k === top).length;
+    if (top >= this.target || (this.timeLeft <= 0 && lead === 1))
+      this.setPhase('matchOver', 0, this.points.indexOf(top));
+  }
+  /** One team alone on the point scores a point a second. Anyone else in there stops it. */
+  private stepZone(z: Zone, dt: number) {
+    if ((z.t -= dt) <= 0) {
+      if (z.open) z.i = (z.i + 1) % (this.arena.points?.length ?? 1);
+      z.open = true;
+      z.t = this.stay;
+      z.team = -1;
+      z.contested = false;
+      this.events.push({ t: 'zone', did: 'open', team: -1 });
+    }
+    if (!z.open) return;
+    const inside = this.players.filter(p => p.alive && this.inZone(p)),
+      sides = new Set(inside.map(p => p.team)),
+      team = sides.size === 1 ? [...sides][0] : -1;
+    if (sides.size > 1 && !z.contested) this.events.push({ t: 'zone', did: 'contested', team: -1 });
+    else if (team >= 0 && team !== z.team) this.events.push({ t: 'zone', did: 'held', team });
+    z.contested = sides.size > 1;
+    z.team = team;
+    if (team < 0) return;
+    this.points[team] += dt;
+    for (const p of inside) this.stats[p.id].held += dt;
+  }
+  /** Seconds until this player is back. */
+  backIn(id: number) {
+    return this.players[id].alive ? 0 : Math.max(0, this.back[id] ?? 0);
+  }
+  /** Nothing left to come back with. */
+  outOf(id: number) {
+    return !this.players[id].alive && this.livesLeft[id] < 0;
+  }
+
+  step(inputs: Input[], dt = DT) {
+    this.open(dt);
+    for (const p of this.players) {
+      p.prev = copy(p.pos);
+      this.act(p, inputs[p.id], dt);
+    }
+    this.close(dt);
+  }
+  /** The parts of a step, for a server whose players' inputs arrive unevenly: `open`, any number of `act`, `close`. */
+  open(dt = DT) {
+    this.time += dt;
+    if (this.practice) this.stepPractice(dt);
+    else if (this.comesBack) this.stepOpen(dt);
+    else if (this.phase !== 'live' && this.phase !== 'matchOver') {
+      this.phaseT -= dt;
+      if (this.phaseT <= 0) {
+        if (this.phase === 'countdown') this.setPhase('live', 0);
+        else if (this.wins[this.lastWinner] >= this.winsNeeded)
+          this.setPhase('matchOver', 0, this.lastWinner);
+        else this.nextRound();
+      }
+    }
+  }
+  act(p: Player, inp: Input, dt = DT, frozen = this.phase === 'countdown') {
+    if (p.alive) this.stepPlayer(p, inp, dt, frozen);
+  }
+  close(dt = DT) {
+    this.stepApart(dt);
+    if (this.phase === 'live')
+      for (const p of this.players) {
+        if (!p.alive) continue;
+        const s = this.stats[p.id];
+        s.time += dt;
+        s.distance += Math.hypot(p.pos.x - p.prev.x, p.pos.z - p.prev.z);
+      }
+    this.stepPickups(dt);
+  }
+
+  /** Bodies can't share a spot. They ease apart instead of blocking, so nobody can be pinned in a doorway. */
+  private stepApart(dt: number) {
+    for (let i = 0; i < this.players.length; i++)
+      for (let j = i + 1; j < this.players.length; j++) this.part(this.players[i], this.players[j], dt);
+  }
+  /** Moves a pair apart, or only the first of them. */
+  part(a: Player, b: Player, dt = DT, both = true) {
+    const gap = MOVE.halfWidth * 2;
+    if (!a.alive || !b.alive || a.mantle || b.mantle) return;
+    if (a.pos.y > b.pos.y + b.height || b.pos.y > a.pos.y + a.height) return;
+    let x = b.pos.x - a.pos.x,
+      z = b.pos.z - a.pos.z,
+      d = Math.hypot(x, z);
+    if (d >= gap) return;
+    if (d < 0.001) [x, z, d] = [1, 0, 1];
+    const push = Math.min(gap - d, 5 * dt) / 2 / d;
+    for (const [p, s] of both
+      ? ([
+          [a, -1],
+          [b, 1],
+        ] as const)
+      : ([[a, -1]] as const)) {
+      const vel = copy(p.vel);
+      this.moveAxis(p, 'x', x * push * s, false);
+      this.moveAxis(p, 'z', z * push * s, false);
+      p.vel = vel;
+    }
+  }
+
+  private stepPractice(dt: number) {
+    const [me, target] = this.players;
+    me.hp = Math.min(100, me.hp + 20 * dt);
+    if (!target.alive && (this.respawnT -= dt) <= 0) {
+      this.players[1] = { ...this.spawn(1, 0), pos: v3((this.rand() - 0.5) * 8, 0, 9.5) };
+      this.players[1].prev = copy(this.players[1].pos);
+    }
+  }
+
+  // ---------------------------------------------------------------- player
+
+  private stepPlayer(p: Player, inp: Input, dt: number, frozen: boolean) {
+    p.clock += dt;
+    p.yaw = inp.yaw;
+    p.pitch = inp.pitch;
+    p.aim = copy(inp.aim);
+    p.cooldown = Math.max(0, p.cooldown - dt);
+    p.bloom = Math.max(0, p.bloom - dt * 0.09);
+    p.sinceShot += dt;
+    if (p.sinceShot > HEAT.rest) p.heat = Math.max(0, p.heat - HEAT.cool * dt);
+    p.slideCd = Math.max(0, p.slideCd - dt);
+    p.safe = Math.max(0, p.safe - dt);
+    if (p.infiniteLead) p.lead = 999;
+
+    this.stepActions(p, inp, dt, frozen);
+    if (p.mantle) this.stepMantle(p, dt);
+    else this.stepMove(p, inp, dt, frozen);
+  }
+
+  weight(p: Player) {
+    if (p.infiniteLead) return 1;
+    return 1 - LEAD.heavySlow * clamp((p.lead - LEAD.heavyFrom) / (LEAD.heavyFull - LEAD.heavyFrom), 0, 1);
+  }
+
+  private stepActions(p: Player, inp: Input, dt: number, frozen: boolean) {
+    if (inp.select) this.select(p, inp.select);
+    if (p.forge) {
+      p.forge.t += dt;
+      if (p.forge.t >= LEAD.forgeTime - SOON) {
+        const w = p.forge.weapon;
+        p.owned.add(w);
+        p.weapon = w;
+        p.forge = null;
+        p.cooldown = 0.12;
+        this.stats[p.id].leadGuns += WEAPONS[w].forge;
+        this.events.push({ t: 'forged', p: p.id, weapon: w });
+      }
+    }
+    if (inp.melt && p.weapon !== 'pistol' && !p.forge) {
+      p.lead += WEAPONS[p.weapon].forge * LEAD.meltReturn;
+      p.owned.delete(p.weapon);
+      p.weapon = [...WEAPON_ORDER].reverse().find(w => p.owned.has(w))!;
+      this.events.push({ t: 'melt', p: p.id });
+    }
+
+    const canHeal = inp.heal && !p.forge && p.grounded && p.hp < 100 && p.lead >= 1 && !frozen && !p.sliding;
+    p.healing = canHeal ? p.healing + dt : 0;
+    if (p.healing > LEAD.healWindup) {
+      const n = Math.min(LEAD.healPerSecond * dt, 100 - p.hp, p.lead);
+      p.hp += n;
+      p.lead -= n;
+      this.stats[p.id].healed += n;
+    }
+
+    p.digging = inp.dig && !p.healing && !p.forge && !frozen && !p.mantle && this.dig(p, dt);
+    p.ads = inp.ads && !p.forge && !p.healing && !p.digging && !p.mantle;
+    if (inp.wall && !frozen) this.placeWall(p, inp);
+
+    const w = WEAPONS[p.weapon];
+    const pressed = inp.fire && (w.auto || !p.triggerHeld);
+    // Tapping slightly early still counts, so fast semi-auto clicks are never eaten.
+    if (!inp.fire) p.triggerHeld = false;
+    if (pressed && p.cooldown <= SOON && !frozen && !p.forge && !p.healing && !p.digging && !p.mantle) {
+      p.triggerHeld = true;
+      if (p.lead < w.perShot) {
+        p.cooldown = 0.25;
+        this.events.push({ t: 'dry', p: p.id });
+      } else this.fire(p);
+    }
+  }
+
+  private select(p: Player, w: WeaponId) {
+    if (p.forge) {
+      p.lead += WEAPONS[p.forge.weapon].forge;
+      const same = p.forge.weapon === w;
+      p.forge = null;
+      this.events.push({ t: 'forgeCancel', p: p.id });
+      if (same) return;
+    }
+    if (p.owned.has(w)) {
+      if (p.weapon === w) return;
+      // Each gun keeps its own cooldown: swapping to a sidearm is quick, swapping back can't skip a bolt pull.
+      p.readyAt[p.weapon] = p.clock + p.cooldown;
+      p.weapon = w;
+      p.cooldown = Math.max(0.22, (p.readyAt[w] ?? 0) - p.clock);
+      this.events.push({ t: 'equip', p: p.id });
+    } else if (p.lead >= WEAPONS[w].forge) {
+      p.lead -= WEAPONS[w].forge;
+      p.forge = { weapon: w, t: 0 };
+      this.events.push({ t: 'forgeStart', p: p.id });
+    } else this.events.push({ t: 'denied', p: p.id });
+  }
+
+  spreadOf(p: Player) {
+    const w = WEAPONS[p.weapon];
+    const move = Math.min(1, Math.hypot(p.vel.x, p.vel.z) / MOVE.sprint) * 0.014 + (p.grounded ? 0 : 0.014);
+    const hot = w.heat ? (Math.max(0, p.heat - HEAT.free) / (1 - HEAT.free)) * HEAT.spread : 0;
+    // Steadies as you sink, so tapping crouch isn't enough.
+    const low = p.crouching ? clamp((MOVE.stand - p.height) / (MOVE.stand - MOVE.crouch), 0, 1) : 0;
+    const cone = (p.ads ? w.adsSpread + move * 0.4 : w.spread + move) + (p.bloom + hot) * (p.ads ? 0.6 : 1);
+    return cone * (1 - (1 - CROUCH_SPREAD) * low);
+  }
+
+  /** Where bullets leave from. Deliberately the shoulder, not the animated muzzle. */
+  shotOrigin(p: Player): V3 {
+    const e = eyeOf(p);
+    return v3(e.x + Math.cos(p.yaw) * 0.16, e.y - 0.12, e.z - Math.sin(p.yaw) * 0.16);
+  }
+
+  aimDir(p: Player): V3 {
+    const look = dirFrom(p.yaw, p.pitch);
+    const d = norm(sub(p.aim, this.shotOrigin(p)));
+    return dot(d, look) > 0.6 ? d : look;
+  }
+
+  private fire(p: Player) {
+    const w = WEAPONS[p.weapon];
+    // Shots after a round is won can't hurt anyone, so they don't count against your aim.
+    const s = this.stats[p.id],
+      g = this.phase === 'live' ? s.guns[w.id] : null;
+    if (g) g.shots++;
+    if (!this.practice || p.id !== 0) {
+      p.lead -= w.perShot;
+      if (g) s.leadShot += w.perShot;
+    }
+    p.safe = 0;
+    p.cooldown = w.interval;
+    p.sinceShot = 0;
+    const o = this.shotOrigin(p),
+      base = this.aimDir(p),
+      cone = this.spreadOf(p);
+    p.bloom = Math.min(w.bloomMax, p.bloom + w.bloom);
+    p.heat = Math.min(1, p.heat + w.heat);
+    const side = norm(v3(-base.z, 0, base.x));
+    const up = v3(
+      side.y * base.z - side.z * base.y,
+      side.z * base.x - side.x * base.z,
+      side.x * base.y - side.y * base.x,
+    );
+    const ends: V3[] = [];
+    const hits = new Map<Player, { dmg: number; head: boolean; pos: V3 }>(),
+      foes = this.enemies(p).filter(q => q.alive),
+      targets = foes.map(q => (this.online ? this.online.seen(q) : q)),
+      cover = this.online?.cover() ?? this.boxes,
+      rand = this.online?.luck() ?? this.rand;
+    for (let i = 0; i < w.pellets; i++) {
+      const a = rand() * Math.PI * 2,
+        r = Math.sqrt(rand()) * cone;
+      const d = norm(add(add(base, side, Math.cos(a) * r), up, Math.sin(a) * r));
+      const wall = raycast(cover, o, d, 120);
+      let body = null as { t: number; head: boolean } | null,
+        foe = null as Player | null;
+      targets.forEach((q, n) => {
+        const hit = q && rayPlayer(o, d, q);
+        if (hit && (!body || hit.t < body.t)) {
+          body = hit;
+          foe = foes[n];
+        }
+      });
+      if (body && foe && (!wall || body.t < wall.t)) {
+        const k = clamp((body.t - w.falloffStart) / (w.falloffEnd - w.falloffStart), 0, 1);
+        const h = hits.get(foe) ?? { dmg: 0, head: false, pos: o };
+        h.dmg += w.damage * (1 - 0.65 * k) * (body.head ? HEADSHOT : 1);
+        h.head ||= body.head;
+        h.pos = add(o, d, body.t);
+        hits.set(foe, h);
+        ends.push(h.pos);
+      } else if (wall) {
+        const pos = add(o, d, wall.t);
+        ends.push(pos);
+        this.impact(pos, wall.normal, wall.box, (w.perShot * LEAD.missReturn) / w.pellets, w.damage);
+      } else ends.push(add(o, d, 60));
+    }
+    this.events.push({ t: 'shot', p: p.id, weapon: w.id, ends });
+    if (w.selfPush) {
+      const k = p.grounded ? 0.45 : 1;
+      p.vel = add(p.vel, base, -w.selfPush * k);
+      if (!p.grounded) p.vel.y = Math.max(p.vel.y, -base.y * w.selfPush);
+    }
+    let landed = false,
+      head = false;
+    for (const [foe, h] of hits) {
+      const dealt = this.damage(foe, p.id, h.dmg, h.head, h.pos, base, w.push * w.pellets);
+      if (!g || !dealt) continue;
+      landed = true;
+      head ||= h.head;
+      g.damage += dealt;
+      s.damage += dealt;
+      s.longest = Math.max(s.longest, dist(o, h.pos));
+      if (!foe.alive) {
+        g.kills++;
+        s.kills++;
+        s.streak = Math.max(s.streak, this.streak[p.id]);
+      }
+    }
+    if (g && landed) g.hits++;
+    if (head) s.headshots++;
+  }
+
+  /** Someone new has taken this body: what the last one was on the way to isn't theirs. */
+  afresh(id: number) {
+    this.streak[id] = 0;
+    this.burst[id] = { n: 0, at: -99 };
+    this.nemesis = this.nemesis.map((q, i) => (q === id || i === id ? -1 : q));
+  }
+  /** Counts the kill towards runs and bursts, and sees what it earns. */
+  private finish(v: Player, by: number, head: boolean, pos: V3): Finish {
+    const k = this.players[by],
+      ended = this.streak[v.id],
+      b = this.burst[by];
+    this.streak[v.id] = 0;
+    this.burst[v.id].n = 0;
+    const run = ++this.streak[by];
+    if (this.practice) return { weapon: k.weapon, head, run, badges: [] };
+    b.n = this.time - b.at <= BURST ? b.n + 1 : 1;
+    b.at = this.time;
+    const badges = badgesFor({
+      weapon: k.weapon,
+      head,
+      far: dist(k.pos, pos),
+      burst: b.n,
+      run,
+      ended,
+      first: !this.drawn,
+      payback: this.nemesis[by] === v.id,
+      health: k.alive ? k.hp : 100,
+      sliding: k.sliding,
+      grounded: k.grounded || !!k.mantle,
+    });
+    this.drawn = true;
+    this.nemesis[v.id] = by;
+    if (this.nemesis[by] === v.id) this.nemesis[by] = -1;
+    const got = this.stats[by].badges;
+    for (const q of badges) got[q] = (got[q] ?? 0) + 1;
+    return { weapon: k.weapon, head, run, badges };
+  }
+
+  private impact(pos: V3, normal: V3, box: Box, value: number, dmg: number) {
+    this.events.push({ t: 'impact', pos, normal, lead: value > 0, metal: box.kind === 'wall' });
+    if (this.online?.decides === false) return;
+    if (box.wallId !== undefined) {
+      const wall = this.walls.find(w => w.id === box.wallId);
+      if (wall && (wall.hp -= dmg) <= 0) {
+        this.removeWall(wall, false);
+        return;
+      }
+    }
+    if (value <= 0) return;
+    this.slugs.push({ id: this.nextId++, pos, normal, value, born: this.time, wallId: box.wallId });
+    if (this.slugs.length > LEAD.maxSlugs) this.slugs.shift();
+  }
+
+  /** Returns the health it took. */
+  private damage(v: Player, by: number, dmg: number, head: boolean, pos: V3, dir: V3, push: number) {
+    if (this.phase !== 'live' || v.safe > 0) return 0;
+    if (this.online?.decides === false) {
+      this.events.push({ t: 'hit', from: by, to: v.id, dmg, head, pos, dir });
+      return 0;
+    }
+    const took = Math.min(dmg, v.hp);
+    this.stats[v.id].taken += took;
+    v.hp -= dmg;
+    v.vel.x += dir.x * push * 0.5;
+    v.vel.z += dir.z * push * 0.5;
+    this.events.push({ t: 'hit', from: by, to: v.id, dmg, head, pos, dir });
+    if (v.hp > 0) return took;
+    v.hp = 0;
+    v.alive = false;
+    this.stats[v.id].deaths++;
+    this.events.push({
+      t: 'death',
+      p: v.id,
+      by,
+      pos,
+      dir,
+      force: 3 + push,
+      ...this.finish(v, by, head, pos),
+    });
+    this.dropLead(v);
+    if (this.practice) {
+      this.respawnT = 1.6;
+      return took;
+    }
+    this.kills[by]++;
+    this.deaths[v.id]++;
+    if (this.comesBack) {
+      if (this.rules !== 'point') this.points[this.teamOf(by)]++;
+      this.back[v.id] = --this.livesLeft[v.id] >= 0 ? this.respawn : Infinity;
+      this.fallen.push({ pos: copy(v.pos), at: this.time });
+      return took;
+    }
+    const left = new Set(this.players.filter(q => q.alive).map(q => q.team));
+    if (left.size > 1) return took;
+    const winner = [...left][0];
+    this.wins[winner]++;
+    this.lastWinner = winner;
+    this.setPhase('over', ROUND.over, winner);
+    return took;
+  }
+
+  private dropLead(p: Player) {
+    let total =
+      p.lead + (p.forge ? WEAPONS[p.forge.weapon].forge : 0) + WEAPONS[p.weapon].forge * LEAD.meltReturn;
+    p.lead = 0;
+    if (this.practice) total = 0;
+    const n = clamp(Math.ceil(total / 10), 0, 16);
+    for (let i = 0; i < n; i++) {
+      const a = this.rand() * Math.PI * 2,
+        s = 1.5 + this.rand() * 2.5;
+      this.pickups.push({
+        id: this.nextId++,
+        pos: v3(p.pos.x, p.pos.y + 1, p.pos.z),
+        vel: v3(Math.cos(a) * s, 3 + this.rand() * 3, Math.sin(a) * s),
+        value: total / n,
+        rest: false,
+        born: this.time,
+        pile: -1,
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------- lead in the world
+
+  /** Returns true while there is something in reach to dig. */
+  private dig(p: Player, dt: number): boolean {
+    p.digT -= dt;
+    const c = chestOf(p);
+    let best: Slug | null = null,
+      bd = LEAD.digReach;
+    for (const s of this.slugs) {
+      const d = dist(s.pos, c);
+      if (d < bd) {
+        bd = d;
+        best = s;
+      }
+    }
+    if (this.online?.decides === false) return !!best || !!this.nearWall(p);
+    if (best) {
+      if (p.digT <= 0) {
+        p.digT = LEAD.digInterval;
+        p.lead += best.value;
+        this.stats[p.id].dug += best.value;
+        this.slugs.splice(this.slugs.indexOf(best), 1);
+        this.events.push({ t: 'dig', p: p.id, pos: best.pos });
+      }
+      return true;
+    }
+    const wall = this.nearWall(p);
+    if (!wall) return false;
+    const frac = dt / LEAD.wallMineTime;
+    const take = Math.min(frac, 1 - wall.mined);
+    wall.mined += take;
+    // What is gone no longer stops anything, and lead stuck in it sinks with it.
+    this.sink(wall);
+    const back = take * LEAD.wallRefund * clamp(wall.hp / LEAD.wallHp, 0, 1);
+    p.lead += back;
+    this.stats[p.id].dug += back;
+    if (p.digT <= 0) {
+      p.digT = LEAD.digInterval * 1.5;
+      const b = wall.box,
+        at = (this.rand() - 0.5) * 2.2,
+        along = (mid: number, way: number) => mid + way * at;
+      this.events.push({
+        t: 'dig',
+        p: p.id,
+        pos: v3(
+          along(b.turn!.x, b.turn!.c),
+          b.min.y + this.rand() * (b.max.y - b.min.y),
+          along(b.turn!.z, -b.turn!.s),
+        ),
+      });
+    }
+    if (wall.mined >= 1) this.removeWall(wall, true);
+    return true;
+  }
+
+  /** Lowers a wall to match how much of it has been taken. */
+  sink(wall: Wall) {
+    const top = wall.box.min.y + LEAD.wallHeight * (1 - (1 - LEAD.wallLeft) * wall.mined);
+    wall.box.max.y = top;
+    for (const s of this.slugs) if (s.wallId === wall.id) s.pos.y = Math.min(s.pos.y, top - 0.04);
+  }
+
+  nearWall(p: Player): Wall | null {
+    for (const w of this.walls) {
+      const t = w.box.turn!,
+        at = inTurn(t, p.pos.x, p.pos.z);
+      if (
+        Math.hypot(Math.max(0, Math.abs(at.u) - t.hx), Math.max(0, Math.abs(at.w) - t.hz)) < 1.6 &&
+        Math.abs(w.box.min.y - p.pos.y) < 2
+      )
+        return w;
+    }
+    return null;
+  }
+
+  canDig(p: Player) {
+    const c = chestOf(p);
+    return this.slugs.some(s => dist(s.pos, c) < LEAD.digReach) || !!this.nearWall(p);
+  }
+
+  /**
+   * Where a wall would go. A quick one stands square to where you look, just ahead. An aimed one stands where you
+   * point, within reach, turned by eighths.
+   */
+  planWall(
+    p: Player,
+    o: Pick<Input, 'aim' | 'wallAimed' | 'wallTurn'>,
+  ): { box: Box; yaw: number; ok: boolean } {
+    let f = dirFrom(p.yaw, 0),
+      want: number = LEAD.wallNear;
+    if (o.wallAimed) {
+      const dx = o.aim.x - p.pos.x,
+        dz = o.aim.z - p.pos.z,
+        l = Math.hypot(dx, dz);
+      if (l > 0.3) f = v3(dx / l, 0, dz / l);
+      want = clamp(l, 1.1, LEAD.wallFar);
+    }
+    const yaw = p.yaw + (o.wallAimed ? (o.wallTurn * Math.PI) / 4 : 0),
+      from = v3(p.pos.x, p.pos.y + 1.2, p.pos.z),
+      // Never on the far side of something.
+      hit = raycast(this.boxes, from, f, want);
+    if (hit) want = Math.max(0.8, hit.t - 0.1);
+    let first: Box | null = null;
+    for (const d of [want, Math.min(want, 1.1)]) {
+      const x = from.x + f.x * d,
+        z = from.z + f.z * d,
+        down = raycast(this.boxes, v3(x, from.y, z), v3(0, -1, 0), 3.5),
+        box = turned(x, down ? from.y - down.t : p.pos.y, z, 1.2, LEAD.wallHeight, 0.16, yaw);
+      first ??= box;
+      const clear = !this.players.some(
+        q => q.alive && overlaps(box, q.pos.x, q.pos.y, q.pos.z, MOVE.halfWidth + 0.02, q.height),
+      );
+      if (down && clear) return { box, yaw, ok: p.lead >= LEAD.wallCost && !p.mantle };
+    }
+    return { box: first!, yaw, ok: false };
+  }
+
+  private placeWall(p: Player, inp: Input) {
+    const { box, yaw, ok } = this.planWall(p, inp);
+    if (!ok) {
+      this.events.push({ t: 'denied', p: p.id });
+      return;
+    }
+    const mine = this.walls.filter(w => w.owner === p.id);
+    if (mine.length >= LEAD.wallMax) this.removeWall(mine[0], false);
+    p.lead -= LEAD.wallCost;
+    this.stats[p.id].leadWalls += LEAD.wallCost;
+    this.stats[p.id].walls++;
+    const id = this.online?.wallId() ?? this.nextId++;
+    box.wallId = id;
+    this.walls.push({ id, owner: p.id, box, hp: LEAD.wallHp, yaw, born: this.time, mined: 0 });
+    this.boxes.push(box);
+    this.events.push({ t: 'wall', p: p.id, id, pos: v3(box.turn!.x, box.min.y, box.turn!.z) });
+  }
+
+  private removeWall(w: Wall, mined: boolean) {
+    this.walls = this.walls.filter(x => x !== w);
+    this.boxes = liveBoxes(
+      this.arena,
+      this.walls.map(x => x.box),
+    );
+    // Slugs stuck in a wall go down with it.
+    this.slugs = this.slugs.filter(s => s.wallId !== w.id);
+    const b = w.box;
+    this.events.push({
+      t: 'wallGone',
+      id: w.id,
+      yaw: w.yaw,
+      mined,
+      pos: v3((b.min.x + b.max.x) / 2, b.min.y, (b.min.z + b.max.z) / 2),
+    });
+  }
+
+  /** Loose lead bounces, then lies still. */
+  fall(q: Pickup, dt = DT) {
+    q.vel.y -= 16 * dt;
+    const s = len(q.vel) * dt;
+    const hit = s > 0 ? raycast(this.boxes, q.pos, norm(q.vel), s + 0.08) : null;
+    if (!hit) {
+      q.pos = add(q.pos, q.vel, dt);
+      return;
+    }
+    const vn = dot(q.vel, hit.normal);
+    q.vel = add(q.vel, hit.normal, -vn * 1.35);
+    q.vel.x *= 0.6;
+    q.vel.z *= 0.6;
+    if (hit.normal.y > 0.5 && Math.abs(vn) < 1.5) q.rest = true;
+  }
+  private stepPickups(dt: number) {
+    this.arena.scrap.forEach((pos, i) => {
+      if (this.pickups.some(q => q.pile === i)) return;
+      if ((this.scrapTimers[i] -= dt) > 0) return;
+      this.pickups.push({
+        id: this.nextId++,
+        pos: copy(pos),
+        vel: v3(),
+        value: LEAD.scrap,
+        rest: true,
+        born: this.time,
+        pile: i,
+      });
+    });
+    this.pickups = this.pickups.filter(q => {
+      if (!q.rest) {
+        this.fall(q, dt);
+        if (this.time - q.born < 0.45) return true;
+      }
+      for (const p of this.players) {
+        if (!p.alive) continue;
+        const near = Math.hypot(p.pos.x - q.pos.x, p.pos.z - q.pos.z) < (q.pile >= 0 ? 1.1 : 1.9);
+        if (near && q.pos.y > p.pos.y - 0.6 && q.pos.y < p.pos.y + 2) {
+          p.lead += q.value;
+          this.stats[p.id].picked += q.value;
+          if (q.pile >= 0) this.scrapTimers[q.pile] = LEAD.scrapRespawn;
+          this.events.push({ t: 'pickup', p: p.id, pos: copy(q.pos), value: q.value });
+          return false;
+        }
+      }
+      return true;
+    });
+  }
+
+  // ---------------------------------------------------------------- movement
+
+  private stepMove(p: Player, inp: Input, dt: number, frozen: boolean) {
+    const fx = -Math.sin(p.yaw),
+      fz = -Math.cos(p.yaw),
+      rx = Math.cos(p.yaw),
+      rz = -Math.sin(p.yaw);
+    const l = Math.max(1, Math.hypot(inp.mx, inp.mz));
+    let wx = (rx * inp.mx + fx * inp.mz) / l,
+      wz = (rz * inp.mx + fz * inp.mz) / l;
+    if (frozen || p.healing) wx = wz = 0;
+    const wishing = Math.hypot(wx, wz) > 0.05;
+    let hs = Math.hypot(p.vel.x, p.vel.z);
+
+    // Slide: a burst of speed that bleeds off. Works from a sprint or a fast landing.
+    if (!p.sliding && inp.crouch && !p.crouching && p.grounded && hs > MOVE.run + 0.4 && p.slideCd <= SOON) {
+      p.sliding = true;
+      p.slideTime = 0;
+      this.stats[p.id].slides++;
+      this.events.push({ t: 'slide', p: p.id });
+    }
+    if (p.sliding) {
+      p.slideTime += dt;
+      if (!p.grounded || hs < MOVE.slideEnd || (!inp.crouch && p.slideTime > MOVE.slideMin)) {
+        p.sliding = false;
+        p.slideCd = MOVE.slideCooldown;
+      }
+    }
+    const wantLow = p.sliding || (inp.crouch && p.grounded);
+    const target = p.sliding ? MOVE.slide : wantLow ? MOVE.crouch : MOVE.stand;
+    if (target <= p.height || this.free(p, p.pos.x, p.pos.y, p.pos.z, target)) p.height = target;
+    p.crouching = !p.sliding && p.height < MOVE.stand;
+
+    const busy = p.ads || p.healing > 0 || p.digging || !!p.forge || p.crouching;
+    p.sprinting = inp.sprint && inp.mz > 0.3 && !busy && !p.sliding && p.sinceShot > 0.18 && wishing;
+
+    // Sprint is a cap that climbs from running pace, so steering stays instant while speed builds.
+    const sprint = Math.min(MOVE.sprint, Math.max(MOVE.run, hs + MOVE.sprintBuild * dt));
+    const max =
+      this.weight(p) *
+      (p.crouching
+        ? MOVE.crouchSpeed
+        : p.digging
+          ? MOVE.digSpeed
+          : p.forge
+            ? MOVE.forgeSpeed
+            : p.ads
+              ? MOVE.adsSpeed
+              : p.sprinting
+                ? sprint
+                : MOVE.run);
+
+    if (p.sliding) {
+      const boost = p.slideTime < 0.12 && hs < MOVE.slideBoost * this.weight(p);
+      // Steering bends a slide without adding speed, and pulling back cuts it short.
+      const dx = p.vel.x / (hs || 1),
+        dz = p.vel.z / (hs || 1),
+        along = wx * dx + wz * dz;
+      const next = Math.max(
+        0,
+        hs + (boost ? MOVE.slidePush : -MOVE.slideFriction + Math.min(0, along) * MOVE.slideBrake) * dt,
+      );
+      const x = p.vel.x + (wx - dx * along) * MOVE.slideSteer * dt,
+        z = p.vel.z + (wz - dz * along) * MOVE.slideSteer * dt,
+        k = next / (Math.hypot(x, z) || 1);
+      p.vel.x = x * k;
+      p.vel.z = z * k;
+    } else if (p.grounded) {
+      const tx = wx * max,
+        tz = wz * max;
+      const dx = tx - p.vel.x,
+        dz = tz - p.vel.z,
+        d = Math.hypot(dx, dz);
+      const rate =
+        hs > max + 0.5 && wishing
+          ? MOVE.overspeedDecel + (hs - max) * 2.5
+          : wishing
+            ? MOVE.accel
+            : MOVE.decel;
+      const k = d > 0 ? Math.min(1, (rate * dt) / d) : 0;
+      p.vel.x += dx * k;
+      p.vel.z += dz * k;
+    } else if (wishing) {
+      // Air control steers but never bleeds speed earned from slides or shotgun jumps.
+      const cap = Math.max(hs, max);
+      p.vel.x += wx * MOVE.airAccel * dt;
+      p.vel.z += wz * MOVE.airAccel * dt;
+      const n = Math.hypot(p.vel.x, p.vel.z);
+      if (n > cap) {
+        p.vel.x *= cap / n;
+        p.vel.z *= cap / n;
+      }
+    }
+
+    // Jump, with buffering and coyote time.
+    if (inp.jump && !p.jumpHeld) p.jumpBuf = MOVE.jumpBuffer;
+    p.jumpHeld = inp.jump;
+    p.jumpBuf -= dt;
+    p.airTime = p.grounded ? 0 : p.airTime + dt;
+    if (p.grounded) p.stoodAt = p.pos.y;
+    let jumped = false;
+    if (p.jumpBuf > 0 && p.airTime < MOVE.coyote && p.vel.y <= 0.01 && !frozen && !p.healing) {
+      p.vel.y = MOVE.jump * Math.sqrt(this.weight(p));
+      p.jumpBuf = 0;
+      p.airTime = MOVE.coyote;
+      p.grounded = false;
+      p.sliding = false;
+      jumped = true;
+      this.events.push({ t: 'jump', p: p.id });
+    }
+    // Hang a little at the top of a held jump: more margin for ledges without moving any.
+    const apex = inp.jump && !p.grounded && Math.abs(p.vel.y) < MOVE.apexSpeed;
+    const pull = apex ? MOVE.apexGravity : p.vel.y < 0 && !p.grounded ? MOVE.fallGravity : 1;
+    p.vel.y -= MOVE.gravity * pull * dt;
+
+    if (!p.grounded && wishing && !jumped && p.vel.y < 6.5 && this.tryMantle(p, wx, wz)) return;
+
+    const wasGrounded = p.grounded;
+    this.moveAxis(p, 'x', p.vel.x * dt, wasGrounded);
+    this.moveAxis(p, 'z', p.vel.z * dt, wasGrounded);
+
+    const fall = p.vel.y;
+    let ny = p.pos.y + p.vel.y * dt;
+    p.grounded = false;
+    for (const b of near(this.boxes, p.pos.x, p.pos.z)) {
+      if (!overlaps(b, p.pos.x, ny, p.pos.z, MOVE.halfWidth, p.height)) continue;
+      if (fall <= 0 && p.pos.y >= b.max.y - 0.02) {
+        ny = b.max.y;
+        p.vel.y = 0;
+        p.grounded = true;
+      } else if (fall > 0) {
+        ny = Math.min(ny, b.min.y - p.height);
+        p.vel.y = 0;
+      }
+    }
+    p.pos.y = ny;
+    // Hug the ground going down stairs instead of hopping off each step.
+    if (!p.grounded && wasGrounded && !jumped && fall <= 0) {
+      const g = this.groundBelow(p, MOVE.step + 0.05);
+      if (g !== null) {
+        p.pos.y = g;
+        p.grounded = true;
+        p.vel.y = 0;
+      }
+    }
+    if (p.grounded && !wasGrounded && fall < -2) this.events.push({ t: 'land', p: p.id, speed: -fall });
+    p.pos.x = clamp(p.pos.x, 0.3 - this.arena.half, this.arena.half - 0.3);
+    p.pos.z = clamp(p.pos.z, 0.3 - this.arena.half, this.arena.half - 0.3);
+  }
+
+  private free(_p: Player, x: number, y: number, z: number, h: number) {
+    return isFree(this.boxes, x, y, z, MOVE.halfWidth, h);
+  }
+
+  private groundBelow(p: Player, reach: number): number | null {
+    let best: number | null = null;
+    for (const b of near(this.boxes, p.pos.x, p.pos.z)) {
+      if (b.max.y > p.pos.y + 0.001 || b.max.y < p.pos.y - reach) continue;
+      if (p.pos.x + MOVE.halfWidth <= b.min.x || p.pos.x - MOVE.halfWidth >= b.max.x) continue;
+      if (p.pos.z + MOVE.halfWidth <= b.min.z || p.pos.z - MOVE.halfWidth >= b.max.z) continue;
+      if (b.turn) {
+        const d = depth(b.turn, p.pos.x, p.pos.z, MOVE.halfWidth);
+        if (d.du <= 0 || d.dw <= 0) continue;
+      }
+      if (best === null || b.max.y > best) best = b.max.y;
+    }
+    return best;
+  }
+
+  private moveAxis(p: Player, k: 'x' | 'z', d: number, canStep: boolean) {
+    if (!d) return;
+    const hw = MOVE.halfWidth;
+    p.pos[k] += d;
+    for (const b of near(this.boxes, p.pos.x, p.pos.z)) {
+      if (!overlaps(b, p.pos.x, p.pos.y, p.pos.z, hw, p.height)) continue;
+      const rise = b.max.y - p.pos.y;
+      if (canStep && rise <= MOVE.step && this.free(p, p.pos.x, b.max.y, p.pos.z, p.height)) {
+        p.pos.y = b.max.y;
+        continue;
+      }
+      if (b.turn) {
+        this.slideOff(p, b.turn, k, d);
+        continue;
+      }
+      p.pos[k] = d > 0 ? b.min[k] - hw : b.max[k] + hw;
+      p.vel[k] = 0;
+    }
+  }
+
+  /** Out by the nearest face, so you glide along a wall at any angle. Stops you if there is no room to. */
+  private slideOff(p: Player, t: Turn, k: 'x' | 'z', d: number) {
+    const at = depth(t, p.pos.x, p.pos.z, MOVE.halfWidth),
+      long = at.du < at.dw,
+      by = long ? at.du : at.dw,
+      side = Math.sign(long ? at.u : at.w) || 1,
+      nx = side * (long ? t.c : t.s),
+      nz = side * (long ? -t.s : t.c);
+    const x = p.pos.x + nx * by,
+      z = p.pos.z + nz * by;
+    if (!this.free(p, x, p.pos.y, z, p.height)) {
+      p.pos[k] -= d;
+      p.vel[k] = 0;
+      return;
+    }
+    p.pos.x = x;
+    p.pos.z = z;
+    const into = Math.min(0, p.vel.x * nx + p.vel.z * nz);
+    p.vel.x -= nx * into;
+    p.vel.z -= nz * into;
+  }
+
+  private tryMantle(p: Player, wx: number, wz: number): boolean {
+    const l = Math.hypot(wx, wz),
+      dx = wx / l,
+      dz = wz / l,
+      hw = MOVE.halfWidth;
+    const nx = p.pos.x + dx * 0.2,
+      nz = p.pos.z + dz * 0.2;
+    let top = -Infinity;
+    for (const b of near(this.boxes, p.pos.x, p.pos.z))
+      if (overlaps(b, nx, p.pos.y + 0.1, nz, hw, p.height)) top = Math.max(top, b.max.y);
+    const rise = top - p.pos.y;
+    if (rise < MOVE.mantleMin || rise > MOVE.mantleMax) return false;
+    if (top - p.stoodAt > MOVE.climb && rise > MOVE.mantleFree) return false;
+    const to = v3(p.pos.x + dx * 0.6, top, p.pos.z + dz * 0.6);
+    if (
+      !this.free(p, to.x, to.y, to.z, MOVE.crouch) ||
+      !isFree(this.boxes, p.pos.x, top, p.pos.z, hw * 0.8, MOVE.crouch)
+    )
+      return false;
+    // Arrive fast, leave fast: low cover is a vault, not a stop.
+    const speed = Math.max(0, p.vel.x * dx + p.vel.z * dz);
+    const dur = (0.2 + rise * 0.13) * (rise < 1.3 ? 1 - 0.3 * clamp(speed / MOVE.sprint, 0, 1) : 1);
+    p.mantle = { t: 0, dur, from: copy(p.pos), to, dir: v3(dx, 0, dz), speed };
+    p.sliding = false;
+    this.events.push({ t: 'mantle', p: p.id });
+    return true;
+  }
+
+  private stepMantle(p: Player, dt: number) {
+    const m = p.mantle!;
+    m.t = Math.min(1, m.t + dt / m.dur);
+    const up = 1 - (1 - Math.min(1, m.t / 0.75)) ** 2;
+    const fwd = clamp((m.t - 0.35) / 0.65, 0, 1) ** 1.5;
+    p.pos = v3(
+      m.from.x + (m.to.x - m.from.x) * fwd,
+      m.from.y + (m.to.y - m.from.y) * up,
+      m.from.z + (m.to.z - m.from.z) * fwd,
+    );
+    p.vel = v3();
+    if (m.t < 1) return;
+    p.mantle = null;
+    p.grounded = true;
+    p.airTime = 0;
+    const out = clamp(m.speed * 0.95, 4.5, MOVE.sprint);
+    p.vel = v3(m.dir.x * out, 0, m.dir.z * out);
+    if (!this.free(p, p.pos.x, p.pos.y, p.pos.z, p.height)) p.height = MOVE.crouch;
+  }
+}

@@ -1,0 +1,230 @@
+import { describe, expect, test } from 'vitest';
+import { type Conn, Rooms } from '../server/rooms';
+import { Client } from '../src/net/client';
+import { Lanes } from '../src/net/lanes';
+import { cleanName, readOptions, type ToClient, type ToServer, VERSION } from '../src/net/protocol';
+import { load } from '../src/settings';
+import { generate } from '../src/sim/mapgen';
+import { emptyInput } from '../src/sim/world';
+
+const DEFAULTS = load(null, false),
+  settle = () => new Promise(r => setTimeout(r));
+
+/** A server with a clock the test turns, and people on perfect connections. */
+function place() {
+  let now = 1000;
+  const rooms = new Rooms(
+    async (seed, players, teams) => generate(seed, { players, teams }),
+    () => now,
+  );
+  const person = (name: string, token?: string) => {
+    const got: ToClient[] = [],
+      lanes = new Lanes();
+    let client: Client | null = null,
+      shut = false;
+    const conn: Conn = {
+      lanes,
+      close: () => (shut = true),
+      say: m => {
+        got.push(JSON.parse(JSON.stringify(m)));
+        if (m.t === 'start') client = new Client(JSON.parse(JSON.stringify(m.start)), (_, b) => me.play(b));
+      },
+    };
+    lanes.add({ open: () => !shut, waiting: () => 0, send: b => client?.receive(b, now) });
+    const me = rooms.connect(conn);
+    const say = (m: ToServer) => me.hear(m);
+    say({ t: 'hello', v: VERSION, name, look: DEFAULTS, token, rtc: false });
+    const last = <T extends ToClient['t']>(t: T) =>
+      got.filter(m => m.t === t).pop() as Extract<ToClient, { t: T }> | undefined;
+    return {
+      got,
+      say,
+      last,
+      room: () => last('room')!.room!,
+      token: () => last('hi')!.token,
+      drop: () => {
+        shut = true;
+        me.gone();
+      },
+      get client() {
+        return client;
+      },
+      get shut() {
+        return shut;
+      },
+    };
+  };
+  const pass = (seconds: number, people: ReturnType<typeof person>[] = []) => {
+    for (let i = 0; i < seconds * 120; i++) {
+      now += 1000 / 120;
+      rooms.run();
+      if (i % 30 === 0) rooms.tend();
+      for (const p of people) {
+        p.client?.step(emptyInput(), now);
+        p.client?.update(now, 1 / 120);
+      }
+    }
+  };
+  return { rooms, person, pass };
+}
+
+describe('rooms', () => {
+  test('friends meet by code, pick sides and play the same match', async () => {
+    const { person, pass } = place(),
+      a = person('Ada'),
+      b = person('Bo');
+    a.say({ t: 'create', options: { ...DEFAULTS, mode: 'teams', goal: 'kills', teams: 2, team: 2 } });
+    const { code } = a.room();
+    b.say({ t: 'join', code: ` ${code.toLowerCase()} ` });
+    expect(a.room().players.map(p => [p.name, p.team])).toEqual([
+      ['Ada', 0],
+      ['Bo', 1],
+    ]);
+    b.say({ t: 'team', team: 0 });
+    expect(b.room().players.map(p => p.team)).toEqual([0, 0]);
+    // Only the host may change things or start.
+    b.say({ t: 'options', options: { team: 5 } });
+    b.say({ t: 'begin' });
+    expect(a.room()).toMatchObject({ phase: 'lobby', options: { team: 2 } });
+    a.say({ t: 'begin' });
+    await settle();
+    pass(1, [a, b]);
+    const s = a.last('start')!;
+    expect(a.last('seats')!.seats.filter(q => q.name).length).toBe(2);
+    expect(b.client!.world.players.length).toBe(4);
+    expect(b.client!.local(s.start.you)).toBe(1); // the same team, seen from the other seat
+  });
+
+  test('a fifth can not squeeze into a room for four', () => {
+    const { person } = place(),
+      a = person('A');
+    a.say({ t: 'create', options: { ...DEFAULTS, mode: 'ffa', ffa: 4 } });
+    const more = ['B', 'C', 'D', 'E'].map(n => person(n));
+    for (const p of more) p.say({ t: 'join', code: a.room().code });
+    expect(more[3].last('problem')!.what).toBe('full');
+    a.say({ t: 'options', options: { mode: 'duel' } });
+    expect(a.last('problem')!.what).toBe('tooSmall');
+    expect(a.room().options.mode).toBe('ffa');
+  });
+
+  test('someone who drops keeps their place, and a bot stands in meanwhile', async () => {
+    const { person, pass, rooms } = place(),
+      a = person('Ada'),
+      b = person('Bo');
+    a.say({ t: 'create', options: { ...DEFAULTS, mode: 'ffa', ffa: 4 } });
+    b.say({ t: 'join', code: a.room().code });
+    a.say({ t: 'begin' });
+    await settle();
+    pass(1, [a, b]);
+    const seat = b.last('start')!.start.you,
+      token = b.token();
+    b.drop();
+    pass(6, [a]);
+    expect(a.room().players.find(p => p.name === 'Bo')!.here).toBe(false);
+    expect(a.last('seats')!.seats[seat].name).toBe(null);
+    const again = person('Bo', token);
+    expect(again.last('hi')!.back).toBe(true);
+    expect(again.last('start')!.start.you).toBe(seat);
+    pass(1, [a, again]);
+    expect(a.last('seats')!.seats[seat].name).toBe('Bo');
+    expect(again.client!.net.snaps).toBeGreaterThan(50);
+    // The host leaving hands the room over. Everyone leaving closes it.
+    a.say({ t: 'leave' });
+    expect(again.room().host).toBe(again.room().you);
+    again.drop();
+    pass(125);
+    expect(rooms.rooms.size).toBe(0);
+  });
+
+  test('the same player in a second tab takes over from the first', () => {
+    const { person } = place(),
+      a = person('Ada');
+    a.say({ t: 'create', options: DEFAULTS });
+    const b = person('Ada', a.token());
+    expect(a.last('problem')!.what).toBe('replaced');
+    expect(a.shut).toBe(true);
+    expect(b.room().players.length).toBe(1);
+  });
+
+  test('quick match puts people together, and goes on to another match by itself', async () => {
+    const { person, pass, rooms } = place(),
+      a = person('A');
+    a.say({ t: 'quick', mode: 'duel' });
+    await settle();
+    pass(1, [a]);
+    const b = person('B');
+    b.say({ t: 'quick', mode: 'duel' });
+    expect(rooms.rooms.size).toBe(1);
+    expect(b.last('start')).toBeTruthy();
+    const c = person('C');
+    c.say({ t: 'quick', mode: 'duel' });
+    await settle();
+    expect(rooms.rooms.size).toBe(2);
+    // End the first match by hand.
+    const g = [...rooms.rooms.values()][0].match!,
+      number = a.last('start')!.start.match;
+    (g.world as unknown as { setPhase: (p: string, t: number, w: number) => void }).setPhase(
+      'matchOver',
+      0,
+      1,
+    );
+    pass(3, [a, b]);
+    expect(a.last('end')).toMatchObject({ winner: 1, next: 12 });
+    expect(a.room().phase).toBe('results');
+    pass(12, [a, b]);
+    await settle();
+    pass(1, [a, b]);
+    expect(a.last('start')!.start.match).not.toBe(number);
+  });
+
+  test('nothing typed by a player can carry markup or nonsense settings', () => {
+    expect(cleanName('  <img src=x onerror=alert(1)>  ')).toBe('img srcx onerror');
+    expect(cleanName('Zoë  Ω 7')).toBe('Zoë Ω 7');
+    expect(cleanName({})).toBe('');
+    expect(
+      readOptions({ mode: 'ffa', ffa: 4000, kills: '5', __proto__: { team: 9 } }, DEFAULTS),
+    ).toMatchObject({
+      mode: 'ffa',
+      ffa: 6,
+      kills: 10,
+      team: 3,
+    });
+    const { person } = place(),
+      a = person('');
+    for (const m of [
+      null,
+      5,
+      { t: 'join' },
+      { t: 'team', team: 'x' },
+      { t: 'options', options: 7 },
+      { t: 'quick' },
+    ])
+      if (m) a.say(m as ToServer);
+    expect(a.last('problem')!.what).toBe('notFound');
+  });
+
+  test('an old version is told to reload', () => {
+    const { rooms } = place(),
+      got: ToClient[] = [];
+    rooms
+      .connect({ lanes: new Lanes(), close: () => {}, say: m => got.push(m) })
+      .hear({ t: 'hello', v: 0, name: 'x', look: DEFAULTS, rtc: false });
+    expect(got).toEqual([{ t: 'problem', what: 'version' }]);
+  });
+});
+
+test('traffic moves off a connection that has stopped answering', () => {
+  const sent = [0, 0, 0],
+    lanes = new Lanes();
+  [0, 1, 2].forEach(i => lanes.add({ open: () => true, waiting: () => 0, send: () => void sent[i]++ }));
+  const arrived = new Set<number>();
+  for (let n = 0; n < 60; n++) {
+    const before = [...sent];
+    lanes.send(n, new Uint8Array(1), n * 16, 80);
+    // The middle one is stuck.
+    if (sent[1] === before[1]) arrived.add(n);
+    lanes.got(id => arrived.has(id - 3) && arrived.has(id));
+  }
+  expect(sent[1]).toBeLessThan(6);
+  expect(sent[0] + sent[2]).toBeGreaterThan(54);
+});

@@ -1,0 +1,137 @@
+import { HAT_COLORS, HAT_WAYS, HATS } from '../hats';
+import { CHOICES, type MatchMode, type Settings } from '../settings';
+import type { Stats } from '../sim/stats';
+import type { WorldOptions } from '../sim/world';
+import type { Start } from './host';
+
+/** Goes up whenever the game and the server would no longer understand each other. */
+export const VERSION = 3;
+/** Marks a packed message among the game's own. Matches are numbered 0 to 14, so no snapshot starts this way. */
+export const PACKED = 0xff;
+/** WebSocket connections each player uses, so a lost packet holds up only some of the traffic. */
+export const LANES = 6;
+/** How long the next public match waits after the last, in seconds. */
+export const BREAK = 12;
+
+const SHARED = [
+  'mode',
+  'map',
+  'ffa',
+  'teams',
+  'team',
+  'rounds',
+  'teamRounds',
+  'goal',
+  'teamKills',
+  'lives',
+  'teamPoints',
+  'stay',
+  'teamRespawn',
+  'teamMinutes',
+  'kills',
+  'respawn',
+  'minutes',
+  'skill',
+] as const;
+/** The settings that decide what a match is like. */
+export type MatchOptions = Pick<Settings, (typeof SHARED)[number]>;
+export const matchOptions = (s: MatchOptions): MatchOptions =>
+  Object.fromEntries(SHARED.map(k => [k, s[k]])) as unknown as MatchOptions;
+/** Only known settings with allowed values get through. */
+export function readOptions(from: unknown, now: MatchOptions): MatchOptions {
+  const out = matchOptions(now) as unknown as Record<string, unknown>,
+    f = (from && typeof from === 'object' ? from : {}) as Record<string, unknown>;
+  for (const k of SHARED) if ((CHOICES[k] as readonly unknown[]).includes(f[k])) out[k] = f[k];
+  return out as unknown as MatchOptions;
+}
+
+/** How many play, in how many teams, and by which rules. */
+export function matchRules(s: MatchOptions): { players: number; teams: number; rules: WorldOptions } {
+  const m: MatchMode = s.mode,
+    players = m === 'duel' ? 2 : m === 'ffa' ? s.ffa : s.team * s.teams,
+    teams = m === 'teams' ? s.teams : m === 'ffa' ? players : 2;
+  return {
+    players,
+    teams,
+    rules: {
+      rules: m === 'ffa' ? 'ffa' : m === 'teams' ? s.goal : 'rounds',
+      players,
+      teams,
+      rounds: m === 'teams' ? s.teamRounds : m === 'duel' ? s.rounds : undefined,
+      target: m === 'ffa' ? s.kills : s.goal === 'point' ? s.teamPoints : s.teamKills,
+      respawn: m === 'ffa' ? s.respawn : s.teamRespawn,
+      time: (m === 'ffa' ? s.minutes : s.teamMinutes) * 60,
+      lives: s.lives,
+      stay: s.stay,
+    },
+  };
+}
+
+export type Look = Pick<Settings, 'hat' | 'hatColor' | 'hatWay'>;
+export const readLook = (f: Record<string, unknown> | undefined): Look => {
+  const pick = <T extends string>(list: readonly T[], v: unknown) =>
+    list.includes(v as T) ? (v as T) : list[0];
+  return {
+    hat: pick(HATS, f?.hat),
+    hatColor: pick(HAT_COLORS, f?.hatColor),
+    hatWay: pick(HAT_WAYS, f?.hatWay),
+  };
+};
+/** Letters, numbers and simple marks in any language, never markup. */
+export const cleanName = (v: unknown) =>
+  (typeof v === 'string' ? v : '')
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{M}\p{N} ._'-]/gu, '')
+    .replace(/\p{M}{3,}/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 16)
+    .trim();
+/** No letters that look like others. */
+export const CODE_LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+export const cleanCode = (v: unknown) =>
+  (typeof v === 'string' ? v : '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 5);
+
+/** Who sits where in a match, by the server's numbering. No name means a bot. */
+export interface Seated {
+  id: number; // the same person across matches in a room, -1 for a bot
+  name: string | null;
+  look: Look | null;
+}
+export interface RoomState {
+  code: string;
+  open: boolean; // anyone may be dropped in by Quick match
+  phase: 'lobby' | 'building' | 'playing' | 'results';
+  you: number;
+  host: number;
+  players: { id: number; name: string; team: number; here: boolean }[];
+  options: MatchOptions;
+}
+export type Problem =
+  'version' | 'notFound' | 'full' | 'busy' | 'tooSmall' | 'buildFailed' | 'replaced' | 'name';
+
+export type ToServer =
+  | { t: 'hello'; v: number; name: string; look: Look; token?: string; rtc: boolean }
+  | { t: 'quick'; mode: MatchMode }
+  | { t: 'create'; options: MatchOptions }
+  | { t: 'join'; code: string }
+  | { t: 'leave' }
+  | { t: 'options'; options: Partial<MatchOptions> }
+  | { t: 'team'; team: number }
+  | { t: 'begin' }
+  | { t: 'stats' }
+  | { t: 'voice'; on: boolean; mute: number[] } // whether to take part, and who not to hear
+  | { t: 'again' } // what I have no longer fits together: send me everything
+  | { t: 'rtc'; type?: string; sdp?: string; candidate?: string; mid?: string };
+export type ToClient =
+  | { t: 'hi'; token: string; back: boolean }
+  | { t: 'room'; room: RoomState | null }
+  | { t: 'start'; start: Start; seats: Seated[]; options: MatchOptions }
+  | { t: 'seats'; seats: Seated[] }
+  | { t: 'stats'; stats: Stats[] }
+  | { t: 'end'; winner: number; stats: Stats[]; next: number }
+  | { t: 'problem'; what: Problem }
+  | { t: 'rtc'; type?: string; sdp?: string; candidate?: string; mid?: string };

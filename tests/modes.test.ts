@@ -1,0 +1,203 @@
+import { describe, expect, it } from 'vitest';
+import { Bot, dealStyles, SKILLS } from '../src/ai/bot';
+import { navFor } from '../src/ai/nav';
+import { DT, ZONE } from '../src/sim/config';
+import { generate } from '../src/sim/mapgen';
+import { v3 } from '../src/sim/math';
+import { emptyInput, World, type WorldOptions } from '../src/sim/world';
+
+const idle = (w: World) => w.step(w.players.map(p => ({ ...emptyInput(), yaw: p.yaw })));
+const arena = generate(3, { players: 4, teams: 2 });
+const start = (o: WorldOptions) => {
+  const w = new World(1, { players: 4, teams: 2, arena, ...o });
+  while (w.phase === 'countdown') idle(w);
+  w.events = [];
+  return w;
+};
+/** Puts one player down by another's hand. */
+const down = (w: World, v: number, by: number) => {
+  w.players[v].safe = 0;
+  (w as unknown as { damage: (...a: unknown[]) => void }).damage(
+    w.players[v],
+    by,
+    500,
+    false,
+    v3(),
+    v3(0, 0, 1),
+    0,
+  );
+};
+const wait = (w: World, s: number) => {
+  for (let t = 0; t < s; t += DT) idle(w);
+};
+
+describe('team kills', () => {
+  it('adds up the team, brings you back, and ends at the target', () => {
+    const w = start({ rules: 'kills', target: 3, respawn: 3 });
+    down(w, 2, 0);
+    down(w, 3, 1);
+    expect(w.points).toEqual([2, 0]);
+    wait(w, 2.8);
+    expect(w.players[2].alive).toBe(false);
+    wait(w, 0.4);
+    expect(w.players[2].alive && w.players[3].alive).toBe(true);
+    down(w, 2, 1);
+    idle(w);
+    expect(w.phase).toBe('matchOver');
+    expect(w.events.at(-1)).toMatchObject({ phase: 'matchOver', winner: 0 });
+  });
+  it('with limited lives, the last team with any left wins', () => {
+    const w = start({ rules: 'kills', target: 99, lives: 2, respawn: 3 });
+    for (const v of [0, 1]) down(w, v, 2);
+    idle(w);
+    expect(w.phase).toBe('live'); // both still have a life to come back with
+    wait(w, 3.1);
+    down(w, 0, 2);
+    wait(w, 3.5);
+    expect(w.outOf(0)).toBe(true);
+    expect(w.phase).toBe('live');
+    down(w, 1, 3);
+    idle(w);
+    expect(w.events.filter(e => e.t === 'phase').at(-1)).toMatchObject({ phase: 'matchOver', winner: 1 });
+  });
+});
+
+describe('the point', () => {
+  const put = (w: World, id: number, on: boolean) => {
+    const c = w.zoneAt();
+    w.players[id].pos = on ? v3(c.x + 0.8, 2.4, c.z + 1.4) : v3(c.x, 0, c.z + ZONE.radius + 6);
+  };
+  it('scores a second a second for one team alone, and nothing when both are in it', () => {
+    const w = start({ rules: 'point', stay: 45 });
+    wait(w, ZONE.first + 0.1);
+    expect(w.zone!.open).toBe(true);
+    const hold = (on: boolean[], s: number) => {
+      for (let t = 0; t < s; t += DT) {
+        on.forEach((o, i) => put(w, i, o));
+        idle(w);
+      }
+    };
+    hold([true, false, false, false], 2);
+    expect(w.points[0]).toBeCloseTo(2, 1);
+    hold([true, false, true, false], 2);
+    expect(w.zone!.contested).toBe(true);
+    expect(w.points[0]).toBeCloseTo(2, 1);
+    hold([true, true, false, false], 1); // two of you are worth no more than one
+    expect(w.points[0]).toBeCloseTo(3, 1);
+    expect(w.points[1]).toBe(0);
+  });
+  it('moves on time and visits every spot', () => {
+    const w = start({ rules: 'point', stay: 30, target: 999 }),
+      n = arena.points!.length;
+    wait(w, ZONE.first + 0.1);
+    const seen = new Set<string>();
+    for (let i = 0; i < n; i++) {
+      seen.add(`${w.zoneAt().x},${w.zoneAt().z}`);
+      wait(w, 30);
+    }
+    expect(seen.size).toBe(n);
+  });
+});
+
+describe('maps for teams', () => {
+  for (const [players, teams] of [
+    [4, 2],
+    [6, 2],
+    [10, 2],
+    [9, 3],
+    [8, 4],
+    [20, 4],
+  ])
+    it(`${players} players, ${teams} teams: points are apart, reachable and fair`, () => {
+      for (const seed of [2, 8]) {
+        const a = generate(seed, { players, teams }),
+          nav = navFor(a),
+          p = a.points!;
+        expect(p.length).toBeGreaterThanOrEqual(3);
+        expect(a.open!.length).toBeGreaterThan(players);
+        p.forEach((q, i) => {
+          for (const r of p.slice(i + 1))
+            expect(Math.hypot(q.x - r.x, q.z - r.z)).toBeGreaterThan(ZONE.radius * 2);
+          const to = nav.nodes[nav.nearestNode(q)];
+          expect(Math.hypot(to.x - q.x, to.z - q.z)).toBeLessThan(ZONE.radius);
+          for (const s of a.spawns.filter((_, k) => k % (players / teams) === 0)) {
+            const end = nav.findPath(s.pos, v3(to.x, to.y, to.z), []).at(-1)!;
+            expect(Math.hypot(end.x - q.x, end.z - q.z)).toBeLessThan(ZONE.radius);
+          }
+        });
+        // Over a full round every team walks about as far.
+        if (teams === 3) continue;
+        const walk = Array.from({ length: teams }, (_, t) => {
+          const s = a.spawns.filter(q => q.team === t);
+          return p.reduce(
+            (n, q) => n + s.reduce((m, r) => m + Math.hypot(r.pos.x - q.x, r.pos.z - q.z), 0) / s.length,
+            0,
+          );
+        });
+        expect(Math.max(...walk) / Math.min(...walk)).toBeLessThan(1.02);
+      }
+    });
+});
+
+describe('bots', () => {
+  for (const [rules, players, teams] of [
+    ['kills', 6, 2],
+    ['kills', 12, 4],
+    ['point', 4, 2],
+    ['point', 6, 2],
+    ['point', 9, 3],
+    ['point', 20, 4],
+  ] as const)
+    it(`finish a ${rules} match, ${players} players in ${teams} teams`, { timeout: 120000 }, () => {
+      const w = new World(4, { rules, players, teams, time: 0, arena: generate(12, { players, teams }) }),
+        bots: Bot[] = [],
+        styles = dealStyles(players, 4);
+      w.players.forEach((_, i) => bots.push(new Bot(i, SKILLS.normal, i + 1, bots, styles[i])));
+      let held = 0,
+        fought = 0,
+        open = 0,
+        quick = 0;
+      const born = w.players.map(() => 0);
+      while (w.phase !== 'matchOver' && w.time < 900) {
+        w.step(bots.map(b => b.update(w, DT)));
+        if (w.zone?.open) {
+          open++;
+          held += +(w.zone.team >= 0);
+          fought += +w.zone.contested;
+        }
+        for (const e of w.events) {
+          if (e.t === 'spawn') born[e.p] = w.time;
+          if (e.t === 'death' && w.time - born[e.p] < 3) quick++;
+        }
+        w.events = [];
+      }
+      const kills = w.kills.reduce((a, b) => a + b);
+      console.log(
+        `${rules} ${players}/${teams}: ${w.time.toFixed(0)}s, points ${w.points.map(Math.round)}, kills ${kills}, gone within 3s ${quick}, held ${((held / open) * 100).toFixed(0)}%, fought over ${((fought / open) * 100).toFixed(0)}%, next ${w.arena.points!.length} spots`,
+      );
+      expect(w.phase).toBe('matchOver');
+      expect(quick).toBeLessThan(kills * 0.12);
+      if (rules === 'point') expect((held + fought) / open).toBeGreaterThan(0.5);
+    });
+});
+
+it(
+  'the same seed on the same map plays out the same, whatever was played on it before',
+  { timeout: 60000 },
+  () => {
+    const play = () => {
+      const w = new World(9, { rules: 'point', players: 4, teams: 2, arena }),
+        bots: Bot[] = [];
+      w.players.forEach((_, i) => bots.push(new Bot(i, SKILLS.hard, i + 1, bots)));
+      for (let t = 0; t < 40; t += DT) {
+        w.step(bots.map(b => b.update(w, DT)));
+        w.events = [];
+      }
+      return JSON.stringify([w.players.map(p => [p.pos, p.hp, p.lead]), w.kills, w.points]);
+    };
+    const map = JSON.stringify(arena),
+      first = play();
+    expect(play()).toBe(first);
+    expect(JSON.stringify(arena)).toBe(map);
+  },
+);
