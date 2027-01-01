@@ -1150,7 +1150,6 @@ function tick(real: number) {
 let said: Ev[] = [];
 function follow(c: Client, real: number) {
   const now = performance.now();
-  online.watch(now);
   c.update(now, real);
   let events = world.events;
   world.events = [];

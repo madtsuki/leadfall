@@ -163,5 +163,6 @@ export type ToClient =
   | { t: 'stats'; stats: Stats[] }
   | { t: 'end'; winner: number; stats: Stats[]; next: number }
   | { t: 'problem'; what: Problem }
+  | { t: 'beat' } // every few seconds, so silence means the connection is gone
   | { t: 'closing' } // the server restarts once this match is over
   | { t: 'rtc'; type?: string; sdp?: string; candidate?: string; mid?: string };

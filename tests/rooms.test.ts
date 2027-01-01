@@ -189,6 +189,43 @@ describe('rooms', () => {
     expect(a.last('start')!.start.match).not.toBe(number);
   });
 
+  test('whoever drops around the end of a match hears how it ended, and plays the next one', async () => {
+    const { person, pass, pool } = place(),
+      a = person('A'),
+      b = person('B');
+    a.say({ t: 'quick', mode: 'duel' });
+    b.say({ t: 'quick', mode: 'duel' });
+    await settle();
+    pass(1, [a, b]);
+    const number = a.last('start')!.start.match;
+    b.drop();
+    const g = [...pool.pit.matches.values()][0].host;
+    (g.world as unknown as { setPhase: (p: string, t: number, w: number) => void }).setPhase(
+      'matchOver',
+      0,
+      1,
+    );
+    pass(6, [a]);
+    expect(b.last('end')).toBeUndefined();
+    // During the results.
+    const back = person('B', b.token());
+    expect(back.last('hi')!.back).toBe(true);
+    expect(back.last('end')!.winner).toBe(1);
+    expect(back.last('end')!.next).toBeLessThan(12);
+    expect(back.last('end')!.next).toBeGreaterThan(0);
+    expect(back.room().phase).toBe('results');
+    // Gone again while the next map is being built, or as it starts.
+    back.drop();
+    pass(8, [a]);
+    await settle();
+    pass(1, [a]);
+    const last = person('B', b.token());
+    pass(1, [a, last]);
+    expect(last.last('end')).toBeUndefined();
+    expect(last.last('start')!.start.match).not.toBe(number);
+    expect(last.client!.net.snaps).toBeGreaterThan(5);
+  });
+
   test('nothing typed by a player can carry markup or nonsense settings', () => {
     expect(cleanName('  <img src=x onerror=alert(1)>  ')).toBe('img srcx onerror');
     expect(cleanName('Zoë  Ω 7')).toBe('Zoë Ω 7');

@@ -21,6 +21,7 @@ import {
   VERSION,
 } from '../src/net/protocol';
 import { EARSHOT, MAX_PIECE, packVoice, VOICE } from '../src/net/voice';
+import type { Stats } from '../src/sim/stats';
 import { load, type MatchMode } from '../src/settings';
 import type { Arena } from '../src/sim/arena';
 import type { RoomLimits } from './config';
@@ -136,6 +137,8 @@ class Room {
   nextAt = 0;
   emptyAt = 0;
   private byeAt = 0;
+  /** How the last match ended, until the next one starts: for whoever was cut off when it was said. */
+  private ended: { winner: number; stats: Stats[]; at: number } | null = null;
   constructor(
     readonly code: string,
     readonly open: boolean,
@@ -269,6 +272,7 @@ class Room {
       });
       this.match = { id, ring, over: false, seats: players, where };
       this.endAt = 0;
+      this.ended = null;
       this.phase = 'playing';
       this.seatless();
       for (const m of this.members) if (m.conn) this.seat(m, now, true);
@@ -323,8 +327,8 @@ class Room {
     if (m.t === 'end') {
       this.match!.over = true;
       this.endAt = now + 1500;
-      const next = this.open && !this.all.closing ? BREAK : 0;
-      this.tellAll({ t: 'end', winner: m.winner, stats: m.stats, next });
+      this.ended = { winner: m.winner, stats: m.stats, at: now };
+      for (const q of this.members) this.tellEnd(q, now);
       return;
     }
     const to = this.members.find(q => q.id === m.who);
@@ -334,6 +338,13 @@ class Room {
     to.link = new Line(this.number);
     to.link.open = true;
     to.conn.say({ t: 'start', start: m.start, seats: this.seats(), options: this.options });
+  }
+  private tellEnd(m: Member, now: number) {
+    if (!this.ended) return;
+    const { winner, stats, at } = this.ended,
+      // None left isn't the same as none coming, which is what 0 means.
+      next = this.open && !this.all.closing ? Math.max(1, Math.round(BREAK - (now - at) / 1000)) : 0;
+    m.conn?.say({ t: 'end', winner, stats, next });
   }
   snap(who: number, n: number, b: Uint8Array, now: number) {
     const m = this.members.find(q => q.id === who);
@@ -356,7 +367,8 @@ class Room {
     this.tellAll({ t: 'seats', seats: this.seats() });
   }
   resync(m: Member, now: number) {
-    if (this.match && this.phase === 'playing') this.seat(m, now);
+    if (this.ended) this.tellEnd(m, now);
+    else if (this.match && this.phase === 'playing') this.seat(m, now);
   }
 
   /** Passes speech on to whoever is near enough. Only the living are heard, and only by those who want it. */

@@ -141,13 +141,16 @@ web.on('upgrade', (req, socket, head) => {
   });
 });
 const alive = new Set<WebSocket>(),
-  heard = new WeakMap<WebSocket, number>();
+  heard = new WeakMap<WebSocket, number>(),
+  beats = new Map<WebSocket, () => void>();
 setInterval(() => {
   const now = performance.now();
   for (const ws of alive) {
     if (now - (heard.get(ws) ?? 0) > 12_000) ws.terminate();
     else ws.ping();
   }
+  // A page can't see pings, so it is told in words that the connection works.
+  for (const say of beats.values()) say();
 }, 3000);
 
 function player(ws: WebSocket, place: string) {
@@ -169,7 +172,9 @@ function player(ws: WebSocket, place: string) {
       ws.send(Buffer.concat([Buffer.from([PACKED]), deflateRawSync(text)]));
     },
   };
-  const me = rooms.connect(conn);
+  const me = rooms.connect(conn),
+    extra = new Set<WebSocket>();
+  beats.set(ws, () => me.token() && conn.say({ t: 'beat' }));
   const hear = (b: Uint8Array) => {
     if (!data() || b.length > 2000) return;
     try {
@@ -192,7 +197,7 @@ function player(ws: WebSocket, place: string) {
     me.hear(m);
     if (m.t === 'hello' && !token && me.token()) {
       token = me.token()!;
-      byToken.set(token, { hear, lanes, extra: new Set() });
+      byToken.set(token, { hear, lanes, extra });
       if (m.rtc && openRtc)
         rtc = openRtc(
           s => conn.say({ t: 'rtc', ...s }),
@@ -205,9 +210,10 @@ function player(ws: WebSocket, place: string) {
   ws.on('close', () => {
     me.gone();
     rtc?.close();
-    const mine = byToken.get(token);
-    if (mine?.lanes === lanes) byToken.delete(token);
-    for (const x of mine?.lanes === lanes ? mine.extra : []) x.close();
+    beats.delete(ws);
+    // The same player may be back on a new connection already, which keeps its own.
+    if (byToken.get(token)?.lanes === lanes) byToken.delete(token);
+    for (const x of extra) x.close();
   });
 }
 /** More connections for a player already here. The first message says whose, so the secret is never in an address. */

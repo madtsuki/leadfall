@@ -40,7 +40,14 @@ interface Hooks {
 }
 
 /** How long a dropped connection is retried before giving up. The server keeps your place about as long. */
-const GIVE_UP = 45_000;
+const GIVE_UP = 45_000,
+  /** How long the server may take to answer a new connection. */
+  ANSWER = 8000,
+  /** A match that says nothing for this long is as good as gone. */
+  MATCH_QUIET = 4000,
+  /** The same outside a match, where the server only says something every 3 seconds. */
+  QUIET = 10_000,
+  LOOK = 1000;
 const DECODE = new TextDecoder();
 
 /** The connection to the match server: opening it, keeping it, and getting it back. */
@@ -55,13 +62,28 @@ export class Online {
   private wanted = false;
   private failedAt = 0;
   private tries = 0;
-  private timer = 0;
+  private timer?: ReturnType<typeof setTimeout>;
+  private slow?: ReturnType<typeof setTimeout>;
+  private looking?: ReturnType<typeof setInterval>;
+  private lookedAt = 0;
+  /** When the server last answered a new connection or started a match, and when it last said anything. */
+  private freshAt = 0;
+  private heardAt = 0;
+  /** Whether this server sends beats, without which silence outside a match means nothing. */
+  private beats = false;
+  /** The match has ended, so nothing more is coming from it. */
+  private over = false;
   private who: { name: string; look: Look } = { name: '', look: readLook(undefined) };
   private ready: { ok: () => void; no: () => void } | null = null;
   /** Messages are handled one after another, though unpacking one takes a moment. */
   private line: Promise<void> = Promise.resolve();
 
-  constructor(private on: Hooks) {}
+  constructor(private on: Hooks) {
+    // No point in sitting out the wait once the network is back.
+    globalThis.addEventListener?.('online', () => {
+      if (this.wanted && !this.ws) this.dial();
+    });
+  }
 
   /** Connects if need be. Resolves once the server has answered. */
   open(name: string, look: Look) {
@@ -71,6 +93,8 @@ export class Online {
     this.wanted = true;
     this.failedAt = 0;
     this.tries = 0;
+    this.lookedAt = performance.now();
+    this.looking = setInterval(() => this.look(), LOOK);
     return new Promise<void>((ok, no) => {
       this.ready = { ok, no };
       this.dial();
@@ -79,7 +103,7 @@ export class Online {
   /** Leaves for good. */
   close() {
     this.wanted = false;
-    clearTimeout(this.timer);
+    clearInterval(this.looking);
     this.ready = null;
     this.token = '';
     this.client = null;
@@ -91,6 +115,9 @@ export class Online {
   }
 
   private drop() {
+    clearTimeout(this.timer);
+    clearTimeout(this.slow);
+    this.held = [];
     const ws = this.ws;
     this.ws = null;
     ws?.close();
@@ -122,9 +149,9 @@ export class Online {
       return this.failed();
     }
     this.ws = ws;
-    const slow = setTimeout(() => ws === this.ws && ws.readyState !== WebSocket.OPEN && this.failed(), 6000);
+    // Called off by its answer: one that opens and then says nothing is no use either.
+    this.slow = setTimeout(() => ws === this.ws && this.failed(), ANSWER);
     ws.onopen = () => {
-      clearTimeout(slow);
       if (ws !== this.ws) return;
       this.lanes.add(this.laneOf(ws));
       this.say({
@@ -137,13 +164,17 @@ export class Online {
     };
     ws.onmessage = e => {
       if (ws !== this.ws) return;
+      this.heardAt = performance.now();
       if (typeof e.data === 'string') return this.queue(() => this.hear(JSON.parse(e.data) as ToClient));
       const b = new Uint8Array(e.data as ArrayBuffer);
       if (b[0] !== PACKED) return this.game(b);
-      this.queue(async () => this.hear(JSON.parse(await unpack(b.subarray(1))) as ToClient));
+      this.queue(async () => {
+        const text = await unpack(b.subarray(1));
+        // It may have dropped meanwhile.
+        if (ws === this.ws) this.hear(JSON.parse(text) as ToClient);
+      });
     };
     ws.onclose = () => {
-      clearTimeout(slow);
       if (ws === this.ws) this.failed();
     };
   }
@@ -166,7 +197,7 @@ export class Online {
       return;
     }
     if (!first) this.on.lost(true);
-    this.timer = window.setTimeout(() => this.dial(), Math.min(3000, 250 * 2 ** this.tries++));
+    this.timer = setTimeout(() => this.dial(), Math.min(3000, 250 * 2 ** this.tries++));
   }
 
   private game(b: Uint8Array) {
@@ -181,6 +212,10 @@ export class Online {
     switch (m.t) {
       case 'hi': {
         const back = !!this.failedAt && !this.ready;
+        clearTimeout(this.slow);
+        this.freshAt = performance.now();
+        this.beats = false;
+        this.resumed = back;
         this.token = m.token;
         this.failedAt = 0;
         this.tries = 0;
@@ -200,6 +235,12 @@ export class Online {
         if (m.room) for (const p of m.room.players) p.name = cleanName(p.name);
         this.room = m.room;
         if (!m.room) this.client = null;
+        // The match you dropped out of fell through meanwhile. Had it ended, that would have been said first.
+        if (this.resumed && this.client && !this.over && m.room?.phase === 'lobby') {
+          this.client = null;
+          this.on.problem('buildFailed');
+        }
+        this.resumed = false;
         return this.on.room(m.room);
       case 'start': {
         const c = new Client(m.start, (id, b, now) => {
@@ -208,13 +249,19 @@ export class Online {
         });
         this.lanes.clear();
         this.client = c;
+        this.over = false;
+        this.freshAt = performance.now();
         return this.on.start(c, tidy(m.seats), m.options);
       }
       case 'seats':
         return this.on.seats(tidy(m.seats));
       case 'stats':
         return this.on.stats(m.stats);
+      case 'beat':
+        this.beats = true;
+        return;
       case 'end':
+        this.over = true;
         return this.on.end(m.winner, m.stats, m.next);
       case 'closing':
         return this.on.closing();
@@ -280,6 +327,7 @@ export class Online {
       else this.held.push(c);
     }
   }
+  private resumed = false;
   private held: RTCIceCandidateInit[] = [];
 
   /** Whether you take part in voice chat, and who you don't want to hear. Kept, and said again after a drop. */
@@ -294,9 +342,20 @@ export class Online {
     this.lanes.loose(b, performance.now());
   }
 
-  /** Called often during a match: a connection that says nothing at all is as good as gone. */
-  watch(now: number) {
-    if (this.client && this.ws && this.client.quiet(now) > 4000 && this.client.net.snaps) this.failed();
+  /** A connection can die without a word. Silence where there should be some news is how that shows. */
+  private look() {
+    const now = performance.now(),
+      slept = now - this.lookedAt > LOOK * 3;
+    this.lookedAt = now;
+    // After the page was asleep or busy, what arrived meanwhile gets its turn first. Before `hi`, `slow` keeps watch.
+    if (slept || !this.ws || this.failedAt || this.ready) return;
+    const since = (at: number) => now - Math.max(at, this.freshAt),
+      playing = this.client && !this.over && this.room?.phase === 'playing';
+    if (
+      (playing && since(now - this.client!.quiet(now)) > MATCH_QUIET) ||
+      (this.beats && since(this.heardAt) > QUIET)
+    )
+      this.failed();
   }
   /** How game traffic is travelling right now. */
   get by(): 'udp' | 'ws' {
