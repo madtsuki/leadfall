@@ -58,6 +58,8 @@ const DECODE = new TextDecoder();
 /** The connection to the match server: opening it, keeping it, and getting it back. */
 export class Online {
   client: Client | null = null;
+  /** Goes with the first message, so the server's part in connecting can be timed with the page's. */
+  trace?: Record<string, string>;
   room: RoomState | null = null;
   private ws: WebSocket | null = null;
   private extra = new Set<WebSocket>();
@@ -168,6 +170,7 @@ export class Online {
         ...this.who,
         token: this.token || undefined,
         rtc: typeof RTCPeerConnection !== 'undefined',
+        trace: this.trace,
       });
     };
     ws.onmessage = e => {

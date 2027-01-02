@@ -83,6 +83,34 @@ Rooms and matches live in the memory of one server, and nothing is kept on disk.
 rooms, so grow with `MATCH_THREADS` and a bigger machine, not with more copies behind one address.
 
 Crashes in a player's browser are sent to `/report` and written to the server's log: the error and the browser, no names.
+With Sentry on, they go there instead.
+
+### Sentry
+
+Off until it is given a DSN, one for the page and one for the server. They can be the same project or two.
+
+| Setting                                             | Where              | What it does                                                                                       |
+| --------------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------- |
+| `VITE_SENTRY_DSN`                                   | building the game  | Turns it on in the page, and brings up the Feedback button                                         |
+| `SENTRY_DSN`                                        | running the server | Turns it on in the server                                                                          |
+| `VITE_SENTRY_ENVIRONMENT`, `SENTRY_ENVIRONMENT`     | both               | `production`, or on Railway the server uses the environment's name                                 |
+| `SENTRY_RELEASE`                                    | both               | Names the version. On Railway it is the commit                                                     |
+| `VITE_SENTRY_TRACES`, `SENTRY_TRACES`               | both               | Share that is timed, 0 to 1 (1)                                                                    |
+| `VITE_SENTRY_PROFILES`, `SENTRY_PROFILES`           | both               | Share of visits (0.25) and of servers (1) that are profiled                                        |
+| `SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, `SENTRY_PROJECT` | building the game  | Uploads source maps, so crashes show our code instead of the packed one. The maps are never served |
+
+- **Spans:** the server makes them with OpenTelemetry, which Sentry picks up. In the page Sentry makes them itself, and
+  connecting to a match is one trace across both. `server/telemetry.ts` and `src/telemetry.ts` hold all of it.
+- **Metrics:** players, rooms, matches and load on the server; frame, processor and graphics times and ping in the page,
+  every 30 s of play.
+- **Profiles:** in the page only in Chrome and Edge, and only from a server that sends `Document-Policy: js-profiling`, as
+  this one does and itch.io doesn't. On the server, 10 s of each minute somebody is on, and only the main thread: Sentry
+  can't profile the threads that play matches. They need a pay-as-you-go budget in Sentry: without one it turns them
+  away, and the rest still works.
+- **Feedback:** the button in the corner of every menu. What is written goes to Sentry's User Feedback with the kind of
+  match and how the game was running. An email address is optional. What Sentry takes
+  for spam goes to the Spam folder there, without an alert.
+- **Left out:** IP addresses, names, room codes and chat. Sentry itself adds the rough place (city) a message came from.
 
 It needs a mouse and keyboard or a controller, and a browser with WebGL 2.
 

@@ -3032,6 +3032,134 @@ p.waiting.work {
 body:has(#overlay .side) .full:not([hidden]) {
   display: grid;
 }
+.write {
+  display: none;
+  position: fixed;
+  right: 74px;
+  top: 20px;
+  background: var(--paper);
+}
+.write.alone {
+  right: 20px;
+}
+body:has(#overlay .side) .write {
+  display: block;
+}
+.write svg {
+  display: none;
+}
+/* where the panel is as wide as the window, its heading needs the room */
+@media (max-width: 720px) {
+  .write {
+    width: 46px;
+    padding: 0;
+    place-items: center;
+  }
+  body:has(#overlay .side) .write {
+    display: grid;
+  }
+  .write span {
+    display: none;
+  }
+  .write svg {
+    display: block;
+    width: 22px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2.4;
+    stroke-linejoin: round;
+  }
+}
+body:has(#overlay .sheet) :is(.full, .write) {
+  display: none !important;
+}
+/* ---- feedback: a sheet no bigger than what it asks */
+.sheet.small {
+  width: min(560px, 100%);
+  height: auto;
+  max-height: 100%;
+}
+.sheet.small > header {
+  grid-template-columns: 1fr auto;
+}
+.sheet.small .page {
+  scrollbar-gutter: auto;
+}
+.sheet.small .tabs {
+  display: none;
+}
+.feedback form {
+  display: grid;
+  gap: 16px;
+  padding: 22px 28px 26px;
+}
+.feedback .words {
+  display: grid;
+  gap: 6px;
+  font-size: 17px;
+}
+.feedback .words small {
+  margin-left: 10px;
+  font-size: 15px;
+  color: var(--soft);
+}
+.feedback :where(textarea, [type='email']) {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 2px solid var(--fill-press);
+  border-radius: 5px;
+  background: var(--key);
+  font: inherit;
+  color: inherit;
+  user-select: text;
+}
+.feedback textarea {
+  height: 140px;
+  padding-block: 10px;
+  line-height: 1.4;
+  resize: none;
+  scrollbar-width: thin;
+}
+.feedback :where(textarea, [type='email']):hover {
+  border-color: var(--off);
+}
+.feedback :where(textarea, [type='email']):focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.feedback [aria-invalid] {
+  border-color: var(--bad) !important;
+}
+.feedback .about {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.35;
+  color: var(--soft);
+}
+.feedback .thanks {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  min-height: 320px;
+  padding: 28px;
+  text-align: center;
+  outline: none;
+}
+.feedback .thanks h3 {
+  margin: 0;
+  font-size: 30px;
+  letter-spacing: -0.02em;
+}
+.feedback .thanks p {
+  max-width: 40ch;
+  margin: 0 0 14px;
+  font-size: 17px;
+  line-height: 1.4;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
 body:has(#overlay .sheet) .full {
   display: none !important;
 }
