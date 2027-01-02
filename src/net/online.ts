@@ -2,6 +2,7 @@ import type { Stats } from '../sim/stats';
 import { Client } from './client';
 import { type Lane, Lanes } from './lanes';
 import {
+  cleanChat,
   cleanName,
   LANES,
   type Look,
@@ -37,6 +38,10 @@ interface Hooks {
   closing: () => void;
   problem: (p: Trouble) => void;
   voice: (b: Uint8Array) => void;
+  /** Somebody in the room wrote something, you included. */
+  chat: (id: number, text: string) => void;
+  /** You wrote too much at once, and the last of it went nowhere. */
+  slow: () => void;
 }
 
 /** How long a dropped connection is retried before giving up. The server keeps your place about as long. */
@@ -110,8 +115,11 @@ export class Online {
     this.room = null;
     this.drop();
   }
+  /** Whether there was a connection to say it on. */
   say(m: ToServer) {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(m));
+    if (this.ws?.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify(m));
+    return true;
   }
 
   private drop() {
@@ -257,6 +265,10 @@ export class Online {
         return this.on.seats(tidy(m.seats));
       case 'stats':
         return this.on.stats(m.stats);
+      case 'chat':
+        return this.on.chat(m.id, cleanChat(m.text));
+      case 'slow':
+        return this.on.slow();
       case 'beat':
         this.beats = true;
         return;

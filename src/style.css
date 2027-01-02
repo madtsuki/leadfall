@@ -2620,6 +2620,76 @@ p.waiting.work {
   stroke-width: 1.6;
   stroke-linecap: round;
 }
+/* Who is talking, and under it the text chat, growing up from above your health. */
+.corner {
+  position: absolute;
+  left: 32px;
+  bottom: 136px;
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+.corner .voices {
+  position: static;
+}
+.corner > :not(.open):not(:has(p:not(.old))) {
+  display: none;
+}
+.chat {
+  width: 250px;
+}
+.chat .log {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  max-height: min(150px, 30vh);
+  overflow: hidden;
+}
+.chat p {
+  flex: none;
+  max-width: 100%;
+  margin: 0;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgb(var(--paper-rgb) / 0.55);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.chat p.note {
+  font-style: italic;
+}
+.chat:not(.open) .old {
+  display: none;
+}
+.chat input {
+  display: block;
+  width: 100%;
+  height: 26px;
+  margin-top: 3px;
+  padding: 0 6px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.45);
+  border-radius: 3px;
+  outline: none;
+  background: rgb(var(--paper-rgb) / 0.8);
+  color: var(--ink);
+  font-size: 13px;
+  user-select: text;
+}
+.chat ::placeholder {
+  color: var(--soft);
+  opacity: 1;
+}
+@media (max-width: 860px) {
+  .corner {
+    left: 16px;
+  }
+}
+#hud.filming .chat {
+  visibility: visible;
+}
 /* The one who got you can be talking to you while you watch how. */
 #hud.filming .voices {
   visibility: visible;

@@ -119,7 +119,8 @@
     "emote": "Emotes",
     "skip": "Skip replay",
     "talk": "Talk",
-    "hush": "Voice chat on or off"
+    "hush": "Voice chat on or off",
+    "chat": "Text chat"
   },
   "bindHelp": "Click a key to change it.",
   "bindPress": "Press a key",
@@ -448,6 +449,12 @@
     "codeShort": "A room code has 5 letters and numbers.",
     "name": "That name isn't allowed here. Pick another."
   },
+  "groupChat": "Chat",
+  "chatLabel": "Write to everyone",
+  "chatHint": "Press {key} to chat",
+  "chatOffline": "Text chat is for online matches",
+  "chatSlow": "Too fast. Try again in a moment.",
+  "chatLost": "Not sent. Reconnecting.",
   "groupVoice": "Voice chat",
   "tabVoice": "Sound",
   "voice": "Voice chat",

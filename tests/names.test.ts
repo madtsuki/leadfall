@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { decent } from '../server/names';
+import { decent, mild } from '../server/names';
 
 test('offensive names are refused, however they are dressed up', () => {
   const bad = [
@@ -47,4 +47,9 @@ test('ordinary names are left alone', () => {
     'Mishit',
   ];
   expect(good.filter(n => !decent(n))).toEqual([]);
+});
+test('offensive words in the chat are starred out, and the rest is left alone', () => {
+  expect(mild('nice shot, who has the flag?')).toBe('nice shot, who has the flag?');
+  expect(mild('what the fuck was that')).toBe('what the **** was that');
+  expect(mild('f u c k')).toBe('***');
 });

@@ -80,7 +80,7 @@ export class Hud {
       <div class="banner" role="status"><b></b><span></span></div>
       <div class="lack" role="status"><b></b><span></span><i></i></div>
       <div class="prompt"><b></b><span></span></div>
-      <div class="voices" aria-hidden="true"></div>
+      <div class="corner"><div class="voices" aria-hidden="true"></div><div class="chat"></div></div>
       <div class="lesson" hidden><small></small><b></b><p></p><div><i></i></div><p class="pass"></p></div>
       <div class="vitals">
         <div class="leadrow" aria-label="${S.lead}">

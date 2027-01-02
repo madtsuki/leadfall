@@ -5,6 +5,7 @@ import type { Lanes } from '../src/net/lanes';
 import {
   BREAK,
   CODE_LETTERS,
+  cleanChat,
   cleanCode,
   cleanName,
   type Look,
@@ -27,7 +28,7 @@ import { load } from '../src/settings';
 import type { Arena } from '../src/sim/arena';
 import type { RoomLimits } from './config';
 import type { Log } from './log';
-import { decent } from './names';
+import { decent, mild } from './names';
 import type { FromPit } from './pit';
 import type { Pool, Ring } from './pool';
 import { Tally } from './tally';
@@ -52,7 +53,10 @@ const STANDIN = 4000,
   /** After this long away their place is given up. */
   GONE = 60_000,
   /** Maps being built for one address at a time. */
-  MAX_BUILDS = 2;
+  MAX_BUILDS = 2,
+  /** Lines of chat one player may send at once, and how long until they may send another. */
+  CHATS = 4,
+  CHAT_EVERY = 1500;
 
 /** Tells one player why something didn't happen. */
 const problem = (to: Conn | null, what: Problem) => to?.say({ t: 'problem', what });
@@ -74,6 +78,9 @@ interface Member {
   /** Pieces of speech they may still send, and when that was last counted. */
   breath: number;
   breathAt: number;
+  /** The same for lines of chat. */
+  chats: number;
+  chatAt: number;
 }
 
 /** One player's line to the match they are in: what was sent down it and what is known to have arrived. */
@@ -389,6 +396,17 @@ class Room {
     }
   }
 
+  /** Passes on a line of chat to everyone in the room. Its writer gets it back too, as the others see it. */
+  chat(m: Member, from: unknown, now: number) {
+    const text = cleanChat(from);
+    if (!text) return;
+    m.chats = Math.min(CHATS, m.chats + (now - m.chatAt) / CHAT_EVERY);
+    m.chatAt = now;
+    if (m.chats < 1) return m.conn?.say({ t: 'slow' });
+    m.chats--;
+    this.tellAll({ t: 'chat', id: m.id, text: mild(text) });
+  }
+
   /** Moves on once the end of a match has been seen. */
   wind(now: number) {
     if (!this.endAt || now < this.endAt) return;
@@ -537,6 +555,8 @@ export class Rooms {
               mute: new Set(),
               breath: 0,
               breathAt: 0,
+              chats: CHATS,
+              chatAt: 0,
             };
             this.members.set(me.token, me);
           }
@@ -636,6 +656,8 @@ export class Rooms {
         me.voice = m.on === true;
         me.mute = new Set(Array.isArray(m.mute) ? m.mute.filter(Number.isInteger).slice(0, 100) : []);
         return;
+      case 'chat':
+        return room?.chat(me, m.text, now);
       case 'again':
         if (room && !tooSoon()) room.resync(me, now);
         return;

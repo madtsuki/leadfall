@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Bot, dealStyles, SKILLS } from './ai/bot';
 import { Sound } from './audio';
+import { Chat } from './chat';
 import { type Cast, Hud, type Tag, type Spot } from './hud';
 import { Controls } from './input';
 import { Rig } from './render/camera';
@@ -484,6 +485,7 @@ function enter(next: Mode, w: World, seats: Seated[]) {
   acc = deadFor = 0;
   freshRound();
   hud.reset();
+  typing.clear();
   hud.setCast(world, cast);
   // Ready every material now, not the first time each one is seen mid-fight.
   renderer.compile(stage.scene, rig.camera);
@@ -529,6 +531,7 @@ function setTheme() {
   for (const list of [men, ghosts]) list.forEach((m, i) => m.paint(colorOf(i)));
   if (!cast.length) return;
   cast = cast.map((c, i) => ({ ...c, color: css(colorOf(i)) }));
+  typing.paint(cast.map(c => c.color));
   hud.setCast(world, cast);
   menus.voiceNews();
   if (paused && !ended) menus.refresh(menuReport());
@@ -1639,6 +1642,7 @@ const score = () =>
 
 function finish(winner: number) {
   ended = true;
+  typing.close();
   controls.active = false;
   controls.release();
   if (document.pointerLockElement) document.exitPointerLock();
@@ -1720,6 +1724,35 @@ addEventListener('mousedown', e => voiceKey(`Mouse${e.button}`, true));
 addEventListener('mouseup', e => voiceKey(`Mouse${e.button}`, false));
 addEventListener('blur', () => talk(false));
 
+// ------------------------------------------------------------------ text chat
+
+/** When Esc last closed the chat. The same press also frees the mouse, which is no reason to pause. */
+let escapedAt = -Infinity,
+  chatHinted = false;
+const justEscaped = () => performance.now() - escapedAt < 150;
+const typing = new Chat(document.querySelector('#hud .chat')!, {
+  send: text => online.say({ t: 'chat', text }),
+  opened: () => {
+    controls.active = false;
+    controls.release();
+  },
+  closed: escaped => {
+    if (escaped) escapedAt = performance.now();
+    if (mode === 'menu' || paused || ended) return;
+    controls.active = true;
+    controls.release();
+    if (!escaped && !controls.locked && document.hasFocus()) holdMouse();
+  },
+});
+/** Opens the chat, if this is the key for it. */
+function chatKey(code: string) {
+  if (controls.actionOf(code) !== 'chat' || !controls.active) return;
+  if (net) typing.show();
+  else tellVoice(S.chatOffline);
+}
+addEventListener('keydown', e => !e.repeat && chatKey(e.code));
+addEventListener('mousedown', e => chatKey(`Mouse${e.button}`));
+
 // ------------------------------------------------------------------ online
 
 let net: Client | null = null;
@@ -1755,6 +1788,8 @@ const online = new Online({
     );
     people = seats.map((_, i) => seats[c.remote(i)].id);
     chat();
+    if (!chatHinted && keyOf('chat')) typing.note(fill(S.chatHint, { key: keyOf('chat') }));
+    chatHinted = true;
     if (again && was) pause();
   },
   voice(b) {
@@ -1785,6 +1820,12 @@ const online = new Online({
       endOnline();
     }, 1200);
   },
+  chat(id, text) {
+    const i = people.indexOf(id);
+    if (!net || i < 0 || !text || muted.has(id)) return;
+    typing.say(i, cast[i].name, cast[i].color, text);
+  },
+  slow: () => typing.slow(),
   lost(now) {
     menus.news(now ? S.reconnecting : '');
   },
@@ -1855,6 +1896,7 @@ function pause() {
   if (mode === 'menu' || paused || ended) return;
   paused = true;
   pausedAt = performance.now();
+  typing.close();
   talk(false);
   if (net) online.say({ t: 'stats' });
   controls.active = false;
@@ -1895,9 +1937,11 @@ canvas.addEventListener('mousedown', () => {
 });
 document.addEventListener('pointerlockchange', () => {
   if (!document.pointerLockElement) {
-    if (controls.active) pause();
+    // Browsers keep the Esc that does this to themselves, so losing the mouse is how it shows.
+    if (typing.open && document.hasFocus()) typing.escape();
+    else if (controls.active && !justEscaped()) pause();
     // Granted only after the menu was opened again.
-  } else if (!controls.active) document.exitPointerLock();
+  } else if (!controls.active && !typing.open) document.exitPointerLock();
 });
 addEventListener('keydown', e => {
   if (e.code === 'F3') {
@@ -1910,7 +1954,7 @@ addEventListener('keydown', e => {
   if (paused) return pausedKey(e);
   if (e.code === 'Escape' || (plainTab(e) && !controls.actionOf('Tab'))) {
     e.preventDefault();
-    if (!e.repeat) pause();
+    if (!e.repeat && !(e.code === 'Escape' && justEscaped())) pause();
   } else if (!e.repeat && controls.active && !controls.locked) holdMouse();
 });
 const plainTab = (e: KeyboardEvent) => e.code === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey;

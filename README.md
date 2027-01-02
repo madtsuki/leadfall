@@ -93,6 +93,9 @@ It needs a mouse and keyboard or a controller, and a browser with WebGL 2.
 - **Voice chat:** speech goes through the server. In a fight it is passed on within 32 m, and between the two sides of a
   kill for 10 s wherever they are. In the lobby, between rounds and after the match everyone in the room hears everyone.
   Players never see each other's addresses. The listener's side levels every voice, so nobody can blare. See `src/net/voice.ts`.
+- **Text chat:** Enter opens it in online matches, Enter again sends and closes, Esc drops what was typed. Lines go to the
+  whole room through the server, which stars out offensive words and stops floods. Muting someone hides what they write
+  too. See `src/chat.ts`.
 - **Determinism:** same seed and inputs replay the same match on one machine. The sim uses ordinary floating-point
   maths, so results are not guaranteed identical across different platforms.
 

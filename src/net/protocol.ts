@@ -118,6 +118,21 @@ export const cleanName = (v: unknown) =>
     .trim()
     .slice(0, 16)
     .trim();
+/** The longest thing that can be said in the text chat. */
+export const MAX_CHAT = 120;
+/** One line of anything people write, without hidden characters or marks piled up high. */
+export const cleanChat = (v: unknown) =>
+  [
+    ...(typeof v === 'string' ? v.slice(0, 1000) : '')
+      .normalize('NFC')
+      .replace(/\s+/g, ' ')
+      .replace(/\p{C}/gu, '')
+      .replace(/\p{M}{3,}/gu, '')
+      .trim(),
+  ]
+    .slice(0, MAX_CHAT)
+    .join('')
+    .trim();
 /** No letters that look like others. */
 export const CODE_LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 export const cleanCode = (v: unknown) =>
@@ -164,6 +179,7 @@ export type ToServer =
   | { t: 'begin' }
   | { t: 'stats' }
   | { t: 'voice'; on: boolean; mute: number[] } // whether to take part, and who not to hear
+  | { t: 'chat'; text: string }
   | { t: 'again' } // what I have no longer fits together: send me everything
   | { t: 'rtc'; type?: string; sdp?: string; candidate?: string; mid?: string };
 export type ToClient =
@@ -174,6 +190,8 @@ export type ToClient =
   | { t: 'stats'; stats: Stats[] }
   | { t: 'end'; winner: number; stats: Stats[]; next: number }
   | { t: 'problem'; what: Problem }
+  | { t: 'chat'; id: number; text: string } // who wrote it, by their number in the room
+  | { t: 'slow' } // too much chat at once: the last line wasn't passed on
   | { t: 'beat' } // every few seconds, so silence means the connection is gone
   | { t: 'closing' } // the server restarts once this match is over
   | { t: 'rtc'; type?: string; sdp?: string; candidate?: string; mid?: string };

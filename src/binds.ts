@@ -26,6 +26,7 @@ export const ACTIONS = [
   'skip',
   'talk',
   'hush',
+  'chat',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 export const WEAPON_ACTIONS: WeaponId[] = ['pistol', 'smg', 'shotgun', 'sniper'];
@@ -62,6 +63,7 @@ export const defaults = (): Binds => ({
   skip: ['KeyR', ''],
   talk: ['KeyV', ''],
   hush: ['KeyN', ''],
+  chat: ['Enter', ''],
 });
 
 /** Escape always pauses, and the system keeps the Windows/Command key. */

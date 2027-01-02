@@ -105,6 +105,8 @@ describe('keeping a connection', () => {
       closing: () => {},
       problem: p => troubles.push(p),
       voice: () => {},
+      chat: () => {},
+      slow: () => {},
     });
     server = [
       setInterval(() => playing && host.step(performance.now()), 1000 / 120),
