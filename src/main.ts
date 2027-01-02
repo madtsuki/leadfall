@@ -157,6 +157,7 @@ const save = () => {
   controls.aimSensitivity = saved.aimSensitivity;
   controls.invert = saved.invert;
   controls.padSpeed = saved.padLook;
+  controls.dumpShare = saved.dumpShare;
   rig.shakeScale = saved.shake;
   rig.view = saved.fov;
   hud.cross(saved.cross, saved.crossColor, saved.crossSize);
@@ -753,6 +754,10 @@ function present(e: Ev) {
         for (let i = 0; i < 14 && clearly; i++) fx.ember(man.joints[8], 0.6);
         if (!quiet) sound.melt(at);
         break;
+      case 'dump':
+        if (clearly) fx.landing(p.pos, 0.3);
+        if (!quiet) sound.dump(at);
+        break;
       case 'dig':
         if (clearly) fx.fly(e.pos, () => men[id].joints[5], 0.045);
         if (!quiet) sound.bead(at, mine);
@@ -1191,6 +1196,10 @@ function tick(real: number) {
       controls.swap = 0;
     }
     const lead = world.players[0].lead;
+    if (me.dump && lead < 1 && world.players[0].alive && mode !== 'menu') {
+      sound.short(0);
+      hud.lack(S.actions.dump, S.lackNone, 0);
+    }
     if (net) net.step(me, performance.now());
     else
       world.step(

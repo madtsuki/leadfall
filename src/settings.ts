@@ -32,6 +32,7 @@ export interface Settings {
   aimSensitivity: number;
   invert: boolean;
   pistolWhenOut: boolean;
+  dumpShare: number; // percent of your lead that one press dumps
   cross: 'full' | 'lines' | 'ring' | 'dot';
   crossColor: 'paper' | 'green' | 'cyan' | 'yellow' | 'pink';
   crossSize: number;
@@ -94,6 +95,7 @@ export const RANGES = {
   crossSize: [0.6, 2],
   fov: [60, 90],
   padLook: [0.3, 2],
+  dumpShare: [10, 100],
 } as const;
 
 /** Anything missing, out of range or damaged falls back to its default. */
@@ -127,6 +129,7 @@ export function load(raw: string | null, calm: boolean): Settings {
     aimSensitivity: 1,
     invert: false,
     pistolWhenOut: true,
+    dumpShare: 50,
     cross: 'full',
     crossColor: 'paper',
     crossSize: 1,

@@ -984,7 +984,7 @@ export class Menus {
   /** What each button does on the controller that is plugged in. */
   private pads() {
     if (this.on.pad('fire') === null) return `<p>${S.padNone}</p>`;
-    const list: Action[] = ['forward', 'sprint', 'jump', 'crouch', 'fire', 'aim', 'wall', 'heal', 'dig', 'melt']; // prettier-ignore
+    const list: Action[] = ['forward', 'sprint', 'jump', 'crouch', 'fire', 'aim', 'wall', 'heal', 'dig', 'melt', 'dump']; // prettier-ignore
     const more: Action[] = ['pistol', 'smg', 'shotgun', 'sniper', 'nextGun', 'emote', 'skip', 'talk'];
     return `<dl>${[...list, ...more]
       .map(

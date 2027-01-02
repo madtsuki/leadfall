@@ -314,6 +314,7 @@ const CORE = [
   'jumpBuf',
   'slideTime',
   'slideCd',
+  'dumpCd',
   'hp',
   'lead',
   'cooldown',

@@ -109,6 +109,7 @@ const details = (s: Stats) => {
     [T.leadGuns, whole(s.leadGuns)],
     [T.leadWalls, whole(s.leadWalls)],
     [T.leadHeal, whole(s.healed)],
+    [T.dumped, whole(s.dumped)],
   ])}${group(T.moving, [
     [T.distance, metres(s.distance)],
     [T.slides, whole(s.slides)],

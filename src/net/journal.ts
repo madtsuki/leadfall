@@ -19,6 +19,7 @@ export const SMALL = [
   'forgeCancel',
   'melt',
   'spawn',
+  'dump',
 ] as const;
 
 /** Things that happen once, in order. Every player gets every one, however bad their connection. */
@@ -258,7 +259,7 @@ export function codec(half: number) {
         }
         break;
       default:
-        w.u(small, 3).u((e as { p: number }).p, 5);
+        w.u(small, 4).u((e as { p: number }).p, 5);
     }
   }
 
@@ -319,7 +320,7 @@ export function codec(half: number) {
         };
       }
       case 'small': {
-        const t = SMALL[r.u(3)];
+        const t = SMALL[r.u(4)];
         return { tick, t, p: r.u(5) };
       }
       case 'land':

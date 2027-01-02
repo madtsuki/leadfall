@@ -297,6 +297,7 @@ export class Host {
             select: null,
             wall: false,
             melt: false,
+            dump: 0,
             emote: 0,
             fire: link.last.fire && c.input.fire,
             melee: link.last.melee && c.input.melee,
@@ -370,6 +371,7 @@ export class Host {
         for (const c of skipped) {
           to.select ??= c.input.select;
           to.melt ||= c.input.melt;
+          to.dump ||= c.input.dump;
           to.emote ||= c.input.emote;
           to.jump ||= c.input.jump;
           if (c.input.wall && !to.wall)

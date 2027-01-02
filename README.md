@@ -250,6 +250,9 @@ Crouching cuts everyone's spread by 30% (`CROUCH_SPREAD`), and the crosshair sho
 - Out for the round, you watch a teammate, or anyone still in it once your whole team is out. Fire goes to the next player and
   aim to the one before, and so do the keys that change guns. See `src/render/onlooker.ts`.
 - On a controller, hold both sticks in to melt the gun in hand.
+- Z (or heal and dig held together on a controller) dumps lead at your feet, for a teammate or to shed weight. Settings,
+  under Keys, sets how much: 10 to 100% of what you carry. 10 to 15% of what you dump is gone for good, and you can't take
+  the rest back until you have stepped away from it. See `dump` in `src/sim/world.ts`.
 - The wheel goes through the guns you own. Running out of lead switches you to the pistol, unless you turn that off in Settings.
 - Short of lead, the game says what was short and by how much, under the crosshair and on the gun's slot. The last shots in a gun tick higher as it runs dry.
 - The menu asks for a game, then its size, map, bots and rules, each deciding what the next one offers. `src/games.ts` says which

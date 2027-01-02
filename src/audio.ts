@@ -739,6 +739,16 @@ export class Sound {
     this.strike(o, 'bell', note(19), 0.17, 0.35, 0.08);
     this.hiss(o, { filter: 'bandpass', from: 2700, q: 4, time: 0.025, gain: 0.7, delay: 0.1 });
   }
+  /** A handful of lead let go: a dull thud, then the bits rattling out around your feet. */
+  dump(p: V3 | null) {
+    const o = this.open('dump', 3, 0.5, p, 0.45);
+    this.hiss(o, { filter: 'lowpass', from: 1100, to: 240, time: 0.09, gain: 0.4 });
+    let t = 0.04;
+    for (let i = 0; i < 6; i++) {
+      this.strike(o, 'lead', 520 + Math.random() * 700, 0.17 * 0.86 ** i, 0.07, t);
+      t += 0.025 + Math.random() * 0.04 + i * 0.006;
+    }
+  }
   melt(p: V3 | null) {
     const o = this.open('melt', 3, 0.5, p, 0.4),
       v = this.vary(1, 0.1);

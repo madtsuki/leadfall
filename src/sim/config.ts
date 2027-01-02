@@ -200,6 +200,10 @@ export const LEAD = {
   scrapRespawn: 14,
   meltReturn: 0.5,
   maxSlugs: 500,
+  dumpLoss: 0.1, // the least of a dumped load that is gone for good, and the most
+  dumpLossMost: 0.15,
+  dumpStep: 5, // percent: how finely the share to dump can be set
+  dumpRest: 0.4, // seconds between dumps
 };
 
 /** Floor that can be shot away: four pistol shots, half a second of SMG, one shotgun blast or sniper shot. */

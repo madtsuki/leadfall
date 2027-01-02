@@ -1,5 +1,5 @@
 import { type Action, ACTIONS, bindable, type Binds, defaults, type Toggle, WEAPON_ACTIONS } from './binds';
-import { PAD, PAD_EMOTE, PAD_MELT, push } from './pad';
+import { PAD, PAD_DUMP, PAD_EMOTE, PAD_MELT, push } from './pad';
 import { EMOTES } from './sim/emotes';
 import { clamp } from './sim/math';
 import { emptyInput, type Input } from './sim/world';
@@ -11,6 +11,7 @@ const PAD_HOLD = 300,
   PATIENCE = 1000;
 /** Milliseconds both sticks are held to melt a gun, and a tapped blow waits for the last shot to be over. */
 const PAD_MELTS = 500,
+  PAD_DUMPS = 400,
   BLOW = 450;
 /** How far the mouse goes from the middle of the emote wheel, and how far before it has picked something. */
 const RING = 90,
@@ -47,6 +48,8 @@ export class Controls {
   pad = false;
   padId = '';
   padSpeed = 1;
+  /** Percent of your lead one press dumps. */
+  dumpShare = 50;
   /** Hears every button, in menus too. Sticks count as the D-pad there. */
   onPad: (code: string, down: boolean) => void = () => {};
   private padDown: boolean[] = [];
@@ -56,6 +59,7 @@ export class Controls {
   private ring: { at: number; x: number; y: number; pad: boolean } | null = null;
   private padHeld = 0;
   private meltAt = 0;
+  private dumpAt = 0;
   private blowUntil = 0;
   private chosen = { emote: 0, until: 0 };
   /** What a tap does again. */
@@ -186,6 +190,12 @@ export class Controls {
       this.taps.add('melt');
       this.meltAt = Infinity;
     }
+    if (!PAD_DUMP.every(i => downs[i])) this.dumpAt = 0;
+    else if (!this.dumpAt) this.dumpAt = performance.now();
+    else if (performance.now() - this.dumpAt > PAD_DUMPS) {
+      this.taps.add('dump');
+      this.dumpAt = Infinity;
+    }
     if (this.ring?.pad) {
       // Letting go of the stick keeps what it last pointed at.
       if (Math.hypot(rx, ry) > 0.5) Object.assign(this.ring, { x: rx * RING, y: ry * RING });
@@ -274,7 +284,7 @@ export class Controls {
     this.on.clear();
     this.swap = this.watch = 0;
     this.wall = this.built = this.ring = null;
-    this.chosen.emote = this.padHeld = this.meltAt = this.blowUntil = 0;
+    this.chosen.emote = this.padHeld = this.meltAt = this.dumpAt = this.blowUntil = 0;
   }
   get locked() {
     return document.pointerLockElement === this.el;
@@ -315,6 +325,7 @@ export class Controls {
     i.wallTurn = this.built?.turn ?? 0;
     this.built = null;
     i.melt = this.taps.has('melt');
+    i.dump = this.taps.has('dump') ? this.dumpShare : 0;
     // Picked on the run: it starts as soon as you let go of the keys.
     if (this.chosen.emote && !i.mx && !i.mz && !i.jump && !i.crouch) {
       if (performance.now() < this.chosen.until) i.emote = this.chosen.emote;

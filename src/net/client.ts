@@ -201,6 +201,7 @@ export class Client {
       urgent =
         i.wall ||
         i.melt ||
+        !!i.dump ||
         !!i.select ||
         !!i.emote ||
         (i.fire && !last?.fire) ||

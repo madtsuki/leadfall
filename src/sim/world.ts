@@ -66,6 +66,7 @@ export interface Input {
   wallAimed: boolean; // where you point, instead of straight ahead
   wallTurn: number; // eighths of a turn from facing you
   melt: boolean; // edge-triggered
+  dump: number; // edge-triggered; percent of your lead to throw away, 0 is none
   emote: number; // edge-triggered; 0 is none, see emotes.ts
 }
 export const emptyInput = (): Input => ({
@@ -87,6 +88,7 @@ export const emptyInput = (): Input => ({
   wallAimed: false,
   wallTurn: 0,
   melt: false,
+  dump: 0,
   emote: 0,
 });
 
@@ -114,6 +116,7 @@ export interface Player {
   sliding: boolean;
   slideTime: number;
   slideCd: number;
+  dumpCd: number;
   mantle: { t: number; dur: number; from: V3; to: V3; dir: V3; speed: number } | null;
   hp: number;
   lead: number;
@@ -163,6 +166,8 @@ export interface Pickup {
   rest: boolean;
   born: number;
   pile: number;
+  /** The life that dumped it, which can't take it back until it has stepped away. Then -1. */
+  not?: number;
 }
 
 /** How a kill was made, for the feed and the badges. */
@@ -187,7 +192,7 @@ export type Ev =
   | { t: 'impact'; pos: V3; normal: V3; lead: boolean; metal: boolean }
   | { t: 'hit'; from: number; to: number; dmg: number; head: boolean; pos: V3; dir: V3 }
   | ({ t: 'death'; p: number; by: number; pos: V3; dir: V3; force: number } & Finish)
-  | { t: 'jump' | 'slide' | 'mantle' | 'equip' | 'forgeStart' | 'forgeCancel' | 'melt'; p: number }
+  | { t: 'jump' | 'slide' | 'mantle' | 'equip' | 'forgeStart' | 'forgeCancel' | 'melt' | 'dump'; p: number }
   | { t: 'land'; p: number; speed: number }
   | { t: 'forged'; p: number; weapon: WeaponId }
   | { t: 'dig'; p: number; pos: V3 }
@@ -651,6 +656,7 @@ export class World {
       sliding: false,
       slideTime: 0,
       slideCd: 0,
+      dumpCd: 0,
       mantle: null,
       hp: 100,
       lead,
@@ -899,6 +905,8 @@ export class World {
   private stepPractice(dt: number) {
     const [me, target] = this.players;
     if (this.mends) me.hp = Math.min(100, me.hp + 20 * dt);
+    // Lead never runs out here, so what is dumped mustn't pile up for ever.
+    this.pickups = this.pickups.filter(q => q.not === undefined || this.time - q.born < FFA.leftovers);
     if (!target.alive && (this.respawnT -= dt) <= 0) {
       this.players[1] = { ...this.spawn(1, 0), pos: v3((this.rand() - 0.5) * 8, 0, 9.5) };
       this.players[1].prev = copy(this.players[1].pos);
@@ -919,6 +927,7 @@ export class World {
     p.sinceShot += dt;
     if (p.sinceShot > HEAT.rest) p.heat = Math.max(0, p.heat - HEAT.cool * dt);
     p.slideCd = Math.max(0, p.slideCd - dt);
+    p.dumpCd = Math.max(0, p.dumpCd - dt);
     p.safe = Math.max(0, p.safe - dt);
     if (p.infiniteLead) p.lead = 999;
 
@@ -944,6 +953,7 @@ export class World {
       i.dig ||
       i.wall ||
       i.melt ||
+      i.dump ||
       i.select;
     if (busy || p.forge || p.mantle || p.sliding || !p.grounded) p.emote = 0;
     else if (i.emote) p.emote = i.emote === p.emote ? 0 : i.emote;
@@ -974,6 +984,7 @@ export class World {
       p.weapon = [...WEAPON_ORDER].reverse().find(w => p.owned.has(w))!;
       this.events.push({ t: 'melt', p: p.id });
     }
+    if (inp.dump && p.dumpCd <= SOON && !frozen) this.dump(p, inp.dump);
 
     // Both hands are taken while forging or climbing. Otherwise a blow comes before anything else you hold down.
     const strikes = inp.melee && !frozen && !p.forge && !p.mantle;
@@ -1521,14 +1532,29 @@ export class World {
   }
 
   private dropLead(p: Player) {
-    let total =
+    const total =
       p.lead + (p.forge ? WEAPONS[p.forge.weapon].forge : 0) + WEAPONS[p.weapon].forge * LEAD.meltReturn;
     p.lead = 0;
-    if (this.practice) total = 0;
+    this.scatter(p, this.practice ? 0 : total, 1.5, 2.5);
+  }
+  /** Throws away a share of what you carry. Some is lost for good; the rest lies at your feet for whoever wants it. */
+  private dump(p: Player, percent: number) {
+    if (p.lead < 1) return;
+    const total = Math.max(1, Math.floor((p.lead * clamp(percent, 0, 100)) / 100));
+    p.dumpCd = LEAD.dumpRest;
+    p.lead -= total;
+    this.stats[p.id].dumped += total;
+    this.events.push({ t: 'dump', p: p.id });
+    if (this.online?.decides === false) return;
+    const lost = LEAD.dumpLoss + this.rand() * (LEAD.dumpLossMost - LEAD.dumpLoss);
+    this.scatter(p, total * (1 - lost), 0.6, 1, p.life);
+  }
+  /** Loose lead bursts out of somebody, at `slow` metres a second and up to `more` on top. */
+  private scatter(p: Player, total: number, slow: number, more: number, not?: number) {
     const n = clamp(Math.ceil(total / 10), 0, 16);
     for (let i = 0; i < n; i++) {
       const a = this.rand() * Math.PI * 2,
-        s = 1.5 + this.rand() * 2.5;
+        s = slow + this.rand() * more;
       this.pickups.push({
         id: this.nextId++,
         pos: v3(p.pos.x, p.pos.y + 1, p.pos.z),
@@ -1537,6 +1563,7 @@ export class World {
         rest: false,
         born: this.time,
         pile: -1,
+        not,
       });
     }
   }
@@ -1730,6 +1757,10 @@ export class World {
       for (const p of this.players) {
         if (!p.alive) continue;
         const near = Math.hypot(p.pos.x - q.pos.x, p.pos.z - q.pos.z) < (q.pile >= 0 ? 1.1 : 1.9);
+        if (q.not === p.life) {
+          if (near) continue;
+          q.not = -1;
+        }
         if (near && q.pos.y > p.pos.y - 0.6 && q.pos.y < p.pos.y + 2) {
           p.lead += q.value;
           this.stats[p.id].picked += q.value;

@@ -16,6 +16,7 @@ const COUNTS = [
   'healed', // costs one lead a point
   'picked',
   'dug',
+  'dumped', // thrown away on purpose, whoever got it after
   'leadShot',
   'leadGuns',
   'leadWalls',
