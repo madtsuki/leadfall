@@ -252,6 +252,9 @@ that last the match. There are six with three tiers each, and only one can be ta
   round it is at once, in a fight it takes both hands for 1.6 seconds and can be broken off for nothing.
 - Every number is in `src/sim/alloys.ts`. Somebody's tiers are one plain number, two bits for each alloy.
 - Beating someone with more alloys pays extra, so whoever is behind catches up.
+- What kills pay goes by how many the match leads to (`killPay`, from the mode, teams, score to win, lives and time), and
+  ore comes slower the more somebody has had (`taper`), so nobody ever buys everything. The average player ends with
+  30 to 45% of it in any mode: see `tree` in `pnpm run simulate --alloys`.
 - Everyone can see what others wear: on the body (`src/render/kit.ts`), by their name, on the scoreboard and in replays.
 - Online, whoever is too far gone to see is not sent, as with fog. Only the server hands out ore and alloys.
 - On the practice range everything is free, and pressing a full one takes it off.

@@ -204,6 +204,40 @@ describe('hand-made maps', () => {
           expect(raycast(a.boxes, e, norm(sub(f, e)), dist(e, f))).not.toBeNull();
         }
     });
+  // Somebody waiting at the other side's stand must never have every way back in covered.
+  for (const id of ['sluice', 'drydock', 'trivet', 'trefoil', 'bastion', 'citadel'] as const)
+    it(`${id}: nobody can watch every place a team comes back at`, () => {
+      const a = MAPS[id],
+        flag = a.flags![0],
+        own = a
+          .open!.filter((_, i) => i % a.flags!.length === 0)
+          .map(s => v3(s.pos.x, s.pos.y + 1.5, s.pos.z));
+      const safe: number[] = [];
+      for (let x = 1 - a.half; x < a.half; x += 1.5)
+        for (let z = 1 - a.half; z < a.half; z += 1.5) {
+          const eye = v3(x, 1.5, z);
+          if (dist(eye, flag) > 32 || !isFree(a.boxes, x, 0.05, z, 0.3, 1.7)) continue;
+          safe.push(
+            own.reduce(
+              (m, s, i) =>
+                dist(eye, s) > 12 && raycast(a.boxes, eye, norm(sub(s, eye)), dist(eye, s))
+                  ? m | (1 << i)
+                  : m,
+              0,
+            ),
+          );
+        }
+      expect(Math.min(...safe)).toBeGreaterThan(0);
+      let none = 0,
+        pairs = 0;
+      for (let i = 0; i < safe.length; i++)
+        for (let j = i; j < safe.length; j += 3) {
+          pairs++;
+          if (!(safe[i] & safe[j])) none++;
+        }
+      // Two of them together manage it from few places.
+      expect(none / pairs).toBeLessThan(0.1);
+    });
   it('every lobby gets a map with enough starts for it', () => {
     for (const ffa of CHOICES.ffa) {
       const a = MAPS[madeFor(ffa, 0)!];

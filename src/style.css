@@ -2210,8 +2210,9 @@ input[role='switch']:checked {
   display: grid;
   justify-items: center;
   gap: 5px;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
+  transition: opacity 0.1s;
 }
 .spots b {
   width: 17px;
@@ -2266,9 +2267,9 @@ b.post::before {
   mask: radial-gradient(closest-side, transparent calc(100% - 4px), #000 calc(100% - 3.5px));
 }
 .spots span:not(:empty) {
-  padding: 0 6px;
+  padding: 0 4px;
   border-radius: 3px;
-  background: rgb(var(--paper-rgb) / 0.85);
+  background: rgb(var(--paper-rgb) / 0.6);
 }
 .feed {
   position: absolute;
@@ -2297,17 +2298,25 @@ b.post::before {
   position: absolute;
   left: 0;
   top: 0;
-  padding: 1px 7px 4px;
-  border-radius: 3px;
-  background: rgb(var(--paper-rgb) / 0.82);
-  font-size: 14px;
-  font-weight: 600;
+  padding: 0 3px 2px;
+  transform-origin: 50% 100%;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.25;
   color: var(--c);
+  /* An edge round the letters instead of a plate, which would hide whoever is behind it. */
+  text-shadow:
+    0 0 2px var(--paper),
+    0 0 2px var(--paper),
+    0 0 3px var(--paper),
+    0 0 4px var(--paper);
   opacity: 0;
+  transition: opacity 0.1s;
 }
 .tags i {
   display: block;
-  height: 3px;
+  height: 2px;
+  box-shadow: 0 0 0 1px rgb(var(--paper-rgb) / 0.7);
   border-radius: 1px;
   background: var(--c);
   transform-origin: 0 0;
