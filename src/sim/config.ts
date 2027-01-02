@@ -225,6 +225,11 @@ export const TEAM = { kills: 20, points: 100 };
 /** The point lets anyone in after `first` seconds, then moves every `stay`. The next one is shown `ahead` of time. */
 export const ZONE = { radius: 4.2, first: 8, stay: 45, ahead: 10 };
 /**
+ * Domination: points that stay where they are, and stay yours after you leave. Each is as wide as ZONE says. One of you
+ * takes `take` seconds, and each more there is worth `more` of another, up to `most` times as fast.
+ */
+export const POST = { score: 300, take: 6, more: 0.5, most: 2 };
+/**
  * Capture the flag: reach another team's flag to take it, bring it to your own stand to score. A dropped one goes back
  * after `back` seconds, or as soon as its own team touches it.
  */

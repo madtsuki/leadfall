@@ -31,6 +31,7 @@ import {
   LEAD,
   MELEE,
   MOVE,
+  POST,
   NIGHT,
   PATCH,
   ROUND,
@@ -45,6 +46,7 @@ import {
 import { add, clamp, copy, dirFrom, dist, dot, len, norm, rng, sub, type V3, v3 } from './math';
 
 import { isLow } from './emotes';
+import { postsOf } from './posts';
 import { newStats, type Stats } from './stats';
 
 export interface Input {
@@ -202,6 +204,8 @@ export type Ev =
   | { t: 'tile'; id: number; pos: V3 }
   | { t: 'crumble' }
   | { t: 'zone'; did: 'open' | 'held' | 'contested'; team: number }
+  /** A point changed hands in domination: which, to whom, whose it was (-1 is nobody's), and who took it. */
+  | { t: 'post'; i: number; team: number; from: number; by: number }
   /** `team` is whose flag it is. `by` is who did it, or -1 when it went back by itself. */
   | { t: 'flag'; did: FlagDid; team: number; by: number }
   | { t: 'phase'; phase: Phase; winner: number };
@@ -263,7 +267,7 @@ const SOON = 1e-5;
 const over = (b: Box, p: { x: number; z: number }, more = 0) =>
   p.x > b.min.x - more && p.x < b.max.x + more && p.z > b.min.z - more && p.z < b.max.z + more;
 
-export type Rules = 'rounds' | 'ffa' | 'kills' | 'point' | 'flag' | 'practice';
+export type Rules = 'rounds' | 'ffa' | 'kills' | 'point' | 'domination' | 'flag' | 'practice';
 /** The spot to hold: which one, for how long, who scores from it (-1 is nobody). */
 export interface Zone {
   i: number;
@@ -272,6 +276,16 @@ export interface Zone {
   team: number;
   contested: boolean;
 }
+/** One of the points in domination. */
+export interface Post {
+  at: V3;
+  team: number; // whose it is, or -1
+  by: number; // who is taking it, or -1
+  k: number; // how far they have got, 0 to 1
+  contested: boolean;
+}
+/** What a point is called, the same for everyone. */
+export const postName = (i: number) => 'ABCDE'[i];
 /** A team's flag: on its stand, on somebody's back, or lying where they fell. */
 export interface Flag {
   home: V3;
@@ -408,6 +422,8 @@ export class World {
   livesLeft: number[];
   zone: Zone | null = null;
   private stay: number;
+  /** The points, when they play domination. */
+  posts: Post[] = [];
   /** One for each team, when that is what they play for. */
   flags: Flag[] = [];
   round = 1;
@@ -438,12 +454,22 @@ export class World {
     this.winsNeeded = o.rounds ?? ROUND.winsNeeded;
     this.target =
       o.target ??
-      { ffa: FFA.kills, kills: TEAM.kills, point: TEAM.points, flag: FLAG.score }[this.rules as string] ??
+      { ffa: FFA.kills, kills: TEAM.kills, point: TEAM.points, domination: POST.score, flag: FLAG.score }[
+        this.rules as string
+      ] ??
       0;
     this.points = Array(this.teams).fill(0);
     this.livesLeft = Array(n).fill(((this.rules === 'kills' && o.lives) || Infinity) - 1);
     this.stay = o.stay ?? ZONE.stay;
     if (this.rules === 'point') this.zone = { i: 0, t: ZONE.first, open: false, team: -1, contested: false };
+    if (this.rules === 'domination')
+      this.posts = postsOf(this.arena, this.teams).map(at => ({
+        at,
+        team: -1,
+        by: -1,
+        k: 0,
+        contested: false,
+      }));
     if (this.rules === 'flag')
       this.flags = standsOf(this.arena, this.teams).map(at => ({
         home: copy(at),
@@ -490,7 +516,10 @@ export class World {
     return list[(this.zone!.i + ahead) % list.length];
   }
   inZone(p: Player, r = ZONE.radius) {
-    const c = this.zoneAt();
+    return this.within(p, this.zoneAt(), r);
+  }
+  /** Whether somebody is in the ring around this place. */
+  within(p: Player, c: V3, r = ZONE.radius) {
     return Math.hypot(p.pos.x - c.x, p.pos.z - c.z) < r;
   }
   /** Whose flag this player is carrying, or -1. */
@@ -606,6 +635,7 @@ export class World {
       if (mates.length) score -= Math.max(0, Math.min(...mates.map(q => dist(q.pos, s.pos))) - 12) * 6;
       if (this.zone)
         for (const k of this.zone.t < 6 ? [0, 1] : [0]) if (dist(this.zoneAt(k), s.pos) < 13) score -= 500;
+      for (const q of this.posts) if (dist(q.at, s.pos) < 11) score -= 500;
       if (this.flags.length) {
         const own = dist(this.flags[team].home, s.pos);
         score -= Math.max(0, own - 9) * 25 + Math.max(0, 4 - own) * 60;
@@ -721,6 +751,7 @@ export class World {
     this.fallen = this.fallen.filter(f => this.time - f.at < 7);
     this.pickups = this.pickups.filter(q => q.pile >= 0 || this.time - q.born < FFA.leftovers);
     if (this.zone) this.stepZone(this.zone, dt);
+    this.stepPosts(dt);
     this.stepFlags(dt);
     if (this.rules === 'kills') {
       const left = new Set(this.players.filter(p => p.alive || this.livesLeft[p.id] >= 0).map(p => p.team));
@@ -728,7 +759,8 @@ export class World {
     }
     const top = Math.max(...this.points),
       lead = this.points.filter(k => k === top).length;
-    if (top >= this.target || (this.timeLeft <= 0 && lead === 1))
+    // Points come in for everyone at once in domination, so there a tie can be at the target too.
+    if ((top >= this.target && (lead === 1 || !this.posts.length)) || (this.timeLeft <= 0 && lead === 1))
       this.setPhase('matchOver', 0, this.points.indexOf(top));
   }
   /**
@@ -764,6 +796,35 @@ export class World {
     if (team < 0) return;
     this.points[team] += dt;
     for (const p of inside) if (p.team === team) this.stats[p.id].held += dt;
+  }
+  /**
+   * Every point a team holds scores a point a second, whether or not anyone is there. A team alone on one takes it, over
+   * whatever another had begun. With two teams there nothing moves, and left alone it goes back to how it was.
+   */
+  private stepPosts(dt: number) {
+    this.posts.forEach((q, i) => {
+      const inside = this.players.filter(p => p.alive && this.within(p, q.at)),
+        team = inside[0]?.team ?? -1;
+      q.contested = inside.some(p => p.team !== team);
+      if (!q.contested) {
+        const step = (dt / POST.take) * clamp(1 + POST.more * (inside.length - 1), 1, POST.most);
+        if (team < 0 || team === q.team || (q.by >= 0 && q.by !== team)) {
+          q.k = Math.max(0, q.k - step);
+          if (!q.k) q.by = -1;
+        } else {
+          q.by = team;
+          q.k += step;
+        }
+        if (q.k >= 1) {
+          this.events.push({ t: 'post', i, team, from: q.team, by: inside[0].id });
+          Object.assign(q, { team, by: -1, k: 0 });
+          for (const p of inside) this.stats[p.id].seized++;
+        }
+      }
+      if (q.team < 0) return;
+      this.points[q.team] += dt;
+      for (const p of inside) if (p.team === q.team) this.stats[p.id].held += dt;
+    });
   }
   /**
    * Touching another team's flag takes it, one at a time. Yours goes straight back to its stand if you touch it where

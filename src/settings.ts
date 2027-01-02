@@ -14,10 +14,11 @@ export interface Settings {
   team: number; // players in each
   rounds: number; // to win a duel
   teamRounds: number;
-  goal: 'rounds' | 'kills' | 'point' | 'flag'; // what teams play for
+  goal: 'rounds' | 'kills' | 'point' | 'domination' | 'flag'; // what teams play for
   teamKills: number;
   lives: number; // each, 0 is no limit
   teamPoints: number;
+  teamHold: number; // points in domination
   teamFlags: number; // to bring home
   stay: number; // seconds the point stays put
   teamRespawn: number;
@@ -63,10 +64,11 @@ export const CHOICES = {
   team: [2, 3, 4, 5],
   rounds: [2, 3, 4, 5, 7],
   teamRounds: [2, 3, 4, 5, 7],
-  goal: ['rounds', 'kills', 'point', 'flag'],
+  goal: ['rounds', 'kills', 'domination', 'point', 'flag'],
   teamKills: [10, 20, 30, 50, 75],
   lives: [1, 2, 3, 5, 0],
   teamPoints: [60, 100, 150, 200],
+  teamHold: [100, 200, 300, 500],
   teamFlags: [1, 3, 5, 7, 10],
   stay: [30, 45, 60],
   teamRespawn: [3, 5, 8],
@@ -115,6 +117,7 @@ export function load(raw: string | null, calm: boolean): Settings {
     teamKills: 20,
     lives: 0,
     teamPoints: 100,
+    teamHold: 300,
     teamFlags: 5,
     stay: 45,
     teamRespawn: 5,

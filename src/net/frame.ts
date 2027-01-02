@@ -423,8 +423,11 @@ const NEVER = 0x7fffffff;
 const ends = (tick: number, s: number) => (Number.isFinite(s) ? tick + Math.round(s * 120) : NEVER);
 /** Places a flag can lie, to this part of a metre. */
 const LIES = 32;
+/** Steps in taking a point. */
+const TAKEN = 60;
 /** How many numbers it takes. */
-export const scoreSize = (w: World) => 10 + w.teams * 2 + w.players.length * 4 + w.flags.length * 6;
+export const scoreSize = (w: World) =>
+  10 + w.teams * 2 + w.players.length * 4 + w.flags.length * 6 + w.posts.length * 2;
 export function packScore(w: World, tick: number, back: (id: number) => number) {
   const n = w.players.length,
     out = new Int32Array(scoreSize(w));
@@ -457,6 +460,10 @@ export function packScore(w: World, tick: number, back: (id: number) => number) 
     for (const v of [f.pos.x, f.pos.y, f.pos.z]) out[i++] = lies ? Math.round(v * LIES) : 0;
     out[i++] = lies ? ends(tick, f.t) : 0;
   }
+  for (const q of w.posts) {
+    out[i++] = (q.team + 1) | ((q.by + 1) << 3) | (q.contested ? 64 : 0);
+    out[i++] = Math.round(q.k * TAKEN);
+  }
   return out;
 }
 export interface Score {
@@ -470,8 +477,15 @@ export interface Score {
   points: number[];
   players: { kills: number; deaths: number; lives: number; back: number }[];
   flags: { by: number; away: boolean; x: number; y: number; z: number; ends: number }[];
+  posts: { team: number; by: number; contested: boolean; k: number }[];
 }
-export function readScore(s: Int32Array, teams: number, players: number, flags: number): Score {
+export function readScore(
+  s: Int32Array,
+  teams: number,
+  players: number,
+  flags: number,
+  posts: number,
+): Score {
   const end = (v: number) => (v === NEVER ? Infinity : v);
   let i = 10;
   return {
@@ -497,5 +511,9 @@ export function readScore(s: Int32Array, teams: number, players: number, flags: 
       z: s[i++] / LIES,
       ends: s[i++],
     })),
+    posts: Array.from({ length: posts }, () => {
+      const how = s[i++];
+      return { team: (how & 7) - 1, by: ((how >> 3) & 7) - 1, contested: !!(how & 64), k: s[i++] / TAKEN };
+    }),
   };
 }

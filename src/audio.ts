@@ -868,12 +868,36 @@ export class Sound {
     this.strike(o, 'bell', note(last ? 24 : 12), last ? 0.26 : 0.16, last ? 0.35 : 0.1);
     if (last) this.strike(o, 'bell', note(19), 0.14, 0.4);
   }
-  /** The point changed hands: up for you, down for them. */
-  held(yours: boolean) {
+  /** Something went your way: three notes up. */
+  held() {
     const o = this.open('held', 1, 0.5, 'ui', 0.55);
-    (yours ? [7, 12, 19] : [12, 7, 3]).forEach((n, i) =>
-      this.strike(o, 'bell', note(n), 0.18, 0.2 + i * 0.05, i * 0.085),
+    [7, 12, 19].forEach((n, i) => this.strike(o, 'bell', note(n), 0.18, 0.2 + i * 0.05, i * 0.085));
+  }
+  /** You took the point: a hammer comes down, then a chord opens over it and rings. */
+  taken() {
+    const o = this.open('taken', 1, 1.4, 'ui', 0.85);
+    this.tone(o, { from: 150, to: 55, time: 0.2, gain: 0.8 });
+    this.strike(o, 'wood', 260, 0.3, 0.06);
+    this.strike(o, 'bell', note(7), 0.2, 0.25);
+    [12, 16, 19, 24].forEach((n, i) =>
+      this.strike(o, 'bell', note(n), 0.2 - i * 0.025, 0.7, 0.13 + i * 0.012),
     );
+    this.tone(o, { type: 'triangle', from: note(0), time: 0.6, gain: 0.14, attack: 0.02, delay: 0.13 });
+  }
+  /**
+   * Something of yours went to them: two heavy blows on dull iron, both the same. Not notes stepping down: that is what
+   * a computer plays when something is unplugged.
+   */
+  lost() {
+    const o = this.open('lost', 1, 0.9, 'ui', 0.45);
+    for (const [d, k] of [
+      [0, 0.75],
+      [0.19, 1],
+    ]) {
+      this.tone(o, { from: 92, to: 58, time: 0.2, gain: 0.8 * k, delay: d });
+      this.hiss(o, { filter: 'lowpass', from: 900, to: 180, time: 0.09, gain: 0.5 * k, delay: d });
+      this.strike(o, 'brass', note(-5), 0.3 * k, 0.24 * k, d);
+    }
   }
   click() {
     const o = this.open('click', 2, 0.05, 'ui', 0.8),

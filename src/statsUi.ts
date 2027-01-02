@@ -41,13 +41,15 @@ const table = (head: string[], rows: string[]) =>
 const cells = (list: string[]) => list.map(v => `<td>${v}</td>`).join('');
 
 const everyone = (list: Entry[]) => {
-  const flags = list.some(e => e.stats.captures || e.stats.returns);
+  const flags = list.some(e => e.stats.captures || e.stats.returns),
+    posts = list.some(e => e.stats.seized);
   return table(
     [
       S.player,
       S.kills,
       S.deaths,
       ...(flags ? [T.captures] : []),
+      ...(posts ? [T.seized] : []),
       T.accuracy,
       T.headshots,
       T.damage,
@@ -61,6 +63,7 @@ const everyone = (list: Entry[]) => {
           whole(s.kills),
           whole(s.deaths),
           ...(flags ? [whole(s.captures)] : []),
+          ...(posts ? [whole(s.seized)] : []),
           accuracy(s),
           whole(s.headshots),
           whole(s.damage),
@@ -115,6 +118,7 @@ const details = (s: Stats) => {
     [T.slides, whole(s.slides)],
     [T.walls, whole(s.walls)],
     ...(s.held ? [[T.held, clock(s.held)] as [string, string]] : []),
+    ...(s.seized ? [[T.seized, whole(s.seized)] as [string, string]] : []),
     ...(s.captures ? [[T.captures, whole(s.captures)] as [string, string]] : []),
     ...(s.returns ? [[T.returns, whole(s.returns)] as [string, string]] : []),
     [T.time, clock(s.time)],

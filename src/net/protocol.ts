@@ -6,7 +6,7 @@ import type { WorldOptions } from '../sim/world';
 import type { Start } from './host';
 
 /** Goes up whenever the game and the server would no longer understand each other. */
-export const VERSION = 14;
+export const VERSION = 16;
 /** Marks a packed message among the game's own. Matches are numbered 0 to 14, so no snapshot starts this way. */
 export const PACKED = 0xff;
 /** WebSocket connections each player uses, so a lost packet holds up only some of the traffic. */
@@ -27,6 +27,7 @@ const SHARED = [
   'teamKills',
   'lives',
   'teamPoints',
+  'teamHold',
   'teamFlags',
   'stay',
   'teamRespawn',
@@ -79,7 +80,13 @@ export function matchRules(s: MatchOptions): { players: number; teams: number; r
       target:
         m === 'ffa'
           ? s.kills
-          : { point: s.teamPoints, flag: s.teamFlags, kills: s.teamKills, rounds: undefined }[s.goal],
+          : {
+              point: s.teamPoints,
+              domination: s.teamHold,
+              flag: s.teamFlags,
+              kills: s.teamKills,
+              rounds: undefined,
+            }[s.goal],
       respawn: m === 'ffa' ? s.respawn : s.teamRespawn,
       time: (m === 'ffa' ? s.minutes : s.teamMinutes) * 60,
       lives: s.lives,

@@ -3,7 +3,7 @@
 A third-person stick-figure shooter where lead is your ammo, your guns, your cover and your healing.
 Against bots or online: duel, free-for-all (4 to 10 players) and teams (2 to 4 teams of 2 to 5). There is a practice range too, and a two-minute guided
 first run on it. Plays with mouse and keyboard or a controller.
-Teams play to survive rounds, for kills (with or without limited lives), to hold a point that moves, or to capture each other's flags. Guns: pistol, SMG, shotgun and sniper.
+Teams play to survive rounds, for kills (with or without limited lives), to hold a point that moves, to take and keep several points at once (domination), or to capture each other's flags. Guns: pistol, SMG, shotgun and sniper.
 
 ```bash
 pnpm install
@@ -262,6 +262,7 @@ Two more numbers decide how they think: `wits` in `SKILLS` is how much of the fo
   better placed. People are never given any, but what they are already doing isn't given to a bot as well.
   - Flags: take, guard when somebody is coming, escort the carrier, chase a thief (some ahead of them), fetch a dropped flag.
   - The point: everybody on it, then some early to the next.
+  - Domination: one at a time, whoever is best placed for a point gets it. Those to be taken or saved come before quiet ones.
   - Team fights: some press, some go round, some anchor, and more hold back when ahead on score.
 
 To see whether a change makes them better, play it against the old bots, not itself, and over a hundred matches: thirty can be
@@ -307,6 +308,10 @@ Crouching cuts everyone's spread by 30% (`CROUCH_SPREAD`), and the crosshair sho
 - The point scores a second at a time for one team alone on it. With three or four teams it goes to whoever has the most
   people on it, because somebody else nearly always is. Spots come with their turned copies, so over a full round
   no team has the shorter walk (three teams on a square map come close).
+- Domination: a point is taken by a team alone on it for 6 s, faster with more of them, and stays theirs after they
+  leave. Each scores one a second for whoever holds it. There are three with two teams and five with more: one in the
+  middle, and a place with its turned copies that can't be shot at from the others. See `src/sim/posts.ts`, `stepPosts`
+  in `src/sim/world.ts`, and `POST` in `src/sim/config.ts`.
 - Flags: touch another team's to take it, and bring it to your own stand while yours is on it to score. Your own, lying
   where somebody fell, goes back when one of you touches it or after 20 s. Everyone is always told where every flag is,
   whoever is carrying it, so nobody can sit in a corner with one.

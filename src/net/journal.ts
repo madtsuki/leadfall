@@ -41,6 +41,7 @@ export type Entry = { tick: number } & (
   | { t: 'settle'; id: number; pos: V3 }
   | { t: 'dropsGone'; ids: number[] }
   | { t: 'zone'; did: 'open' | 'held' | 'contested'; team: number }
+  | { t: 'post'; i: number; team: number; from: number; by: number }
   | { t: 'flag'; did: FlagDid; team: number; by: number }
   | { t: 'phase'; phase: Phase; winner: number }
   | { t: 'clear' }
@@ -70,6 +71,7 @@ const KINDS = [
   'crumble',
   'swing',
   'flag',
+  'post',
 ] as const;
 const CAUSES: Cause[] = [...WEAPON_ORDER, 'melee'];
 const DID = ['open', 'held', 'contested'] as const,
@@ -235,6 +237,12 @@ export function codec(half: number) {
       case 'zone':
         w.u(DID.indexOf(e.did), 2).u(e.team + 1, 5);
         break;
+      case 'post':
+        w.u(e.i, 3)
+          .u(e.team, 2)
+          .u(e.from + 1, 3)
+          .u(e.by, 5);
+        break;
       case 'flag':
         w.u(FLAG_DID.indexOf(e.did), 2)
           .u(e.team, 2)
@@ -363,6 +371,8 @@ export function codec(half: number) {
         return { tick, t: 'settle', id: r.v(7), pos: rpos(r) };
       case 'zone':
         return { tick, t: 'zone', did: DID[r.u(2)], team: r.u(5) - 1 };
+      case 'post':
+        return { tick, t: 'post', i: r.u(3), team: r.u(2), from: r.u(3) - 1, by: r.u(5) };
       case 'flag':
         return { tick, t: 'flag', did: FLAG_DID[r.u(2)], team: r.u(2), by: r.u(5) - 1 };
       case 'phase':

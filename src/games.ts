@@ -63,6 +63,8 @@ export function dials(s: MatchOptions): (keyof MatchOptions & keyof typeof CHOIC
       ];
     case 'point':
       return ['teamPoints', 'stay', 'teamMinutes', 'teamRespawn', 'fog', 'nightfall'];
+    case 'domination':
+      return ['teamHold', 'teamMinutes', 'teamRespawn', 'fog', 'nightfall'];
     case 'flag':
       return ['teamFlags', 'teamMinutes', 'teamRespawn', 'fog', 'nightfall'];
   }
@@ -77,6 +79,7 @@ export function always(s: MatchOptions): string[] {
   if (g === 'ffa' && !breaks(s)) out.push('anywhere');
   if (g === 'kills') out.push('teamScore', ...(s.lives ? ['lastLives'] : []));
   if (g === 'point') out.push(s.teams > 2 ? 'pointMost' : 'pointAlone', 'pointNext');
+  if (g === 'domination') out.push('postKept', 'postAlone', 'postScore');
   if (g === 'flag') out.push('flagHome', 'flagBack', 'flagSeen');
   if (s.fog === 'on') out.push('fogScope', ...(s.mode === 'teams' ? ['fogTeam'] : []));
   if (s.nightfall === 'on') out.push('nightClock', 'nightLight');

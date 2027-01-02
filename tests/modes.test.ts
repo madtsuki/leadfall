@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { Bot, dealStyles, SKILLS } from '../src/ai/bot';
 import { navFor } from '../src/ai/nav';
-import { DT, FLAG, ROUND, ZONE } from '../src/sim/config';
+import { DT, FLAG, POST, ROUND, ZONE } from '../src/sim/config';
 import { toWatch } from '../src/render/onlooker';
 import { generate } from '../src/sim/mapgen';
 import { madeFor, MAPS } from '../src/sim/maps';
 import { copy, v3 } from '../src/sim/math';
+import { inView, postsOf, stands } from '../src/sim/posts';
 import { emptyInput, standsOf, World, type WorldOptions } from '../src/sim/world';
 
 const idle = (w: World) => w.step(w.players.map(p => ({ ...emptyInput(), yaw: p.yaw })));
@@ -165,6 +166,118 @@ describe('the point', () => {
     }
     expect(seen.size).toBe(n);
   });
+});
+
+describe('domination', () => {
+  const far = (w: World, i: number) => copy(w.arena.spawns[i].pos);
+  /** Keeps these players on these points, and everyone else at their start, for so many seconds. */
+  const hold = (w: World, on: Record<number, number>, s: number) => {
+    for (let t = 0; t < s - DT / 2; t += DT) {
+      w.players.forEach((p, i) => {
+        const at = w.posts[on[i]]?.at;
+        p.pos = at ? v3(at.x + 1.6 + i * 0.3, 4, at.z) : far(w, i);
+      });
+      idle(w);
+    }
+  };
+  const begin = (o: WorldOptions = {}) =>
+    start({ rules: 'domination', target: 999, arena: MAPS.causeway, ...o });
+
+  it('a point is taken by being alone on it, stays yours when you leave, and scores all the while', () => {
+    const w = begin();
+    expect(w.posts.map(q => q.team)).toEqual([-1, -1, -1]);
+    hold(w, { 0: 1 }, POST.take - 0.2);
+    expect(w.posts[1]).toMatchObject({ team: -1, by: 0 });
+    expect(w.points).toEqual([0, 0]);
+    hold(w, { 0: 1 }, 0.3);
+    expect(w.posts[1]).toMatchObject({ team: 0, by: -1, k: 0 });
+    expect(w.events).toContainEqual({ t: 'post', i: 1, team: 0, from: -1, by: 0 });
+    expect(w.stats[0].seized).toBe(1);
+    const was = w.points[0];
+    hold(w, {}, 3);
+    expect(w.points[0] - was).toBeCloseTo(3, 1);
+    expect(w.points[1]).toBe(0);
+  });
+  it('two take it faster than one, and two points score twice as fast', () => {
+    const w = begin();
+    hold(w, { 0: 0, 1: 0 }, POST.take / (1 + POST.more) + 0.05);
+    expect(w.posts[0].team).toBe(0);
+    hold(w, { 0: 1, 1: 1 }, POST.take / (1 + POST.more) + 0.05);
+    const was = w.points[0];
+    hold(w, {}, 2);
+    expect(w.points[0] - was).toBeCloseTo(4, 1);
+  });
+  it('nothing moves while two teams are on it, and what was begun wears off once it is left', () => {
+    const w = begin();
+    hold(w, { 0: 1 }, 3);
+    const { k } = w.posts[1];
+    expect(k).toBeCloseTo(0.5, 1);
+    hold(w, { 0: 1, 2: 1 }, 4);
+    expect(w.posts[1]).toMatchObject({ contested: true, by: 0, team: -1 });
+    expect(w.posts[1].k).toBeCloseTo(k, 2);
+    hold(w, {}, 1);
+    expect(w.posts[1].k).toBeLessThan(k);
+    hold(w, {}, 4);
+    expect(w.posts[1]).toMatchObject({ contested: false, by: -1, k: 0, team: -1 });
+  });
+  it('a point keeps scoring for its team until the other has all of it', () => {
+    const w = begin();
+    hold(w, { 0: 2 }, POST.take + 0.05);
+    const was = w.points[0];
+    hold(w, { 2: 2 }, POST.take - 0.2);
+    expect(w.posts[2]).toMatchObject({ team: 0, by: 1 });
+    expect(w.points[0] - was).toBeCloseTo(POST.take - 0.2, 1);
+    hold(w, { 2: 2 }, 0.3);
+    expect(w.posts[2].team).toBe(1);
+    expect(w.events.at(-1)).toEqual({ t: 'post', i: 2, team: 1, from: 0, by: 2 });
+  });
+  it('ends at the target, and plays on while two teams are level there', () => {
+    const w = begin({ target: 5 });
+    Object.assign(w.posts[0], { team: 0 });
+    Object.assign(w.posts[2], { team: 1 });
+    hold(w, {}, 7);
+    expect(w.phase).toBe('live');
+    w.posts[1].team = 1;
+    hold(w, {}, 0.1);
+    expect(w.events.at(-1)).toMatchObject({ t: 'phase', phase: 'matchOver', winner: 1 });
+  });
+  for (const [players, teams] of [
+    [4, 2],
+    [6, 2],
+    [10, 2],
+    [9, 3],
+    [8, 4],
+    [20, 4],
+  ])
+    it(`${players} players, ${teams} teams: the points are apart, out of sight of each other, and as far for every team`, () => {
+      const made = madeFor(players, teams);
+      for (const a of [
+        ...(made ? [MAPS[made]] : []),
+        ...[1, 2, 3, 4, 5, 6, 7, 8].map(seed => generate(seed, { players, teams })),
+      ]) {
+        const p = postsOf(a, teams),
+          nav = navFor(a);
+        expect(p.length).toBe(teams === 2 ? 3 : 5);
+        p.forEach((q, i) => {
+          for (const r of p.slice(i + 1)) {
+            expect(Math.hypot(q.x - r.x, q.z - r.z)).toBeGreaterThan(ZONE.radius * 2);
+            // Whoever holds one point can't guard another from there.
+            expect(inView(a, stands(a, q), stands(a, r))).toBeLessThan(0.3);
+          }
+          const to = nav.nodes[nav.nearestNode(q)],
+            end = nav.findPath(a.spawns[0].pos, v3(to.x, to.y, to.z), []).at(-1)!;
+          expect(Math.hypot(end.x - q.x, end.z - q.z)).toBeLessThan(ZONE.radius);
+        });
+        if (teams === 3) continue;
+        const walks = Array.from({ length: teams }, (_, t) =>
+          a.spawns
+            .filter(s => s.team === t)
+            .reduce((n, s) => n + p.reduce((m, q) => m + Math.hypot(s.pos.x - q.x, s.pos.z - q.z), 0), 0),
+        );
+        expect(Math.max(...walks) / Math.min(...walks)).toBeLessThan(1.02);
+      }
+      // Drawing nine maps and looking over each takes a while on a busy machine.
+    }, 30_000);
 });
 
 describe('flags', () => {
@@ -334,6 +447,10 @@ describe('bots', () => {
     ['point', 6, 2],
     ['point', 9, 3],
     ['point', 20, 4],
+    ['domination', 4, 2],
+    ['domination', 10, 2],
+    ['domination', 9, 3],
+    ['domination', 20, 4],
     ['flag', 4, 2],
     ['flag', 10, 2],
     ['flag', 9, 3],
@@ -347,6 +464,7 @@ describe('bots', () => {
       let held = 0,
         fought = 0,
         open = 0,
+        taken = 0,
         quick = 0;
       const born = w.players.map(() => 0);
       while (w.phase !== 'matchOver' && w.time < 900) {
@@ -357,6 +475,7 @@ describe('bots', () => {
           fought += +w.zone.contested;
         }
         for (const e of w.events) {
+          if (e.t === 'post') taken++;
           if (e.t === 'spawn') born[e.p] = w.time;
           if (e.t === 'death' && w.time - born[e.p] < 3) quick++;
         }
@@ -368,6 +487,7 @@ describe('bots', () => {
       );
       expect(w.phase).toBe('matchOver');
       expect(quick).toBeLessThan(kills * 0.12);
+      if (rules === 'domination') expect(taken).toBeGreaterThan(w.posts.length);
       if (rules === 'point') expect((held + fought) / open).toBeGreaterThan(0.5);
     });
 });
