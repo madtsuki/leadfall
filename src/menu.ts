@@ -7,7 +7,7 @@ import { badgeRow } from './badges';
 import { careerPage, type Entry, headline, matchPage } from './statsUi';
 import { always, dials, type Game, gameOf, GAMES, placeOf, places, toGame } from './games';
 import { FOG, NIGHT } from './sim/config';
-import { CHOICES, load, RANGES, type Settings } from './settings';
+import { CHOICES, load, RANGES, readGames, type Settings } from './settings';
 import type { Hat } from './hats';
 import { hatsUi } from './hatsUi';
 import { feedbackUi } from './feedbackUi';
@@ -19,6 +19,7 @@ import {
   goalOf,
   matchRules,
   type MatchOptions,
+  PARTY,
   QUICK,
   readOptions,
   type RoomState,
@@ -75,14 +76,24 @@ interface Hooks {
   room: {
     options: (o: Partial<MatchOptions>) => void;
     team: (t: number) => void;
+    /** What the party is about to do. */
+    aim: (o: { find?: boolean; games?: Game[] }) => void;
+    find: (games: Game[]) => void;
+    /** After the party into its match, and out of a match to the party's room. */
+    follow: () => void;
+    back: () => void;
     begin: () => void;
     leave: () => void;
   };
+  /** Whether you came to this public match with a party, and lead it. */
+  party: () => 'lead' | 'mate' | null;
 }
 /** How the end of an online match carries on. */
 export interface After {
-  /** Seconds until the next match, or 0 for going back to the room. */
+  /** Seconds until the next match, or 0 if none comes by itself. */
   next: number;
+  /** There is a party's room to go back to. */
+  room: boolean;
   go: () => void;
 }
 
@@ -155,6 +166,61 @@ const sizeOf = (s: MatchOptions) =>
     : s.mode === 'ffa'
       ? fill(S.playersN, { n: s.ffa })
       : Array(s.teams).fill(s.team).join('v');
+
+/** What Quick match would play of this. */
+const publicly = (g: Game) => readOptions(QUICK[g], load(null, false));
+/** What that is about, against people. */
+const publicGist = (g: Game) =>
+  g === 'duel' ? fill(S.goal_duelOnline, { n: publicly(g).rounds }) : gist(publicly(g));
+/** The button that shows which public games are ticked and opens the list. `of`: how many there are to tick. */
+const ticked = (games: Game[], of: number = GAMES.length) =>
+  `<span><b>${
+    games.length === of
+      ? S.gamesAll
+      : games.length === 1
+        ? text(`game_${games[0]}`)
+        : games.length
+          ? fill(S.gamesSome, { n: games.length, of })
+          : S.gamesNone
+  }</b><small>${
+    games.length === of
+      ? S.gamesAllNote
+      : games.length === 1
+        ? publicGist(games[0])
+        : games.length
+          ? games.map(g => text(`game_${g}`)).join(', ')
+          : S.gamesNoneNote
+  }</small></span>`;
+/** Every public game with what it is about, to tick as many as you like. */
+function gamesPage(games: Game[], party: boolean, changed: (games: Game[], last: Game | null) => void) {
+  const root = el(`<div class="ticks"><div class="lead"><p>${party ? S.gamesNoteParty : S.gamesNote}</p>
+      <button class="btn" type="button"></button></div>
+      <fieldset><legend class="unseen">${S.gamesTitle}</legend>${GAMES.map(g => {
+        const off = party && g === 'duel';
+        return `<label><input type="checkbox" value="${g}" ${games.includes(g) && !off ? 'checked' : ''} ${off ? 'disabled' : ''}><span><i></i><b>${text(`game_${g}`)}</b><small>${off ? S.gamesDuelOff : publicGist(g)}</small></span></label>`;
+      }).join('')}</fieldset></div>`);
+  const boxes = [...root.querySelectorAll('input')].filter(b => !b.disabled),
+    all = root.querySelector('button')!;
+  const name = () => (all.textContent = boxes.every(b => b.checked) ? S.gamesClear : S.gamesTickAll);
+  // What can't be played with a party is kept for when you are alone again.
+  const tell = (last: Game | null) => {
+    name();
+    const kept = party && games.includes('duel') ? ['duel'] : [];
+    changed(readGames([...kept, ...boxes.filter(b => b.checked).map(b => b.value)]), last);
+  };
+  name();
+  all.addEventListener('click', () => {
+    const on = !boxes.every(b => b.checked);
+    for (const b of boxes) b.checked = on;
+    tell(null);
+  });
+  root.addEventListener('change', e => {
+    e.stopPropagation();
+    const b = e.target as HTMLInputElement;
+    tell(b.checked ? (b.value as Game) : null);
+  });
+  return root;
+}
 
 /** The rows under the games. There are as many whatever is picked, so nothing ever moves. */
 function lobby(s: MatchOptions) {
@@ -519,7 +585,7 @@ export class Menus {
         <header><h2>${S.playOnline}</h2><p>${S.onlineNote}</p></header>
         <form>
           <label class="field"><span>${S.yourName}</span><input id="name" maxlength="16" autocomplete="nickname" spellcheck="false" placeholder="${S.player}"></label>
-          ${seg('quick', S.quickFor, v => text(`quick_${v}`), s.quick)}
+          <button class="btn quiet rules match" id="games" type="button">${ticked(s.quick)}</button>
           <button class="btn main play" type="submit"><i></i><span>${S.quickMatch}</span></button>
           <p class="problem" role="alert"></p>
         </form>
@@ -534,8 +600,17 @@ export class Menus {
     );
     const name = side.querySelector<HTMLInputElement>('#name')!,
       box = side.querySelector<HTMLInputElement>('#code')!;
-    const show = () => this.on.preview(readOptions(QUICK[s.quick], load(null, false)));
-    show();
+    this.on.preview(publicly(s.quick[0] ?? 'ffa'));
+    side.querySelector('#games')!.addEventListener('click', () => {
+      this.on.sound();
+      this.openGames(s.quick, false, (games, last) => {
+        s.quick = games;
+        side.querySelector('#games')!.innerHTML = ticked(games);
+        if (games.length) this.problem('');
+        this.on.preview(publicly(last ?? games[0] ?? 'ffa'));
+        this.on.save();
+      });
+    });
     name.value = s.name;
     box.value = code;
     name.addEventListener('change', () => {
@@ -547,18 +622,11 @@ export class Menus {
       const at = /[?&]room=([a-z0-9]+)/i.exec(box.value);
       box.value = cleanCode(at ? at[1] : box.value);
     });
-    side.addEventListener('change', e => {
-      const i = e.target as HTMLInputElement;
-      if (i.name !== 'quick') return;
-      s.quick = valueOf(i) as Settings['quick'];
-      show();
-      this.on.sound();
-      this.on.save();
-    });
     // Clicks, not form submits, for the same reason as the Play button.
     side.querySelector('.play')!.addEventListener('click', e => {
       e.preventDefault();
       this.on.sound();
+      if (!s.quick.length) return this.problem(S.trouble.noGames);
       this.on.quick();
     });
     side.querySelector('#join')!.addEventListener('click', e => {
@@ -572,6 +640,16 @@ export class Menus {
     if (trouble === 'name') name.select();
     if (trouble) return;
     this.noPlay('.play', '#join', '#create');
+  }
+  /** Which public games to look for. */
+  private openGames(games: Game[], party: boolean, changed: (games: Game[], last: Game | null) => void) {
+    this.openSheet(S.gamesTitle, [], 'games', () =>
+      gamesPage(games, party, (now, last) => {
+        this.on.sound();
+        changed(now, last);
+      }),
+    );
+    this.sheet!.querySelector('.sheet')!.classList.add('small', 'fit');
   }
   /** While the server answers. Nothing moves, and nothing else can be pressed. */
   connecting() {
@@ -590,23 +668,55 @@ export class Menus {
   room(r: RoomState, trouble?: Trouble) {
     const fresh = !this.inRoom || !this.side?.classList.contains('room');
     this.inRoom = r;
-    this.on.preview(r.options);
+    // A party of more than one never plays a duel in public.
+    const many = r.players.length > 1,
+      fit = many ? r.games.filter(g => g !== 'duel') : r.games,
+      find = !r.open && r.find;
+    this.on.preview(find ? publicly(fit[0] ?? 'ffa') : r.options);
     if (fresh) this.show('<main class="side room"></main>', '.none', {});
     const side = this.side!,
-      held = side.contains(document.activeElement) ? document.activeElement!.id : '',
+      at = side.contains(document.activeElement) ? document.activeElement! : null,
+      held = at?.id ? `#${at.id}` : at?.matches('[name=aim]') ? '[name=aim]:checked' : '',
       mine = r.host === r.you,
       me = r.players.find(p => p.id === r.you)!,
       host = r.players.find(p => p.id === r.host),
       { players, teams } = matchRules(r.options),
       each = players / teams,
       left = players - r.players.length,
-      sides = r.options.mode === 'teams',
+      sides = r.options.mode === 'teams' && !find,
       busy = r.phase === 'building',
+      // Others of the party are in a public match, and you are here.
+      behind = !r.open && !!host?.out,
+      choosing = mine && !r.open && !behind && r.phase === 'lobby',
+      // Why this can't be started, if it can't.
+      stuck = !choosing
+        ? ''
+        : find
+          ? r.players.length > PARTY
+            ? fill(S.partyTooBig, { n: PARTY })
+            : fit.length
+              ? ''
+              : r.games.length
+                ? S.trouble.partyDuel
+                : S.trouble.noGames
+          : left < 0
+            ? S.trouble.tooSmall
+            : '',
       // Named and colored as they will be for you in the match, where your own team always comes first.
       as = (t: number) => this.sideOf(r, t);
     const line = (p: RoomState['players'][0]) =>
       `<li class="${p.id === r.you ? 'you' : ''} ${p.here ? '' : 'away'}"><span>${p.name}</span>${
-        p.here ? (p.id === r.host && !r.open ? `<small>${S.host}</small>` : '') : `<small>${S.away}</small>`
+        !p.here
+          ? `<small>${S.away}</small>`
+          : p.out
+            ? `<small>${S.inMatch}</small>`
+            : r.open
+              ? p.mate && p.id !== r.you
+                ? `<small>${S.mate}</small>`
+                : ''
+              : p.id === r.host
+                ? `<small>${S.host}</small>`
+                : ''
       }</li>`;
     const list = sides
       ? Array.from({ length: teams }, (_, t) => {
@@ -624,29 +734,66 @@ export class Menus {
         r.open ? S.onlineNote : mine ? S.roomNote : fill(S.roomNoteGuest, { name: host?.name ?? '' })
       }</p></header>
       ${r.open ? '' : `<button class="btn" id="copy" type="button" aria-live="polite">${this.framed ? S.copyCode : S.copyLink}</button>`}
-      <div class="who">${list}<p>${left > 1 ? fill(S.botsFill.many, { n: left }) : left ? S.botsFill.one : S.botsFill.none}</p></div>
+      ${
+        r.open
+          ? ''
+          : `<fieldset class="aim" ${choosing ? '' : 'disabled'}><legend class="unseen">${S.aim}</legend>${radios(
+              'aim',
+              [
+                ['find', S.aimFind],
+                ['own', S.aimOwn],
+              ],
+              r.find ? 'find' : 'own',
+            )}</fieldset>`
+      }
+      <div class="who">${list}<p>${
+        find
+          ? many
+            ? S.partyNote
+            : S.partyAlone
+          : left > 1
+            ? fill(S.botsFill.many, { n: left })
+            : left === 1
+              ? S.botsFill.one
+              : left
+                ? ''
+                : S.botsFill.none
+      }</p></div>
       <div class="stack">
         <p class="talk"></p>
-        <p class="problem" role="alert"></p>
-        <div class="${mine && !r.open ? '' : 'told'}">${
-          mine && !r.open && r.phase === 'lobby'
-            ? `<button class="btn quiet rules match" id="match" type="button">${this.summary(r.options)}</button>`
-            : `<div class="match">${this.summary(r.options)}</div>`
+        <p class="problem" role="alert">${stuck}</p>
+        <div class="${choosing ? '' : 'told'}">${
+          choosing
+            ? `<button class="btn quiet rules match" id="${find ? 'games' : 'match'}" type="button">${find ? ticked(fit, GAMES.length - (many ? 1 : 0)) : this.summary(r.options)}</button>`
+            : `<div class="match">${
+                // Between public matches the next game isn't picked yet: it will be one of those you ticked.
+                find
+                  ? ticked(fit, GAMES.length - (many ? 1 : 0))
+                  : r.next
+                    ? ticked(r.games)
+                    : this.summary(r.options)
+              }</div>`
         }</div>
         ${
-          mine && !r.open && !busy
-            ? `<button class="btn main play" id="begin" type="button"><i></i><span>${S.startMatch}</span></button>`
-            : `<p class="waiting ${busy ? 'work' : ''}" role="status">${
-                busy
-                  ? S.building
-                  : r.open
-                    ? S.building
-                    : r.phase === 'playing'
-                      ? S.matchOn
-                      : fill(S.waitingHost, { name: host?.name ?? '' })
-              }</p>`
+          choosing
+            ? `<button class="btn main play" id="begin" type="button" ${stuck ? 'disabled' : ''}><i></i><span>${find ? S.findMatch : S.startMatch}</span></button>`
+            : behind && !r.waits
+              ? `<button class="btn main" id="follow" type="button">${S.follow}</button>`
+              : `<p class="waiting ${busy || (r.open && !r.next) ? 'work' : ''}" role="status">${
+                  behind
+                    ? S.followWaits
+                    : busy || (r.open && !r.next)
+                      ? S.building
+                      : r.open
+                        ? fill(S.nextIn, { n: r.next })
+                        : r.phase === 'playing'
+                          ? S.matchOn
+                          : fill(S.waitingHost, { name: host?.name ?? '' })
+                }</p>`
         }
-        <div class="pair"><button class="btn" id="settings" type="button">${S.settings}</button><button class="btn" id="leave" type="button">${S.leaveRoom}</button></div>
+        <div class="pair"><button class="btn" id="settings" type="button">${S.settings}</button>${
+          r.open ? this.wayOut() : `<button class="btn" id="leave" type="button">${S.leaveRoom}</button>`
+        }</div>
       </div>`;
     side.querySelector('.who')!.scrollTop = scrolled;
     const act = (q: string, f: () => void) =>
@@ -656,17 +803,32 @@ export class Menus {
       });
     act('#copy', () => void this.copy(r.code));
     act('#match', () => this.openMatch({ ...r.options }));
-    act('#begin', this.on.room.begin);
+    act('#begin', () => (find ? this.on.room.find(r.games) : this.on.room.begin()));
+    act('#games', () => this.openGames(r.games, many, games => this.on.room.aim({ games })));
+    act('#follow', this.on.room.follow);
+    act('#back', this.on.room.back);
+    side.querySelector('.aim')?.addEventListener('change', e => {
+      this.on.sound();
+      this.on.room.aim({ find: (e.target as HTMLInputElement).value === 'find' });
+    });
+    if (r.open && r.next) this.count(r.next);
     act('#settings', () => this.openSettings());
     act('#leave', this.on.room.leave);
     for (let t = 0; t < teams; t++) act(`#team${t}`, () => this.on.room.team(t));
-    if (this.sheet) this.opener = side.querySelector<HTMLElement>('#match, #settings');
+    if (this.sheet) this.opener = side.querySelector<HTMLElement>('#match, #games, #settings');
     else
       (
-        (held && side.querySelector<HTMLElement>(`#${held}`)) ||
-        side.querySelector<HTMLElement>('#begin, #copy, #leave')
+        (held && side.querySelector<HTMLElement>(held)) ||
+        side.querySelector<HTMLElement>('#begin:enabled, #copy, #leave, #back')
       )?.focus({ preventScroll: true });
     if (trouble) this.problem(S.trouble[trouble]);
+  }
+  /** Out of a public match: for a party, to its own room, and the leader takes everyone along. */
+  private wayOut() {
+    const party = this.on.party();
+    return party
+      ? `<button class="btn" id="back" type="button">${party === 'lead' ? S.partyBack : S.backToRoom}</button>`
+      : `<button class="btn" id="leave" type="button">${S.leave}</button>`;
   }
   /** Inside another site's frame the page's own address is no use to a friend. */
   private framed = window.top !== window;
@@ -778,9 +940,10 @@ export class Menus {
     this.shown = r;
     this.show(
       `<div class="side" role="dialog" aria-modal="true" aria-label="${r.title}">${this.report(r)}
-        <div class="stack"><button class="btn main" id="go">${S.resume}</button><div class="pair"><button class="btn" id="stats">${S.matchStats}</button><button class="btn" id="settings">${S.settings}</button></div>${learn ? `<button class="btn" id="learn">${S.learn}</button>` : ''}<button class="btn" id="leave">${S.leave}</button></div></div>`,
+        <div class="stack"><button class="btn main" id="go">${S.resume}</button><div class="pair"><button class="btn" id="stats">${S.matchStats}</button><button class="btn" id="settings">${S.settings}</button></div>${learn ? `<button class="btn" id="learn">${S.learn}</button>` : ''}${this.wayOut()}</div></div>`,
       '#go',
       {
+        '#back': this.on.room.back,
         '#learn': this.on.learn,
         '#go': this.on.resume,
         '#stats': () => this.openStats(this.shown!.stats),
@@ -791,26 +954,40 @@ export class Menus {
   }
   /** Online, the next match or the room comes after. */
   over(r: Report, after: After) {
-    clearInterval(this.clock);
-    this.nextAt = performance.now() + after.next * 1000;
-    const left = () => Math.max(0, Math.ceil((this.nextAt - performance.now()) / 1000));
-    const side = this.show(
+    this.show(
       `<div class="side" role="dialog" aria-modal="true" aria-label="${r.title}">${this.report(r)}
         <div class="stack"><p class="talk"></p>${
           after.next
-            ? `<p class="waiting" role="timer">${fill(S.nextIn, { n: left() })}</p>`
-            : `<button class="btn main" id="go">${S.backToRoom}</button>`
-        }<div class="pair"><button class="btn" id="stats">${S.matchStats}</button><button class="btn" id="leave">${S.leave}</button></div></div></div>`,
+            ? `<p class="waiting" role="timer">${fill(S.nextIn, { n: after.next })}</p>`
+            : after.room
+              ? `<button class="btn main" id="go">${S.backToRoom}</button>`
+              : ''
+        }<div class="pair"><button class="btn" id="stats">${S.matchStats}</button>${this.wayOut()}</div></div></div>`,
       null,
-      { '#go': after.go, '#stats': () => this.openStats(r.stats), '#leave': this.on.leave },
+      {
+        '#go': after.go,
+        '#back': this.on.room.back,
+        '#stats': () => this.openStats(r.stats),
+        '#leave': this.on.leave,
+      },
     );
-    if (!after.next) return;
-    const p = side.querySelector('.waiting')!;
+    if (after.next) this.count(after.next);
+  }
+  /** Counts down to the next public match, on whichever panel says so. */
+  private count(next: number) {
+    clearInterval(this.clock);
+    this.nextAt = performance.now() + next * 1000;
+    const p = this.side!.querySelector('.waiting')!,
+      left = () => Math.max(0, Math.ceil((this.nextAt - performance.now()) / 1000));
     this.clock = window.setInterval(() => {
       if (!p.isConnected) return clearInterval(this.clock);
       p.textContent = left() ? fill(S.nextIn, { n: left() }) : S.building;
       p.classList.toggle('work', !left());
     }, 200);
+  }
+  /** The server's word on when that is, which changes when the room goes into another. */
+  nextIn(next: number) {
+    if (next && this.side?.querySelector('[role=timer]')) this.count(next);
   }
   ended(r: Report) {
     this.show(

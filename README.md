@@ -136,6 +136,12 @@ It needs a mouse and keyboard or a controller, and a browser with WebGL 2.
 - **Voice chat:** speech goes through the server. In a fight it is passed on within 32 m, and between the two sides of a
   kill for 10 s wherever they are. In the lobby, between rounds and after the match everyone in the room hears everyone.
   Players never see each other's addresses. The listener's side levels every voice, so nobody can blare. See `src/net/voice.ts`.
+- **Quick match:** you tick the games you would play, all of them at first, and land in the fullest public match of
+  those, or a new one with bots. After each match the room goes on to another game that everyone in it ticked, or moves
+  into a fuller room if all of them fit there. Every public game but the duel has 8 places, so nobody is dropped.
+- **Parties:** a party has a code and a room of its own, which it keeps while it is out in a public match. Up to 4 go in
+  together, always on the same side, and only the leader takes them in or back. Whoever joins later follows as soon as
+  there is a place. Bigger parties can play private matches. `tests/party.test.ts` holds the rules.
 - **Text chat:** Enter opens it in online matches, Enter again sends and closes, Esc drops what was typed. Lines go to the
   whole room through the server, which stars out offensive words and stops floods. Muting someone hides what they write
   too. See `src/chat.ts`.
