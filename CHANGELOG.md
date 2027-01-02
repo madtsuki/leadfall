@@ -1,5 +1,13 @@
 # leadfall
 
+## 0.3.0
+
+### Minor Changes
+
+- [#6](https://github.com/madtsuki/leadfall/pull/6) [`00c7d06`](https://github.com/madtsuki/leadfall/commit/00c7d06f2fa13bf2a7da5693f31879cca2eb4404) Thanks [@dillonstreator](https://github.com/dillonstreator)! - New team game: Domination. Take the points marked A to E and keep them. Each one scores every second for the team that holds it, even after you leave. Taking a point is now easier to see and hear in Hold the point too, and losing one, or a flag, has a new sound.
+
+- [#5](https://github.com/madtsuki/leadfall/pull/5) [`cdfaaa8`](https://github.com/madtsuki/leadfall/commit/cdfaaa8c84b17eb13fe742301d85e08bbb9e0bd3) Thanks [@dillonstreator](https://github.com/dillonstreator)! - Queue with friends. Start a party, share the link, and go into public matches together, always on the same side in team games. Pick which games Quick match may find you, with all of them on by default. Public rooms now switch between the games everyone there likes, and quiet ones join up.
+
 ## 0.2.0
 
 ### Minor Changes
