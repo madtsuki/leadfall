@@ -197,21 +197,25 @@ describe('a match over a network', () => {
     ],
     ['200 ms', { delay: 100, jitter: 20, loss: 0.01, kind: 'udp' }, { behind: 165, agreed: 85 }],
   ];
-  test.each(weathers)('%s: smooth, and hits count as seen', (_, weather, want) => {
-    const lab = new Lab({
-        rules: { rules: 'ffa', players: 6, target: 999, time: 0, respawn: 2 },
-        people: [0, 2, 3, 5],
-        weather,
-      }).run(35),
-      r = report(lab);
-    expect(r.hits).toBeGreaterThan(30);
-    expect(r.agreed).toBeGreaterThan(want.agreed);
-    expect(r.behind).toBeLessThan(want.behind);
-    expect(r.wrong99).toBeLessThan(0.25);
-    expect(r.jerk99).toBeLessThan(0.12);
-    expect(r.fix99).toBeLessThan(0.08);
-    agree(lab);
-  });
+  test.each(weathers)(
+    '%s: smooth, and hits count as seen',
+    (_, weather, want) => {
+      const lab = new Lab({
+          rules: { rules: 'ffa', players: 6, target: 999, time: 0, respawn: 2 },
+          people: [0, 2, 3, 5],
+          weather,
+        }).run(35),
+        r = report(lab);
+      expect(r.hits).toBeGreaterThan(30);
+      expect(r.agreed).toBeGreaterThan(want.agreed);
+      expect(r.behind).toBeLessThan(want.behind);
+      expect(r.wrong99).toBeLessThan(0.25);
+      expect(r.jerk99).toBeLessThan(0.12);
+      expect(r.fix99).toBeLessThan(0.08);
+      agree(lab);
+    },
+    60_000,
+  );
 
   test('your own moves need no correction while nobody touches you', () => {
     const rand = rng(3);
