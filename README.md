@@ -197,9 +197,32 @@ new, unless it lies on something that is the same in both.
 - **Builder**: casts walls early and often, heals behind them.
 - **Skirmisher**: middle distance, always turning, jumping and sliding.
 
+Running somewhere, a bot only backs away from whoever hit it or was just in view. At any other noise it looks round as
+far as it can and runs on. With a flag and badly hurt it heals only somewhere sheltered, or keeps going.
+
 Any of them hits out at someone within arm's reach, unless a loaded shotgun is in hand.
 
 Each match deals every style before repeating one. `tests/styles.test.ts` plays them against each other and fails if one wins under 30% or over 70%.
+
+Two more numbers decide how they think: `wits` in `SKILLS` is how much of the following a bot makes use of, and `patient` in
+`STYLES` is whether it would rather wait or go in.
+
+- **What they know** (`src/ai/intel.ts`): only what somebody on their side saw or heard, and that goes stale. Gunfire and
+  running are heard roughly, teammates hear of it 0.6 s later, and nobody is ever told where an unseen enemy is. With no
+  news they search where nobody has looked. Each side also studies its enemies over a match: who comes after people, from
+  how far they fight, and where they tend to be.
+- **The map** (`src/ai/ground.ts`): places to stand on any map, generated ones too, and what can be seen from each. Bots use it to
+  find better ground in a fight, somewhere to wait, and ways round that keep out of sight. Nothing is set up per map.
+- **Plans** (`Play` in `bot.ts`): with an enemy out of sight, go in, go round, or wait where they will come from, by health,
+  numbers, style and what the enemy tends to do. They keep to a plan for some seconds.
+- **The side** (`src/ai/squad.ts`): shares out jobs once a second, and keeps them where they are unless somebody is much
+  better placed. People are never given any, but what they are already doing isn't given to a bot as well.
+  - Flags: take, guard when somebody is coming, escort the carrier, chase a thief (some ahead of them), fetch a dropped flag.
+  - The point: everybody on it, then some early to the next.
+  - Team fights: some press, some go round, some anchor, and more hold back when ahead on score.
+
+To see whether a change makes them better, play it against the old bots, not itself, and over a hundred matches: thirty can be
+off by nearly 20 points either way.
 
 On Breakfloor bots also choose a plan (`Scheme`): guard their side, flank under the wall, come up beneath you, drop you
 through your own roof, or wait where you're about to surface. They keep to it, and bend it as they hear more. Below ground the harder ones also aim steadier (`keen`). They hear digging, and teammates plan together and pass on

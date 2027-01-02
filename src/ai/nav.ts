@@ -182,10 +182,17 @@ function buildNav(arena: Arena, grid = navGrid(arena)) {
     from = new Int32Array(count),
     /** Which search last set a spot's cost, and which last settled it, so nothing needs clearing between searches. */
     set = new Int32Array(count),
-    done = new Int32Array(count);
+    done = new Int32Array(count),
+    // What `toll` said of each place in this search: every neighbor asks again.
+    fee = new Float64Array(count),
+    asked = new Int32Array(count);
   let run = 0;
 
-  function findPath(a: V3, b: V3, walls: Wall[], plugs: Box[] = []): V3[] {
+  /**
+   * `toll` is what a place costs on top of the metres, for ways that keep out of somebody's sight. Never below 0. With one,
+   * a way may come out up to 15% dearer than the best, for looking at far fewer places.
+   */
+  function findPath(a: V3, b: V3, walls: Wall[], plugs: Box[] = [], toll?: (at: Node) => number): V3[] {
     const s = nearestNode(a),
       e = nearestNode(b);
     if (s < 0 || e < 0) return [];
@@ -234,11 +241,18 @@ function buildNav(arena: Arena, grid = navGrid(arena)) {
         if (done[n] === run) continue;
         let c = g[id] + cost[l];
         for (const b of plugs) if (overlaps(b, nodes[n].x, nodes[n].y, nodes[n].z, 0, 1)) c += THROUGH;
+        if (toll && !(set[n] === run && c >= g[n])) {
+          if (asked[n] !== run) {
+            asked[n] = run;
+            fee[n] = toll(nodes[n]);
+          }
+          c += fee[n] * cost[l];
+        }
         if ((set[n] === run && c >= g[n]) || (walls.length && blocked(n, walls))) continue;
         g[n] = c;
         set[n] = run;
         from[n] = id;
-        push(c + h(n), n);
+        push(c + h(n) * (toll ? 1.15 : 1), n);
       }
     }
     if (done[e] !== run) return [];

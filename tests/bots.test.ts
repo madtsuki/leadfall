@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { DT, HZ } from '../src/sim/config';
-import { Bot, SKILLS } from '../src/ai/bot';
-import { v3, wrapAngle } from '../src/sim/math';
-import { emptyInput, World } from '../src/sim/world';
+import { Bot, dealStyles, openness, SKILLS } from '../src/ai/bot';
+import { madeFor, MAPS } from '../src/sim/maps';
+import { raycast } from '../src/sim/arena';
+import { dist, norm, sub, v3, wrapAngle } from '../src/sim/math';
+import { emptyInput, eyeOf, World, type WorldOptions } from '../src/sim/world';
 
 /** A bot against someone strafing in the open 10 m away who never shoots back. */
 export function accuracy(skill: keyof typeof SKILLS, seeds = 40) {
@@ -103,5 +105,66 @@ describe('bot difficulty', () => {
       console.log(`${k}: ${(v.hitRate * 100).toFixed(0)}% of shots hit, ${v.toKill.toFixed(1)}s to kill`);
     expect(r.easy.toKill).toBeGreaterThan(r.normal.toKill);
     expect(r.normal.toKill).toBeGreaterThan(r.hard.toKill);
+  });
+});
+
+/** Plays bots against each other and looks at every one of them ten times a second. */
+function watch(o: WorldOptions, seeds: number, look: (w: World, bot: Bot, id: number, age: number) => void) {
+  const players = o.players!,
+    map = madeFor(players, o.rules === 'ffa' ? 0 : o.teams!, o.rules === 'flag')!;
+  for (let seed = 1; seed <= seeds; seed++) {
+    const w = new World(seed, { ...o, arena: MAPS[map] }),
+      styles = dealStyles(players, seed),
+      bots: Bot[] = [],
+      born = Array(players).fill(0);
+    for (let i = 0; i < players; i++) bots.push(new Bot(i, SKILLS.normal, seed * 31 + i, bots, styles[i]));
+    for (let t = 0; t < HZ * 120 && w.phase !== 'matchOver'; t++) {
+      w.step(bots.map(b => b.update(w, DT)));
+      for (const e of w.events) if (e.t === 'spawn') born[e.p] = w.time;
+      w.events = [];
+      if (w.phase === 'live' && t % 12 === 0)
+        for (const p of w.players) if (p.alive) look(w, bots[p.id], p.id, w.time - born[p.id]);
+    }
+  }
+}
+
+describe('bots on their way', () => {
+  it('do not come back running backwards from what killed them', { timeout: 60000 }, () => {
+    let moving = 0,
+      back = 0;
+    watch({ rules: 'ffa', players: 6, teams: 6, target: 99, respawn: 3 }, 4, (w, _, id, age) => {
+      const p = w.players[id],
+        hit = w.struck[id];
+      // Once it has come back and turned round, with nobody near and nothing having hit it since.
+      if (age < 0.5 || age > 2.5 || w.time < 10 || Math.hypot(p.vel.x, p.vel.z) < 2) return;
+      if (hit && w.time - hit.at < age) return;
+      if (
+        w
+          .enemies(p)
+          .some(
+            q =>
+              q.alive && !raycast(w.boxes, eyeOf(p), norm(sub(eyeOf(q), eyeOf(p))), dist(eyeOf(p), eyeOf(q))),
+          )
+      )
+        return;
+      moving++;
+      if (Math.abs(wrapAngle(Math.atan2(-p.vel.x, -p.vel.z) - p.yaw)) > 1.85) back++;
+    });
+    console.log(`ran backwards ${back} of ${moving} looks`);
+    expect(moving).toBeGreaterThan(200);
+    expect(back / moving).toBeLessThan(0.1);
+  });
+  it('heal with a flag only where there is shelter', { timeout: 60000 }, () => {
+    let heals = 0,
+      open = 0;
+    watch({ rules: 'flag', players: 6, teams: 2, target: 9, respawn: 3 }, 5, (w, _, id) => {
+      const p = w.players[id];
+      if (w.carried(id) < 0 || !p.healing) return;
+      heals++;
+      if (openness(w, p.pos) > 0.55) open++;
+    });
+    console.log(`healed with a flag in ${heals} looks, ${open} in the open`);
+    expect(heals).toBeGreaterThan(0);
+    expect(open / heals).toBeLessThan(0.1);
   });
 });
