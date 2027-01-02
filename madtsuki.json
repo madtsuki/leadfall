@@ -1,0 +1,63 @@
+{
+  "$schema": "https://raw.githubusercontent.com/madtsuki/madtsuki/main/schema/v1/madtsuki.schema.json",
+  "schemaVersion": 1,
+  "slug": "leadfall",
+  "defaultLocale": "en",
+  "title": "Leadfall",
+  "tagline": "A stick-figure shooter where lead is your ammo, your guns, your cover and your healing.",
+  "description": "A third-person stick-figure shooter for the browser with one resource: **lead**. Fire it, forge guns from it, cast it into walls or heal with it. Whatever you spend on one, you don't have for the others.\n\n## Ways to play\n\n- **Duel**, one against one.\n- **Free-for-all** for 4 to 10 players.\n- **Teams**, 2 to 4 of them with 2 to 5 players each: survive rounds, race for kills, hold a point that moves, or capture flags.\n- **Practice range**, with a two-minute guided first run.\n\nPlay online or against bots, each with its own style: rushers, marksmen, builders and skirmishers.\n\n## The fight\n\n- Four guns: pistol, SMG, shotgun and sniper, plus a melee hit that costs no lead.\n- Bodies get thinner as health drops, and harder to hit.\n- Hand-made maps for every mode, and generated ones to fit any lobby.\n- **Breakfloor**: a floor of blocks over a pool of melt. Dig under the wall, or drop someone through their own roof.\n- **Fog of war** and **Nightfall**, optional rules that limit how far anyone can see.\n- Proximity voice chat, emotes, hats, and a replay from your killer's side.\n\nPlays with mouse and keyboard or a controller.",
+  "type": "game",
+  "status": "alpha",
+  "tags": [
+    "multiplayer",
+    "team-based",
+    "browser-game",
+    "bots",
+    "stick-figure",
+    "capture-the-flag",
+    "fog-of-war",
+    "destructible-terrain",
+    "proximity-chat",
+    "replays",
+    "typescript",
+    "threejs"
+  ],
+  "genres": ["shooter", "third-person-shooter", "arena-shooter"],
+  "platforms": ["web"],
+  "languages": ["en"],
+  "players": {
+    "min": 1,
+    "max": 20,
+    "modes": ["single-player", "online-multiplayer", "co-op", "versus", "bots"]
+  },
+  "controls": ["keyboard", "mouse", "gamepad"],
+  "links": [{ "kind": "issues", "url": "https://github.com/madtsuki/leadfall/issues" }],
+  "images": [
+    {
+      "kind": "og",
+      "src": "public/cover.jpg",
+      "alt": "A black stick figure slides in and fires a shotgun, knocking a blue one back in a burst of lead, above the name Leadfall",
+      "width": 1200,
+      "height": 630
+    }
+  ],
+  "videos": [
+    {
+      "kind": "trailer",
+      "title": "Leadfall trailer",
+      "src": "trailer/leadfall-trailer.mp4",
+      "poster": "public/cover.jpg",
+      "durationSec": 56
+    }
+  ],
+  "colors": {
+    "primary": { "light": "#a8480a", "dark": "#f0913f" },
+    "accent": "#ff8a2a",
+    "background": { "light": "#e9dfd0", "dark": "#14161b" },
+    "foreground": { "light": "#1b1d22", "dark": "#e2dbce" }
+  },
+  "credits": [
+    { "name": "Dillon Streator", "roles": ["Design", "Code"], "github": "dillonstreator" },
+    { "name": "three.js authors", "roles": ["3D library (MIT)"], "url": "https://threejs.org" }
+  ]
+}
