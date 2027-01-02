@@ -1,32 +1,13 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { type Arena, type Box, isDeep } from '../sim/arena';
-import { FLAG, LEAD, TILE, ZONE } from '../sim/config';
-import { clamp, type V3 } from '../sim/math';
+import { FLAG, LEAD, NIGHT, TILE, ZONE } from '../sim/config';
+import { clamp, lerp, type V3 } from '../sim/math';
 import type { World } from '../sim/world';
-import { CASTER, matte, molten, Sunlight, TOWARDS_SUN } from './surface';
-
-/** Warm chalk, ink and molten lead. Orange is reserved for things that are hot or worth lead. */
-export const COLOR = {
-  sky: 0xe9dfd0,
-  zenith: 0xb9c4c9,
-  floor: 0xd9cfbf,
-  block: 0xe6ddcf,
-  platform: 0xcbbfad,
-  stair: 0xd3c8b7,
-  bound: 0xc2b8a8,
-  line: 0x6d6457,
-  you: 0x1b1d22,
-  foe: 0x0105db,
-  red: 0xa72905,
-  green: 0x057705,
-  lead: 0x6f7886,
-  /** What can't be broken, where most things can. */
-  steel: 0x9a9690,
-  /** What can be broken, where most things can't. */
-  patch: 0xc98d5e,
-  hot: 0xff8a2a,
-};
+import { Hour } from './hour';
+import { Mist } from './mist';
+import { COLOR, dark } from './palette';
+import { CASTER, GROUND, LAMPS, matte, molten, SKY, SUN, Sunlight, TOWARDS_SUN } from './surface';
 
 const HOT = new THREE.Color(0xffa040),
   COLD = new THREE.Color(0x565e6b);
@@ -232,9 +213,11 @@ export class Stage {
   private rings: THREE.InstancedMesh;
   private walls = new Map<
     number,
-    { group: THREE.Group; mat: ReturnType<typeof matte>; hp: number; shake: number }
+    { group: THREE.Group; mat: ReturnType<typeof matte>; hp: number; shake: number; shade: THREE.Mesh }
   >();
   readonly light: Sunlight;
+  /** The fog of war. */
+  readonly mist = new Mist();
   private ghost = new THREE.Group();
   private point = new THREE.Group();
   private floor: Floor | null = null;
@@ -242,38 +225,55 @@ export class Stage {
   private standards: Standard[] = [];
   private world = new THREE.Group();
   private arena: Arena | null = null;
+  private sky: THREE.ShaderMaterial;
+  private fog: THREE.Fog;
+  private sun = new THREE.DirectionalLight();
+  private ambient = new THREE.HemisphereLight();
+  /** The nearest of what gives light at night, for people to stand in. The map has its own. */
+  private glows = [0, 1].map(() => new THREE.PointLight(0xff8a3c, 0, 6.5, 1.6));
+  private hour = new Hour();
+  private was = -1;
   private lines = new THREE.LineBasicMaterial({ color: COLOR.line, transparent: true, opacity: 0.42 });
 
   constructor() {
     const s = this.scene;
-    const fog = (s.fog = new THREE.Fog(COLOR.sky, 34, 105));
-    this.light = new Sunlight(fog);
-    const sky = new THREE.Mesh(
-      new THREE.SphereGeometry(200, 24, 16),
-      new THREE.ShaderMaterial({
-        side: THREE.BackSide,
-        depthWrite: false,
-        fog: false,
-        uniforms: { a: { value: new THREE.Color(COLOR.sky) }, b: { value: new THREE.Color(COLOR.zenith) } },
-        vertexShader:
-          'varying vec3 d; void main(){ d = normalize(position); gl_Position = (projectionMatrix * modelViewMatrix * vec4(position, 1.0)).xyww; }',
-        fragmentShader: `uniform vec3 a, b; varying vec3 d;
+    this.fog = s.fog = new THREE.Fog(COLOR.sky, 34, 105);
+    this.light = new Sunlight(this.fog, this.mist.uniforms);
+    this.sky = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: {
+        a: { value: new THREE.Color(COLOR.sky) },
+        b: { value: new THREE.Color(COLOR.zenith) },
+        glare: { value: 1 },
+        moon: { value: 0 },
+        towardsSun: { value: TOWARDS_SUN },
+      },
+      vertexShader:
+        'varying vec3 d; void main(){ d = normalize(position); gl_Position = (projectionMatrix * modelViewMatrix * vec4(position, 1.0)).xyww; }',
+      fragmentShader: `uniform vec3 a, b, towardsSun; uniform float glare, moon; varying vec3 d;
           void main(){
             vec3 v = normalize(d);
-            float sun = max(dot(v, normalize(vec3(0.55, 0.62, 0.35))), 0.0);
-            vec3 c = mix(a, b, smoothstep(0.02, 0.75, v.y)) + vec3(1.0, 0.86, 0.62) * (pow(sun, 420.0) * 0.9 + pow(sun, 9.0) * 0.12);
+            float sun = max(dot(v, towardsSun), 0.0);
+            vec3 c = mix(a, b, smoothstep(0.02, 0.75, v.y)) + vec3(1.0, 0.86, 0.62) * (pow(sun, 420.0) * 0.9 + pow(sun, 9.0) * 0.12) * glare;
+            if (moon > 0.0) {
+              c += vec3(0.72, 0.8, 1.0) * moon * (smoothstep(0.9993, 0.9995, sun) * 0.75 + pow(sun, 60.0) * 0.06);
+              // One star at most in each cell of a grid thrown over the sky.
+              vec3 g = v * 46.0, cell = floor(g);
+              vec3 r = fract(sin(vec3(dot(cell, vec3(12.99, 78.23, 37.72)), dot(cell, vec3(39.35, 11.14, 83.16)), dot(cell, vec3(73.16, 52.24, 9.15)))) * 43758.55);
+              float far = length(g - cell - 0.2 - r * 0.6);
+              c += moon * smoothstep(0.1, 0.03, far) * step(0.8, r.x) * (0.2 + 0.6 * r.y) * smoothstep(0.08, 0.4, v.y);
+            }
             gl_FragColor = vec4(c, 1.0);
             #include <colorspace_fragment>
           }`,
-      }),
-    );
+    });
+    const sky = new THREE.Mesh(new THREE.SphereGeometry(200, 24, 16), this.sky);
     // Last, at the far plane, so only pixels nothing else covered are worked out.
     sky.renderOrder = 10;
     s.add(sky);
-    s.add(new THREE.HemisphereLight(0xf3f1ec, 0xb39f86, 1.75));
-    const sun = new THREE.DirectionalLight(0xffe8c8, 2.5);
-    sun.position.copy(TOWARDS_SUN);
-    s.add(sun);
+    s.add(this.ambient, this.sun, ...this.glows);
 
     s.add(this.world);
 
@@ -295,6 +295,8 @@ export class Stage {
         roughness: 0.35,
         metalness: 0.6,
         flatShading: true,
+        emissive: 0xff6a1c,
+        emissiveIntensity: 0,
       }),
       180,
     );
@@ -336,6 +338,73 @@ export class Stage {
     );
     this.point.visible = false;
     this.scene.add(this.point);
+  }
+
+  /** Takes on the colors in use, whatever map is up. */
+  repaint() {
+    this.fog.color.setHex(COLOR.sky);
+    this.sky.uniforms.a.value.setHex(COLOR.sky);
+    this.sky.uniforms.b.value.setHex(COLOR.zenith);
+    this.sky.uniforms.glare.value = dark ? 0.12 : 1;
+    this.lines.color.setHex(COLOR.line);
+    this.lines.opacity = dark ? 0.3 : 0.42;
+    const a = this.arena;
+    this.arena = null;
+    if (a) this.setArena(a);
+    this.was = -1;
+  }
+
+  /** The time of day: how far the match has got, how dark that makes it, and how far you see. */
+  setHour(h: number, night: number, sight: number) {
+    const range = this.light.material.uniforms.fogRange.value as THREE.Vector2,
+      far = Math.min(sight, NIGHT.day);
+    // The dark closes in on the map. People stand out from it for as long as they can be seen at all.
+    range.set(lerp(34, far * 0.3, night), lerp(105, far * 1.55, night));
+    if (Math.abs(h - this.was) < 0.0004) return;
+    this.was = h;
+    const q = this.hour;
+    if (q.set(h, night)) this.light.turned();
+    this.sun.position.copy(TOWARDS_SUN);
+    this.sun.color.copy(SUN).multiplyScalar(Math.PI);
+    this.ambient.color.copy(SKY).multiplyScalar(Math.PI);
+    this.ambient.groundColor.copy(GROUND).multiplyScalar(Math.PI);
+    this.fog.color.copy(q.low);
+    const u = this.sky.uniforms;
+    u.a.value.copy(q.low);
+    u.b.value.copy(q.high);
+    u.glare.value = (dark ? 0.12 : 1) * q.sun;
+    u.moon.value = q.moon * (dark ? 0.6 : 1);
+    (this.ingots.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.75 * night;
+    this.lines.opacity = (dark ? 0.3 : 0.42) * (1 - 0.65 * night);
+    this.mist.tint(q.mist, q.mistLit);
+  }
+
+  /** Hot walls and piles of lead light up what is near them once it is dark. The nearest to `near` come first. */
+  private lamps(world: Pick<World, 'time' | 'pickups' | 'walls'>, near: V3) {
+    const u = this.light.material.uniforms,
+      night = this.hour.night,
+      list: { x: number; y: number; z: number; w: number; d: number }[] = [],
+      add = (x: number, y: number, z: number, w: number) =>
+        list.push({ x, y, z, w, d: Math.hypot(x - near.x, z - near.z) });
+    if (night > 0.01) {
+      for (const p of world.pickups)
+        if (p.pile >= 0) add(p.pos.x, p.pos.y + 0.7, p.pos.z, 0.75 + 0.06 * Math.sin(world.time * 3 + p.id));
+      for (const w of world.walls) {
+        const heat = 1 - (world.time - w.born) / NIGHT.wall;
+        if (heat > 0) add(w.box.turn!.x, w.box.min.y + 1, w.box.turn!.z, 2.2 * Math.sqrt(heat));
+      }
+      list.sort((a, b) => a.d - b.d);
+    }
+    u.lampCount.value = Math.min(LAMPS, list.length);
+    for (let i = 0; i < u.lampCount.value; i++) {
+      const { x, y, z, w } = list[i];
+      (u.lamps.value as THREE.Vector4[])[i].set(x, y, z, w * night);
+    }
+    this.glows.forEach((g, i) => {
+      const at = list[i];
+      g.intensity = at ? at.w * night * 7 : 0;
+      if (at) g.position.set(at.x, at.y, at.z);
+    });
   }
 
   /** Outline of the wall you are about to build: where it goes, which way it faces, and whether it can. */
@@ -424,8 +493,10 @@ export class Stage {
     }
     for (const [key, list] of chunks) this.still(list, key === 'floor' ? 5 : 0);
     this.world.add(new THREE.LineSegments(mergeGeometries(edges), this.lines));
+    const shape = mergeGeometries(casters);
+    this.mist.setStill(shape, this.floor?.mesh ?? null);
     this.light.setStill(
-      mergeGeometries(casters),
+      shape,
       a.half,
       this.floor && { mesh: this.floor.mesh, top: isDeep(a) ? this.floor.top : 0 },
     );
@@ -451,7 +522,8 @@ export class Stage {
   render(r: THREE.WebGLRenderer, cam: THREE.Camera, near: THREE.Vector3, flash: THREE.PointLight) {
     r.info.reset();
     this.light.render(r, this.scene, near, flash);
-    r.render(this.scene, cam);
+    this.mist.render(r);
+    this.mist.draw(r, this.scene, cam);
   }
 
   /** A foundry town fading into the haze. */
@@ -475,7 +547,7 @@ export class Stage {
     }
     parts.push(new THREE.CircleGeometry(150, 40).rotateX(-Math.PI / 2).translate(0, -3, 0));
     this.still(
-      parts.map(g => painted(g, 0xc9bdab)),
+      parts.map(g => painted(g, COLOR.far)),
       6,
     );
   }
@@ -485,8 +557,9 @@ export class Stage {
     if (w) w.shake = 1;
   }
 
-  update(world: Pick<World, 'time' | 'slugs' | 'pickups' | 'walls' | 'tiles'>, dt: number) {
+  update(world: Pick<World, 'time' | 'slugs' | 'pickups' | 'walls' | 'tiles'>, near: V3, dt: number) {
     const t = world.time;
+    this.lamps(world, near);
     this.melt.uniforms.time.value = t;
     if (this.floor && world.tiles && this.floor.show(world.tiles)) this.light.changed();
     // Slugs arrive glowing and cool to grey.
@@ -575,7 +648,9 @@ export class Stage {
         group.position.set(x, w.box.min.y, z);
         group.rotation.order = 'YXZ';
         this.scene.add(group);
-        v = { group, mat, hp: w.hp, shake: 0 };
+        const shade = new THREE.Mesh(slab.geometry);
+        this.mist.solid.add(shade);
+        v = { group, mat, hp: w.hp, shake: 0, shade };
         this.walls.set(w.id, v);
       }
       if (w.hp < v.hp) {
@@ -588,7 +663,13 @@ export class Stage {
         rise = 1 + 2.2 * (k - 1) ** 3 + 1.2 * (k - 1) ** 2;
       v.group.scale.y = Math.max(0.02, rise) * (1 - w.mined * (1 - LEAD.wallLeft));
       v.group.rotation.set(v.shake * 0.03, w.yaw, 0);
-      const heat = clamp(1 - age / 1.6, 0, 1);
+      v.shade.position.copy(v.group.position);
+      v.shade.rotation.copy(v.group.rotation);
+      v.shade.scale.copy(v.group.scale);
+      const heat = Math.max(
+        clamp(1 - age / 1.6, 0, 1),
+        0.55 * this.hour.night * Math.sqrt(clamp(1 - age / NIGHT.wall, 0, 1)),
+      );
       v.mat.emissiveIntensity = heat * 0.95 + v.shake * 0.12 + w.mined * 0.8;
       v.mat.color
         .setHex(0x707987)
@@ -597,6 +678,7 @@ export class Stage {
     for (const [id, v] of this.walls) {
       if (alive.has(id)) continue;
       this.scene.remove(v.group);
+      this.mist.solid.remove(v.shade);
       v.group.traverse(o => {
         if (o instanceof THREE.Mesh) o.geometry.dispose();
       });

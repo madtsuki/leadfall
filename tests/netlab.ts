@@ -204,6 +204,8 @@ export class Lab {
         else if (
           this.steps - settled.at > 60 &&
           w.players[0].alive &&
+          // In the fog of war that only goes for whoever is near enough to make out.
+          l < w.sight(w.players[0]) - 0.5 &&
           !raycast(w.arena.boxes, a, norm(sub(b, a)), l)
         )
           s.missed++;

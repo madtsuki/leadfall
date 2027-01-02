@@ -6,6 +6,7 @@ import { type Action, nameFor } from './binds';
 import { badgeRow } from './badges';
 import { careerPage, type Entry, headline, matchPage } from './statsUi';
 import { always, dials, type Game, gameOf, GAMES, placeOf, places, toGame } from './games';
+import { FOG, NIGHT } from './sim/config';
 import { CHOICES, load, RANGES, type Settings } from './settings';
 import type { Hat } from './hats';
 import { hatsUi } from './hatsUi';
@@ -127,7 +128,9 @@ function gist(s: MatchOptions, g: Game = gameOf(s)) {
   return fill(text(`goal_${k}`), { n });
 }
 /** The rules as they are set, in a few words. */
-function inShort(s: MatchOptions) {
+const inShort = (s: MatchOptions) =>
+  baseRules(s) + (s.fog === 'on' ? S.ruleFog : '') + (s.nightfall === 'on' ? S.ruleNightfall : '');
+function baseRules(s: MatchOptions) {
   const goal = goalOf(s),
     time = (n: number) => (n ? fill(S.rule_time, { n }) : S.rule_noTime);
   if (goal === 'rounds') return fill(S.rule_rounds, { n: s.mode === 'duel' ? s.rounds : s.teamRounds });
@@ -213,6 +216,8 @@ const DIAL: Partial<Record<Pick, [note: string, name?: (v: Value) => Value]>> = 
   teamPoints: [S.optTeamPointsNote],
   teamFlags: [S.optTeamFlagsNote],
   lives: [S.optLivesNote, v => v || S.endless],
+  fog: [fill(S.optFogNote, { n: FOG.far }), v => text(`fog_${v}`)],
+  nightfall: [fill(S.optNightfallNote, { n: NIGHT.far }), v => text(`fog_${v}`)],
   stay: [S.optStayNote, v => fill(S.seconds, { n: v })],
 };
 DIAL.respawn = DIAL.teamRespawn = [S.optRespawnNote, v => fill(S.seconds, { n: v })];
@@ -237,10 +242,10 @@ function rulesOf(s: MatchOptions, changed: (o: Partial<MatchOptions>) => void) {
     const i = e.target as HTMLInputElement,
       o = { [i.name]: valueOf(i) } as Partial<MatchOptions>;
     Object.assign(s, o);
-    if (i.name === 'lives') {
-      // Limited lives bring a rule of their own, and a single one takes one away.
+    if (i.name === 'lives' || i.name === 'fog' || i.name === 'nightfall') {
+      // Limited lives bring a rule of their own, and a single one takes one away. So do fog and nightfall.
       paint();
-      root.querySelector<HTMLElement>('[name=lives]:checked')?.focus();
+      root.querySelector<HTMLElement>(`[name=${i.name}]:checked`)?.focus();
     }
     changed(o);
   });
@@ -938,7 +943,7 @@ export class Menus {
     };
     const check = (k: 'invert' | 'pistolWhenOut' | 'perf' | 'voice', note: string) =>
       `<label class="switch"><span>${text(k)}<small>${note}</small></span><input type="checkbox" role="switch" name="${k}" ${s[k] ? 'checked' : ''}></label>`;
-    const pick = (k: 'quality' | 'cross' | 'crossColor', note: string, pre: string) =>
+    const pick = (k: 'theme' | 'quality' | 'cross' | 'crossColor', note: string, pre: string) =>
       `<div class="pick"><span>${text(k)}${note && `<small>${note}</small>`}</span>${seg(k, text(k), v => text(`${pre}_${v}`), s[k])}</div>`;
     const p = el(
       `<div class="opts">${
@@ -958,7 +963,8 @@ export class Menus {
               check('voice', S.voiceNote) +
               `<div class="pick"><span>${S.mic}<small>${fill(S.micNote, { m: EARSHOT })}</small></span>${seg('mic', S.mic, v => fill(text(`mic_${v}`), { key: nameFor(this.saved.binds, 'talk') || S.aKey }), s.mic)}</div>` +
               slider('voiceVolume', S.voiceVolumeNote)
-            : slider('fov', S.fovNote, 1) +
+            : pick('theme', S.themeNote, 'theme') +
+              slider('fov', S.fovNote, 1) +
               (document.fullscreenEnabled
                 ? `<div class="pick"><span>${S.fullscreen}<small>${S.fullscreenNote}</small></span><button class="btn quiet" type="button" id="full"></button></div>`
                 : '') +

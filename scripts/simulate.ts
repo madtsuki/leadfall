@@ -10,7 +10,21 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { Bot, dealStyles, SKILLS, STYLES } from '../src/ai/bot';
-import { DT, FFA, FLAG, HZ, LEAD, MELEE, MOVE, TEAM, WEAPON_ORDER, WEAPONS, ZONE } from '../src/sim/config';
+import {
+  FOG,
+  NIGHT,
+  DT,
+  FFA,
+  FLAG,
+  HZ,
+  LEAD,
+  MELEE,
+  MOVE,
+  TEAM,
+  WEAPON_ORDER,
+  WEAPONS,
+  ZONE,
+} from '../src/sim/config';
 import { isFree, raycast } from '../src/sim/arena';
 import { generate, measure } from '../src/sim/mapgen';
 import { madeFor, type MapId, MAPS } from '../src/sim/maps';
@@ -394,7 +408,13 @@ async function main() {
       { length: threads },
       () =>
         new Promise<void>((ok, no) => {
-          const w = new Worker(new URL(import.meta.url), { workerData: flag('set') ?? '' });
+          const w = new Worker(new URL(import.meta.url), {
+            workerData: {
+              set: flag('set') ?? '',
+              fog: args.includes('--fog'),
+              nightfall: args.includes('--nightfall'),
+            },
+          });
           const next = () => {
             const j = jobs.shift();
             if (!j) {
@@ -430,7 +450,20 @@ async function main() {
 
 /** Changes tuning values for this run only: `WEAPONS.smg.damage=9`. */
 function change(list: string) {
-  const all: Record<string, unknown> = { WEAPONS, MELEE, LEAD, MOVE, ZONE, FFA, FLAG, TEAM, SKILLS, STYLES };
+  const all: Record<string, unknown> = {
+    WEAPONS,
+    FOG,
+    NIGHT,
+    MELEE,
+    LEAD,
+    MOVE,
+    ZONE,
+    FFA,
+    FLAG,
+    TEAM,
+    SKILLS,
+    STYLES,
+  };
   for (const one of list.split(',').filter(Boolean)) {
     const [path, v] = one.split('='),
       keys = path.split('.'),
@@ -443,7 +476,9 @@ function change(list: string) {
 
 if (isMainThread) void main();
 else {
-  change(workerData as string);
+  const o = workerData as { set: string; fog: boolean; nightfall: boolean };
+  change(o.set);
+  for (const r of rows) r.rules = { ...r.rules, fog: o.fog, nightfall: o.nightfall };
   parentPort!.on('message', ({ row, seed }: { row: number; seed: number }) =>
     parentPort!.postMessage({ row, sum: play(rows[row], seed) }),
   );

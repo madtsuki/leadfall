@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { V3 } from '../sim/math';
+import { COLOR } from './palette';
 
 const MAX = 700;
 const dummy = new THREE.Object3D(),
@@ -45,6 +46,8 @@ export class Effects {
   private flashMat: THREE.MeshBasicMaterial;
   readonly light = new THREE.PointLight(0xffa040, 0, 9, 1.8);
   private flashT = 0;
+  /** How dark it is: dust doesn't shine, and shots light up more. */
+  night = 0;
 
   constructor() {
     const pool = (m: THREE.Material) => {
@@ -171,7 +174,7 @@ export class Effects {
     this.flash.rotateZ(Math.random() * 6);
     this.flash.scale.setScalar(size);
     this.light.position.copy(this.flash.position);
-    this.light.intensity = size * 20;
+    this.light.intensity = size * 20 * (1 + this.night * 1.5);
     for (let i = 0; i < size * 14; i++) {
       const s = 4 + Math.random() * 7;
       this.mote(
@@ -221,7 +224,7 @@ export class Effects {
         y: v.y + Math.random() * spread * 0.5,
         z: v.z + (Math.random() - 0.5) * spread,
       },
-      { a: 0xf3eadb, size, grow: size * 2, max: 0.35 + Math.random() * 0.3, drag: 3 },
+      { a: COLOR.dust, size, grow: size * 2, max: 0.35 + Math.random() * 0.3, drag: 3 },
     );
   }
 
@@ -344,6 +347,7 @@ export class Effects {
     this.flashT = Math.max(0, this.flashT - dt / 0.05);
     this.flash.visible = this.flashT > 0;
     this.flashMat.opacity = this.flashT;
-    this.light.intensity *= Math.exp(-dt * 34);
+    this.light.intensity *= Math.exp(-dt * (34 - 16 * this.night));
+    (this.dust.material as THREE.MeshBasicMaterial).color.setScalar(1 - 0.7 * this.night);
   }
 }

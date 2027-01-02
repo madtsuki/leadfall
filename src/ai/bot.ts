@@ -348,6 +348,7 @@ export class Bot {
       this.lookedAt = foe.id;
       this.inView =
         foe.alive &&
+        w.reaches(me, foe) &&
         this.faces(me, foe, this.sees ? 0.35 : 0) &&
         (this.los(w, eye, headOf(foe)) || this.los(w, eye, chestOf(foe)));
       const side = Math.min(1, this.offside(me, foe) / this.skill.view);
@@ -560,7 +561,10 @@ export class Bot {
       const crowd = this.pool.filter(
         b => b && b !== this && b.target === q.id && w.players[b.id].alive,
       ).length;
-      const seen = this.faces(me, q) && (this.los(w, eye, headOf(q)) || this.los(w, eye, chestOf(q)));
+      const seen =
+        w.reaches(me, q) &&
+        this.faces(me, q) &&
+        (this.los(w, eye, headOf(q)) || this.los(w, eye, chestOf(q)));
       const cost =
         dist(me.pos, q.pos) +
         crowd * 7 -

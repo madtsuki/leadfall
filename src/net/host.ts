@@ -577,6 +577,7 @@ export class Host {
   private mightSee(a: Player, b: Player, lead: number) {
     const d = dist(a.pos, b.pos);
     if (d < SIGHT.near) return true;
+    if (!this.world.reaches(a, b, 2 * lead)) return false;
     if (d < SIGHT.loud && !b.crouching && Math.hypot(b.vel.x, b.vel.z) > 2) return true;
     const w = this.world,
       sx = (-(b.pos.z - a.pos.z) / d) * lead,

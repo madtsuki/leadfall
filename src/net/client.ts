@@ -599,7 +599,7 @@ export class Client {
     const fade = Math.exp(-dt / 0.07);
     this.off = v3(this.off.x * fade, this.off.y * fade, this.off.z * fade);
     w.time = this.view * DT;
-    this.applyScore();
+    this.applyScore(dt);
     for (let i = 1; i < this.n; i++) this.pose(w.players[i], dt);
     for (const f of w.flags) if (f.by >= 0) f.pos = copy(w.players[f.by].pos);
     if (this.wallsMoved) this.setWallsNow();
@@ -615,7 +615,7 @@ export class Client {
     this.wallsMoved = false;
   }
 
-  private applyScore() {
+  private applyScore(dt: number) {
     let f = this.frames[0];
     for (const q of this.frames) if (q.n * STEP <= this.view) f = q;
     const w = this.world,
@@ -650,6 +650,7 @@ export class Client {
       w.wins[this.team(t)] = s.wins[t];
       w.points[this.team(t)] = s.points[t];
     }
+    w.turn(dt);
     s.players.forEach((q, id) => {
       const i = this.local(id);
       w.kills[i] = q.kills;

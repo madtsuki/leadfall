@@ -131,6 +131,7 @@ Everything else, and the Random choice, gets a generated map. `tests/maps.test.t
 enough, and that every start and pile of lead can be walked to.
 
 `npm run simulate` is how the numbers were tuned. `--set=WEAPONS.sniper.forge=90` tries a change without editing,
+`--fog` plays them in the fog of war and `--nightfall` into the night,
 `--save=a.json` and `--with=a.json` compare two runs. It shows how bots play, which isn't always how people do.
 
 ## Rendering
@@ -146,6 +147,42 @@ enough, and that every start and pile of lead can be walked to.
 - Bodies thin to 77% of full width as health drops, and so does the area bullets hit. The head never shrinks. See `THIN` in `src/sim/config.ts`.
 - G (or the right stick pressed in) hits with the gun in hand: no lead, 30 damage, 2.2 m, and a blow that lands from arm's length carries you in. It waits a moment after a shot, and the gun waits after it, so the two never land as one. See `MELEE`.
 - Long SMG bursts heat the barrel and widen the spread. It never locks. See `HEAT`.
+
+## Fog of war
+
+A rule for any match, off by default. You are only shown who you, or a teammate, could really see: within 20 m (`FOG` in
+`src/sim/config.ts`), with a clear line from the eyes of the body, not of the camera behind it. So looking round a corner
+without stepping out shows the place, never who is there. Firing gives you away from any distance to whoever has a clear
+line, and a sniper's scope sees twice as far. Footsteps, gunfire and the marks for them still come through.
+
+- `World.spotted` decides, bots go by the same distances, and online the server doesn't send who is too far off.
+- `src/render/mist.ts` draws it: fog through the whole place, thin round you and solid past where you can see. It is
+  added up at half size and laid over the finished picture. People you are shown stand out from it. Ground behind cover
+  is only a little duller, found with a picture of distances all round from the eye, as a lamp there would for shadows.
+- Lead, cast walls and broken floor still show in the fog. Replays have the
+  fog the killer was looking through, and only whoever they could see.
+
+## Nightfall
+
+A rule for any match, off by default. The sun goes down as the match gets on, by the clock or the score, whichever is
+further, and by rounds where there are rounds. By day you see all of a map, by night 18 m, or twice that down a sniper's
+scope (`NIGHT` in `src/sim/config.ts`). Firing gives you away from any distance. So does standing by a pile of lead or a
+wall cast in the last 8 seconds, as both give light.
+
+- `World.hour` is worked out from the score and the clock, so it is the same for everyone online and nothing is sent for
+  it. `World.reaches` decides who can be seen, for people, bots and the server alike. It goes with the fog of war, and
+  then whichever is nearer counts.
+- `src/render/hour.ts` has the light and the air for each hour. The map's kept shadows are drawn again each time the sun
+  has moved 0.15 degrees.
+- Once it is dark the interface and everyone's colors turn to those of the dark theme, and bodies get a little light of
+  their own, so nobody is lost in a shadow.
+
+## Themes
+
+Light, dark or whatever the device is set to, in Settings under Picture. It is only looks: `src/render/palette.ts` has
+both sets of colors for the map and the people, and the top of `src/style.css` those for the page. Dark is a dim map with
+light people on it, so everyone is as easy to see as by day. Use the variables there, never a plain color, for anything
+new, unless it lies on something that is the same in both.
 
 ## Bots
 
@@ -201,4 +238,4 @@ Crouching cuts everyone's spread by 30% (`CROUCH_SPREAD`), and the crosshair sho
 - Flag maps are in `src/sim/maps.ts`, a small and a big one for each number of teams: Sluice and Drydock (2), Trivet and
   Trefoil (3), Bastion and Citadel (4). The ones for three teams are hexagons, so every team has the same walk. Maps
   made on the spot get stands from `standsOf` in `src/sim/world.ts`.
-- Rival colors in `src/main.ts` are tuned to stand out equally against the map. Measure again after changing one, or the map colors.
+- Rival colors in `src/render/palette.ts`, one set for each theme, are tuned to stand out equally against the map. Measure again after changing one, or the map colors.

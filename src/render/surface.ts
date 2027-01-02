@@ -3,6 +3,9 @@ import * as THREE from 'three';
 /** `lite` is for machines drawing without a graphics card: fewer shadow samples and simpler materials. */
 export const tier = { lite: false };
 
+/** How many lights the map can have on it at night, besides the sky and a muzzle flash. */
+export const LAMPS = 8;
+
 /** Marks what the moving-shadow pass draws. */
 export const CASTER = 1;
 
@@ -13,7 +16,8 @@ export function matte(p: THREE.MeshStandardMaterialParameters) {
   return new THREE.MeshLambertMaterial(rest);
 }
 
-const SUN = new THREE.Color(0xffe8c8).multiplyScalar(2.5 / Math.PI),
+/** The light there is now. Changed in place as the match goes on: see hour.ts. */
+export const SUN = new THREE.Color(0xffe8c8).multiplyScalar(2.5 / Math.PI),
   SKY = new THREE.Color(0xf3f1ec).multiplyScalar(1.75 / Math.PI),
   GROUND = new THREE.Color(0xb39f86).multiplyScalar(1.75 / Math.PI);
 export const TOWARDS_SUN = new THREE.Vector3(33, 37, 21).normalize();
@@ -57,8 +61,13 @@ const vertexShader = `
 const fragmentShader = `
   uniform sampler2DShadow fixedMap, movingMap;
   uniform float fixedTexel, movingTexel, glow;
+  uniform vec4 lamps[LAMPS];
+  uniform int lampCount;
   uniform vec3 fogColor, flashPos, flashColor;
   uniform vec2 fogRange;
+  uniform float mist;
+  uniform vec3 mistEye;
+  uniform samplerCube mistMap;
   varying vec3 vAlbedo, vSun, vShade, vWorld, vNormalW, vFixed, vMoving, vIn, vSize;
   varying float vDepth, vHurt;
   /** Dark veins that spread as a tile weakens. */
@@ -79,6 +88,26 @@ const fragmentShader = `
     #else
       return (texture(map, p) * 2.0 + texture(map, p + vec3(-r, -0.4 * r, 0.0)) + texture(map, p + vec3(0.4 * r, -r, 0.0))
         + texture(map, p + vec3(r, 0.4 * r, 0.0)) + texture(map, p + vec3(-0.4 * r, r, 0.0))) / 6.0;
+    #endif
+  }
+  /** How much of this spot the eye reaches through the fog of war: see mist.ts. */
+  float reached() {
+    vec3 d = vWorld + vNormalW * 0.05 - mistEye;
+    float l = length(d), k;
+    d /= l;
+    // Faces turned away can't be seen whatever stands between.
+    k = smoothstep(0.0, 0.04, -dot(vNormalW, d));
+    if (k <= 0.0) return 0.0;
+    vec3 a = normalize(cross(d, abs(d.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0))), b = cross(d, a);
+    #ifdef LITE
+      return k * smoothstep(l - 0.5, l - 0.1, 1.0 / max(textureLod(mistMap, d, 0.0).r, 0.001));
+    #else
+      float s = 0.0;
+      for (int i = 0; i < 8; i++) {
+        float q = float(i) * 2.4, r = 0.003 * sqrt(float(i) + 0.5) * 1.6;
+        s += smoothstep(l - 0.5, l - 0.1, 1.0 / max(textureLod(mistMap, d + (a * cos(q) + b * sin(q)) * r, 0.0).r, 0.001));
+      }
+      return k * s / 8.0;
     #endif
   }
   void main() {
@@ -105,6 +134,12 @@ const fragmentShader = `
       float l = length(d), fall = clamp(1.0 - l / 9.0, 0.0, 1.0);
       light += flashColor * max(dot(vNormalW, d / l), 0.0) * fall * fall / (0.3 + l * l);
     }
+    // Whatever is hot, by night: where it is, and how bright.
+    for (int i = 0; i < lampCount; i++) {
+      vec3 d = lamps[i].xyz - vWorld;
+      float l = length(d), fall = clamp(1.0 - l / 6.5, 0.0, 1.0);
+      light += vec3(1.0, 0.42, 0.12) * lamps[i].w * (0.25 + 0.75 * max(dot(vNormalW, d / l), 0.0)) * fall * fall / (0.35 + 0.35 * l * l);
+    }
     c *= light;
     if (vHurt > 0.0) {
       vec3 n = abs(vNormalW);
@@ -113,6 +148,9 @@ const fragmentShader = `
     }
     // Molten lead below lights whatever is near it.
     c += vAlbedo * vec3(0.95, 0.26, 0.04) * glow * smoothstep(4.6, 0.3, vWorld.y) * (vNormalW.y < -0.5 ? 1.2 : 0.75);
+    // Ground you can't see is a little duller, so a corner the camera looks round doesn't pass for empty. On walls it
+    // would only draw the outline of whatever stands in front.
+    if (mist > 0.0 && vNormalW.y > 0.5) c = mix(mix(c, vec3(dot(c, vec3(0.3, 0.6, 0.1))), 0.35) * 0.8, c, reached());
     c = mix(c, fogColor, smoothstep(fogRange.x, fogRange.y, vDepth));
     gl_FragColor = vec4(c, 1.0);
     #include <colorspace_fragment>
@@ -194,16 +232,19 @@ export class Sunlight {
   private ink = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.BackSide });
   private still = new THREE.Scene();
   private stale = true;
+  private mid = 0;
+  private half = 1;
   private shape: THREE.BufferGeometry | null = null;
   readonly material: THREE.ShaderMaterial;
 
-  constructor(fog: THREE.Fog) {
+  constructor(fog: THREE.Fog, mist: Record<string, THREE.IUniform>) {
     this.moving.camera.layers.set(CASTER);
     this.material = new THREE.ShaderMaterial({
       vertexShader,
       fragmentShader,
       vertexColors: true,
       uniforms: {
+        ...mist,
         fixedMap: { value: null },
         movingMap: { value: null },
         fixedMatrix: { value: this.fixed.matrix },
@@ -217,6 +258,8 @@ export class Sunlight {
         fogColor: { value: fog.color },
         fogRange: { value: new THREE.Vector2(fog.near, fog.far) },
         glow: { value: 0 },
+        lamps: { value: Array.from({ length: LAMPS }, () => new THREE.Vector4()) },
+        lampCount: { value: 0 },
         flashPos: { value: new THREE.Vector3() },
         flashColor: { value: new THREE.Color(0, 0, 0) },
       },
@@ -228,7 +271,7 @@ export class Sunlight {
   quality() {
     const l = tier.lite;
     this.moving.resize(l ? 1024 : 2048);
-    this.material.defines = l ? { LITE: '' } : {};
+    this.material.defines = { LAMPS, ...(l && { LITE: '' }) };
     this.material.needsUpdate = true;
   }
 
@@ -249,8 +292,13 @@ export class Sunlight {
       m.frustumCulled = false;
       this.still.add(m);
     }
-    const mid = floor ? floor.top * 0.75 : 0;
-    this.fixed.aim(new THREE.Vector3(0, mid, 0), half * 1.5 + mid);
+    this.mid = floor ? floor.top * 0.75 : 0;
+    this.half = half;
+    this.turned();
+  }
+  /** The sun has moved, or the map is another. */
+  turned() {
+    this.fixed.aim(new THREE.Vector3(0, this.mid, 0), this.half * 1.5 + this.mid);
     this.stale = true;
   }
   /** Something in the map's own shape is different: its shadows are drawn once more. */

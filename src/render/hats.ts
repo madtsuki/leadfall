@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { type Hat, HAT_WAYS, type HatColor, type HatWay } from '../hats';
 import { clamp } from '../sim/math';
+import { COLOR } from './palette';
 import { CASTER, matte } from './surface';
 
 export const DYES: Record<HatColor, number> = {
@@ -373,12 +374,12 @@ export function hatPictures(
   const scene = new THREE.Scene(),
     cam = new THREE.PerspectiveCamera(24, 1, 0.1, 5),
     r = 0.165;
-  scene.background = new THREE.Color(0xeadfce);
+  scene.background = new THREE.Color(COLOR.tile);
   scene.add(new THREE.HemisphereLight(0xf3f1ec, 0xb39f86, 1.9));
   const sun = new THREE.DirectionalLight(0xffe8c8, 2.4);
   sun.position.set(-0.6, 1.2, -1.4);
   scene.add(sun);
-  const ink = matte({ color: 0x1b1d22, roughness: 0.62 });
+  const ink = matte({ color: COLOR.you, roughness: 0.62 });
   scene.add(new THREE.Mesh(new THREE.SphereGeometry(r, 40, 28), ink));
   const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.3, 16), ink);
   neck.position.y = -0.28;

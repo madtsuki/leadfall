@@ -430,10 +430,12 @@ describe('cheating', () => {
   });
 
   test('players out of sight are not sent, and never go missing in plain view', () => {
-    for (const [players, teams, weather] of [
-      [10, 0, { delay: 90, jitter: 15, loss: 0.02, kind: 'udp' }],
-      [20, 4, near],
-    ] as [number, number, Weather][]) {
+    let open = 0;
+    for (const [players, teams, weather, fog] of [
+      [10, 0, { delay: 90, jitter: 15, loss: 0.02, kind: 'udp' }, false],
+      [20, 4, near, false],
+      [20, 4, near, true],
+    ] as [number, number, Weather, boolean][]) {
       const lab = new Lab({
         rules: {
           rules: teams ? 'kills' : 'ffa',
@@ -443,6 +445,7 @@ describe('cheating', () => {
           respawn: 2,
           time: 0,
           target: 999,
+          fog,
         },
         people: [0, 1, 2, 3, 4],
         weather,
@@ -450,6 +453,9 @@ describe('cheating', () => {
       const r = report(lab);
       console.log(players, 'players:', JSON.stringify(r));
       expect(r.hidden).toBeGreaterThan(8);
+      // The fog of war keeps more people from you, not just out of the picture.
+      if (fog) expect(r.hidden).toBeGreaterThan(open);
+      open = r.hidden;
       // About 0.0007 on average with ten players, but one map and its fights can come to twice another's.
       expect(r.missed / (lab.seats.length * 25 * 60 * players)).toBeLessThan(0.0012);
     }

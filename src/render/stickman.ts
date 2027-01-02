@@ -9,6 +9,7 @@ import { emoteOf } from '../sim/emotes';
 import { type Climb, climbAt, climbFor } from './climbs';
 import { danceAt, type Move, type Spot } from './dances';
 import { buildHat, free } from './hats';
+import { COLOR } from './palette';
 import { CASTER, matte } from './surface';
 
 const V = THREE.Vector3;
@@ -198,6 +199,7 @@ export class Stickman {
   private bounds = new THREE.Sphere(new V(), 1.6);
   private shapes: { mesh: THREE.InstancedMesh; parts: THREE.Object3D[] }[] = [];
   private band: THREE.Group | null = null;
+  private cloth: ReturnType<typeof matte> | null = null;
   private ink: ReturnType<typeof matte>;
   private guns: Record<WeaponId, Gun>;
   private orb: THREE.Mesh;
@@ -266,8 +268,7 @@ export class Stickman {
       color,
       roughness: 0.62,
       metalness: 0,
-      emissive: 0xffffff,
-      emissiveIntensity: 0,
+      emissive: 0,
     });
     const tube = new THREE.CylinderGeometry(TUBE, TUBE, 1, 10, 1, true),
       ball = new THREE.SphereGeometry(TUBE, 10, 6);
@@ -290,11 +291,11 @@ export class Stickman {
     if (banded) {
       // The rival is marked by shape as well as colour.
       this.band = new THREE.Group();
-      const cloth = matte({
-        color: 0xf4efe6,
+      const cloth = (this.cloth = matte({
+        color: COLOR.band,
         roughness: 0.9,
         side: THREE.DoubleSide,
-      });
+      }));
       const ring = new THREE.Mesh(
         new THREE.CylinderGeometry(HEAD * 1.03, HEAD * 1.03, 0.055, 24, 1, true),
         cloth,
@@ -365,6 +366,20 @@ export class Stickman {
     });
   }
 
+  /** Another color, and the cloth round the head to go with it. */
+  /** How dark it is. A body never gets lost in a shadow: it keeps a little light of its own. */
+  night = 0;
+  private shine() {
+    this.ink.emissive
+      .copy(this.ink.color)
+      .multiplyScalar(0.3 * this.night)
+      .addScalar(this.flash * 0.9);
+  }
+  paint(color: number) {
+    this.ink.color.setHex(color);
+    this.cloth?.color.setHex(COLOR.band);
+  }
+
   /** Puts a hat on, or takes it off. */
   wear(hat: Hat, color: HatColor, way: HatWay = 'front') {
     if (this.hat) {
@@ -401,7 +416,7 @@ export class Stickman {
   update(p: Player, pos: Vec, dt: number) {
     this.slim = this.fresh ? slimOf(p.hp) : damp(this.slim, slimOf(p.hp), 14, dt);
     this.flash = Math.max(0, this.flash - dt * 9);
-    this.ink.emissiveIntensity = this.flash * 0.9;
+    this.shine();
     if (dt <= 0) return;
     for (let i = 0; i < 15; i++) this.last[i].copy(this.joints[i]);
     this.pose(p, pos, dt);
@@ -1014,7 +1029,7 @@ export class Stickman {
     const rag = this.rag;
     if (!rag) return;
     this.flash = Math.max(0, this.flash - dt * 9);
-    this.ink.emissiveIntensity = this.flash * 0.9;
+    this.shine();
     rag.acc = Math.min(rag.acc + dt, 0.1);
     while (rag.acc >= 1 / 60) {
       rag.acc -= 1 / 60;

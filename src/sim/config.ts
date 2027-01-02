@@ -252,6 +252,29 @@ export const HEAT = {
   rest: 0.2, // seconds off the trigger before it starts to cool
   cool: 0.65, // a second
 };
+/**
+ * The fog of war, when a match has it. Someone is only shown to you while you, or a teammate, have a clear line to them
+ * and they are near enough. Firing gives you away from any distance, but not through walls.
+ */
+export const FOG = {
+  far: 20, // metres
+  scope: 42, // while aiming a sniper
+  shown: 1.2, // seconds a shot gives you away for
+};
+/**
+ * Nightfall, when a match has it. The sun goes down as the match gets on, by the clock or the score, whichever is
+ * further, and everyone sees less far. What is hot or worth lead gives light, and so gives away whoever is beside it.
+ */
+export const NIGHT = {
+  from: 0.35, // how far into the match it starts to get dark
+  full: 0.8, // and is as dark as it gets
+  pace: 0.05, // the most of a match the sun catches up on in a second
+  day: 90, // metres you see by day: all of any map
+  far: 18, // by night
+  scope: 2, // times as far while aiming a sniper
+  glow: 3.5, // metres around a light that it shows you
+  wall: 8, // seconds a cast wall glows
+};
 /** Lead runs out of you as you are hurt. The head never shrinks. */
 export const THIN = { body: 0.29, least: 0.77 };
 /** 120 steps a second: a key press reaches the screen sooner than at 60. */

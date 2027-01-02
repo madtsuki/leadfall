@@ -19,6 +19,14 @@
       rel="icon"
       href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%231b1d22'/><path d='M6 22 10 11h12l4 11z' fill='%23ff8a2a'/></svg>"
     />
+    <script>
+      // Before anything is drawn, so a dark theme never starts with a white flash. main.ts takes over from here.
+      try {
+        const t = JSON.parse(localStorage.getItem('leadfall') || '{}').theme;
+        if (t === 'dark' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches))
+          document.documentElement.classList.add('dark');
+      } catch {}
+    </script>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body class="in-menu">

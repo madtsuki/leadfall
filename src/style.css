@@ -1,13 +1,85 @@
 :root {
-  --ink: #1b1d22;
-  --paper: #f4ede1;
-  --chalk: #e9dfd0;
+  color-scheme: light;
+  /* The same in both themes: over the scope's black, round the crosshair, in badges. */
+  --night: #1b1d22;
+  --bone: #f4ede1;
   --hot: #ff8a2a;
+  --ink-rgb: 27 29 34;
+  --paper-rgb: 244 237 225;
+  --ink: rgb(var(--ink-rgb));
+  --paper: rgb(var(--paper-rgb));
+  --chalk: #e9dfd0;
+  /* Behind white text, and on its own as a line or a word. */
   --burnt: #a8480a;
+  --burnt-hover: #bd540f;
+  --burnt-press: #8d3b06;
+  --accent: #a8480a;
+  /* Text that matters less, and least. */
+  --soft: #5a5348;
+  --faint: #736a5d;
+  --fill: #e2d5c1;
+  --fill-hover: #d5c6ae;
+  --fill-press: #c7b698;
+  --picked: var(--paper);
+  --chosen: var(--ink);
+  --tile: #e8dcc9;
+  --tile-hover: #d9c9ae;
+  --key: #fffaf1;
+  --key-hover: #fff;
+  --off: #a89a85;
+  --knob: var(--paper);
+  --strong: var(--ink);
+  --strong-hover: #33363e;
+  --strong-press: #000;
+  --strong-text: var(--paper);
+  --note: #f6d9bd;
+  --note-btn: #e9bf96;
+  --note-hover: #dfae7e;
+  --bad: #9c2408;
+  --bad-fill: #fbe3d6;
+  --on-ink-soft: #cfc6b8;
+  --on-ink-bad: #ff9a6b;
+  --on-color: #fff;
   --foe: #0105db;
-  --dim: #6b6358;
   font-family: Bahnschrift, 'DIN Alternate', 'Avenir Next Condensed', 'Segoe UI', system-ui, sans-serif;
   color: var(--ink);
+}
+/* For a dark room: nothing large is light, and text stops short of white. The map's own colors are in render/palette.ts. */
+:root.dark {
+  color-scheme: dark;
+  --ink-rgb: 226 219 206;
+  --paper-rgb: 29 31 37;
+  --chalk: #14161b;
+  --burnt: #a84c10;
+  --burnt-hover: #bb5814;
+  --burnt-press: #8d3b06;
+  --accent: #f0913f;
+  --soft: #b3ac9f;
+  --faint: #968f83;
+  --fill: #31353e;
+  --fill-hover: #3d424d;
+  --fill-press: #494f5c;
+  --picked: #555c6b;
+  --chosen: #c6beb0;
+  --tile: #2a2d35;
+  --tile-hover: #383c46;
+  --key: #2c2f38;
+  --key-hover: #383c46;
+  --off: #565b67;
+  --knob: #ece5d8;
+  --strong: #464c5a;
+  --strong-hover: #535a6a;
+  --strong-press: #3a3f4b;
+  --strong-text: #ece5d8;
+  --note: #43301f;
+  --note-btn: #664425;
+  --note-hover: #78522f;
+  --bad: #ff8a72;
+  --bad-fill: #47241c;
+  --on-ink-soft: #4d4a44;
+  --on-ink-bad: #a32c0e;
+  --on-color: #14161b;
+  --foe: #8ba6ff;
 }
 * {
   box-sizing: border-box;
@@ -61,13 +133,13 @@ fieldset {
   min-width: 0;
 }
 :focus-visible {
-  outline: 3px solid var(--burnt);
+  outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
 .side,
 .page {
   scrollbar-width: thin;
-  scrollbar-color: #1b1d2240 transparent;
+  scrollbar-color: rgb(var(--ink-rgb) / 0.25) transparent;
 }
 .side {
   position: absolute;
@@ -104,7 +176,7 @@ fieldset {
   margin: 14px 0 0;
   font-size: 17px;
   line-height: 1.4;
-  color: #4a443c;
+  color: var(--soft);
   text-wrap: balance;
 }
 .side form,
@@ -150,22 +222,22 @@ fieldset {
   min-height: 48px;
   padding: 0 12px;
   border-radius: 5px;
-  background: #e8dcc9;
+  background: var(--tile);
   font-size: 17px;
   font-weight: 600;
   line-height: 1.1;
   transition: background 0.1s;
 }
 .games label:hover span {
-  background: #d9c9ae;
+  background: var(--tile-hover);
 }
 .games input:checked + span {
-  background: var(--ink);
+  background: var(--chosen);
   color: var(--paper);
 }
 .games input:focus-visible + span,
 .seg input:focus-visible + span {
-  outline: 3px solid var(--burnt);
+  outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
 /* Room for two lines, so a longer one pushes nothing down. */
@@ -182,7 +254,7 @@ fieldset {
   min-height: 40px;
   padding: 0 14px;
   font-size: 15px;
-  color: #5a5348;
+  color: var(--soft);
 }
 .sizes {
   display: grid;
@@ -199,7 +271,7 @@ fieldset {
   margin: 4px 0 0 92px;
   font-size: 14px;
   line-height: 1.35;
-  color: #5a5348;
+  color: var(--soft);
 }
 /* The rules of one game: each dial under its own name, as wide as the panel. */
 .dials {
@@ -216,11 +288,11 @@ fieldset {
   display: block;
   margin: 2px 0 7px;
   font-size: 15px;
-  color: #5a5348;
+  color: var(--soft);
 }
 .always {
   padding-top: 16px;
-  border-top: 1px solid #1b1d2222;
+  border-top: 1px solid rgb(var(--ink-rgb) / 0.13);
 }
 .always h3 {
   margin: 0 0 6px;
@@ -234,7 +306,7 @@ fieldset {
   padding: 0 0 0 18px;
   font-size: 15px;
   line-height: 1.35;
-  color: #3d3830;
+  color: var(--soft);
 }
 .side.ruled {
   padding-bottom: 0;
@@ -289,7 +361,7 @@ fieldset {
   gap: 3px;
   padding: 3px;
   border-radius: 5px;
-  background: #e2d5c1;
+  background: var(--fill);
 }
 .seg span {
   display: grid;
@@ -303,19 +375,19 @@ fieldset {
   transition: background 0.1s;
 }
 .seg label:hover span {
-  background: #d5c6ae;
+  background: var(--fill-hover);
 }
 .seg input:checked + span {
-  background: var(--paper);
+  background: var(--picked);
   font-weight: 600;
-  box-shadow: 0 1px 2px #1b1d2233;
+  box-shadow: 0 1px 2px rgb(var(--ink-rgb) / 0.2);
 }
 .seg input:disabled {
   cursor: default;
 }
 .seg input:disabled + span {
   background: none;
-  color: #736a5d;
+  color: var(--faint);
 }
 /* Map names differ in length, so each takes the room it needs. */
 .seg:has([name='place']) {
@@ -334,7 +406,7 @@ fieldset {
   padding: 0 18px;
   border: 0;
   border-radius: 5px;
-  background: #e2d5c1;
+  background: var(--fill);
   font-size: 17px;
   cursor: pointer;
   transition: background 0.1s;
@@ -343,10 +415,10 @@ fieldset {
   padding: 0 8px;
 }
 .btn:hover {
-  background: #d5c6ae;
+  background: var(--fill-hover);
 }
 .btn:active {
-  background: #c7b698;
+  background: var(--fill-press);
 }
 /* Just after a match, while the keys from it are still going. */
 .side .stack {
@@ -368,10 +440,10 @@ fieldset {
   font-weight: 600;
 }
 .btn.main:hover {
-  background: #bd540f;
+  background: var(--burnt-hover);
 }
 .btn.main:active {
-  background: #8d3b06;
+  background: var(--burnt-press);
 }
 .btn.main span {
   position: relative;
@@ -397,7 +469,7 @@ fieldset {
   margin: 0;
   font-size: 15px;
   line-height: 1.35;
-  color: #9c2408;
+  color: var(--bad);
 }
 /* Everything you press to play stays at the bottom, wherever the choices above it end. */
 .side.home {
@@ -438,7 +510,7 @@ body:has(#overlay .side) #hud {
   margin: 0;
   padding: 12px 14px;
   border-radius: 5px;
-  background: #f6d9bd;
+  background: var(--note);
   font-size: 15px;
   line-height: 1.35;
 }
@@ -449,10 +521,10 @@ body:has(#overlay .side) #hud {
 .notice .btn {
   width: 100%;
   margin-top: 10px;
-  background: #e9bf96;
+  background: var(--note-btn);
 }
 .notice .btn:hover {
-  background: #dfae7e;
+  background: var(--note-hover);
 }
 /* The extra panel must not push the buttons under it off the screen. */
 .side:has(.notice) {
@@ -479,7 +551,7 @@ body:has(#overlay .side) #hud {
 :is(.side, .stats) th {
   font-weight: 400;
   font-size: 14px;
-  color: #5a5348;
+  color: var(--soft);
   text-align: right;
   padding: 0 10px 6px;
 }
@@ -499,7 +571,7 @@ body:has(#overlay .side) #hud {
   margin-right: 10px;
 }
 :is(.side, .stats) tr.you td {
-  background: #e2d5c1;
+  background: var(--fill);
   font-weight: 600;
 }
 :is(.side, .stats) tr.you td:first-child {
@@ -515,7 +587,7 @@ body:has(#overlay .side) #hud {
   min-height: 132px;
   overflow-y: auto;
   scrollbar-width: thin;
-  scrollbar-color: #1b1d2240 transparent;
+  scrollbar-color: rgb(var(--ink-rgb) / 0.25) transparent;
 }
 .side > :not(.roll) {
   flex-shrink: 0;
@@ -546,7 +618,7 @@ body:has(#overlay .side) #hud {
 }
 .figures dt {
   font-size: 14px;
-  color: #5a5348;
+  color: var(--soft);
 }
 .figures dd {
   margin: 0;
@@ -569,7 +641,7 @@ body:has(#overlay .side) #hud {
   margin: 0 0 6px;
   font-size: 15px;
   font-weight: 400;
-  color: #5a5348;
+  color: var(--soft);
 }
 .stats .wide {
   margin: 0 -10px;
@@ -580,7 +652,7 @@ body:has(#overlay .side) #hud {
   white-space: nowrap;
 }
 .stats tr.unused td {
-  color: #6b6357;
+  color: var(--faint);
 }
 .stats .groups {
   display: grid;
@@ -606,7 +678,7 @@ body:has(#overlay .side) #hud {
 .stats .aside {
   margin: 0;
   font-size: 15px;
-  color: #5a5348;
+  color: var(--soft);
 }
 .stats.blank {
   height: 100%;
@@ -660,7 +732,7 @@ body:has(#overlay .side) #hud {
   align-items: center;
   gap: 32px;
   padding: 18px 28px;
-  border-bottom: 1px solid #1b1d2222;
+  border-bottom: 1px solid rgb(var(--ink-rgb) / 0.13);
 }
 .sheet h2 {
   margin: 0;
@@ -680,7 +752,7 @@ body:has(#overlay .side) #hud {
   border-radius: 4px;
   background: none;
   font-size: 17px;
-  color: #5a5348;
+  color: var(--soft);
   cursor: pointer;
 }
 /* As wide as it is in bold, so choosing one doesn't nudge the rest. */
@@ -694,7 +766,7 @@ body:has(#overlay .side) #hud {
   font-weight: 600;
 }
 .tabs button:hover {
-  background: #e8dcc9;
+  background: var(--tile);
 }
 .tabs button[aria-selected='true'] {
   color: var(--ink);
@@ -708,7 +780,7 @@ body:has(#overlay .side) #hud {
   bottom: 1px;
   height: 3px;
   border-radius: 2px;
-  background: var(--burnt);
+  background: var(--accent);
 }
 .page {
   flex: 1;
@@ -732,7 +804,7 @@ body:has(#overlay .side) #hud {
   margin: 0 0 6px;
   font-size: 15px;
   font-weight: 400;
-  color: #5a5348;
+  color: var(--soft);
 }
 .binds section + section {
   margin-top: 18px;
@@ -758,17 +830,17 @@ body:has(#overlay .side) #hud {
   padding: 0;
 }
 .bind:hover {
-  background: #ebe0cf;
+  background: var(--tile);
 }
 .cap {
   min-height: 32px;
   padding: 0 6px;
   border: 0;
   border-radius: 4px;
-  background: #fffaf1;
+  background: var(--key);
   box-shadow:
-    inset 0 0 0 1px #1b1d2230,
-    inset 0 -3px 0 #1b1d221c;
+    inset 0 0 0 1px rgb(var(--ink-rgb) / 0.19),
+    inset 0 -3px 0 rgb(var(--ink-rgb) / 0.11);
   font-size: 15px;
   font-weight: 600;
   white-space: nowrap;
@@ -777,10 +849,10 @@ body:has(#overlay .side) #hud {
   cursor: pointer;
 }
 .cap:hover {
-  background: #fff;
+  background: var(--key-hover);
   box-shadow:
-    inset 0 0 0 1px #1b1d2280,
-    inset 0 -3px 0 #1b1d2230;
+    inset 0 0 0 1px rgb(var(--ink-rgb) / 0.5),
+    inset 0 -3px 0 rgb(var(--ink-rgb) / 0.19);
 }
 .cap.empty {
   background: none;
@@ -790,13 +862,13 @@ body:has(#overlay .side) #hud {
 }
 .bind:hover .cap.empty,
 .cap.empty:focus-visible {
-  color: #5a5348;
-  box-shadow: inset 0 0 0 1px #1b1d2230;
+  color: var(--soft);
+  box-shadow: inset 0 0 0 1px rgb(var(--ink-rgb) / 0.19);
 }
 .cap.missing {
-  background: #fbe3d6;
-  box-shadow: inset 0 0 0 2px #9c2408;
-  color: #9c2408;
+  background: var(--bad-fill);
+  box-shadow: inset 0 0 0 2px var(--bad);
+  color: var(--bad);
 }
 .cap.listening {
   background: var(--ink);
@@ -816,17 +888,17 @@ body:has(#overlay .side) #hud {
   min-height: 62px;
   padding: 10px 28px;
   background: var(--paper);
-  border-top: 1px solid #1b1d2222;
+  border-top: 1px solid rgb(var(--ink-rgb) / 0.13);
 }
 .binds footer p {
   flex: 1;
   margin: 0;
   font-size: 15px;
   line-height: 1.3;
-  color: #4a443c;
+  color: var(--soft);
 }
 .binds footer p.warn {
-  color: #9c2408;
+  color: var(--bad);
 }
 .link {
   border: 0;
@@ -862,7 +934,7 @@ body:has(#overlay .side) #hud {
   min-height: 72px;
   margin: auto -28px 0;
   padding: 12px 28px;
-  border-top: 1px solid #1b1d2222;
+  border-top: 1px solid rgb(var(--ink-rgb) / 0.13);
   background: var(--paper);
 }
 .hats .tiles {
@@ -890,7 +962,7 @@ body:has(#overlay .side) #hud {
   padding: 0 0 10px;
   border-radius: 5px;
   overflow: hidden;
-  background: #eadfce;
+  background: var(--tile);
   font-size: 16px;
 }
 .hats .tiles img {
@@ -899,7 +971,7 @@ body:has(#overlay .side) #hud {
 }
 .hats small {
   font-size: 14px;
-  color: #5a5348;
+  color: var(--soft);
 }
 .hats .tiles span::after {
   content: '';
@@ -908,7 +980,7 @@ body:has(#overlay .side) #hud {
   border-radius: 5px;
 }
 .hats .tiles label:hover span::after {
-  box-shadow: inset 0 0 0 2px #1b1d2240;
+  box-shadow: inset 0 0 0 2px rgb(var(--ink-rgb) / 0.25);
 }
 .hats .tiles input:checked + span {
   font-weight: 600;
@@ -920,7 +992,7 @@ body:has(#overlay .side) #hud {
   z-index: 1;
 }
 .hats input:focus-visible + span {
-  outline: 3px solid var(--burnt);
+  outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
 .hats .dyes {
@@ -943,7 +1015,7 @@ body:has(#overlay .side) #hud {
   height: 100%;
   border-radius: 50%;
   background: var(--dye);
-  box-shadow: inset 0 0 0 1px #1b1d2240;
+  box-shadow: inset 0 0 0 1px rgb(var(--ink-rgb) / 0.25);
 }
 .hats .dyes input:checked + span {
   box-shadow:
@@ -969,7 +1041,7 @@ body:has(#overlay .side) #hud {
 .hats > p {
   margin: 0;
   font-size: 15px;
-  color: #5a5348;
+  color: var(--soft);
 }
 .slide,
 .switch,
@@ -989,7 +1061,7 @@ body:has(#overlay .side) #hud {
   display: block;
   margin-top: 2px;
   font-size: 15px;
-  color: #5a5348;
+  color: var(--soft);
 }
 .opts output {
   text-align: right;
@@ -1007,8 +1079,8 @@ input[type='range'] {
   height: 28px;
   margin: 0;
   background:
-    linear-gradient(var(--burnt), var(--burnt)) 0 50% / var(--at) 5px no-repeat,
-    linear-gradient(#d5c6ae, #d5c6ae) 0 50% / 100% 5px no-repeat;
+    linear-gradient(var(--accent), var(--accent)) 0 50% / var(--at) 5px no-repeat,
+    linear-gradient(var(--fill-hover), var(--fill-hover)) 0 50% / 100% 5px no-repeat;
   cursor: pointer;
 }
 input[type='range']::-webkit-slider-thumb {
@@ -1031,8 +1103,8 @@ input[role='switch'] {
   height: 28px;
   margin: 0;
   border-radius: 14px;
-  background: radial-gradient(circle, var(--paper) 10px, transparent 10.5px) -11px 0 / 50px 28px no-repeat
-    #a89a85;
+  background: radial-gradient(circle, var(--knob) 10px, transparent 10.5px) -11px 0 / 50px 28px no-repeat
+    var(--off);
   cursor: pointer;
   transition:
     background-position 0.12s,
@@ -1188,7 +1260,7 @@ input[role='switch']:checked {
   --size: 1;
   --long: calc(8px * var(--size));
   --thick: calc(2px * var(--size));
-  --ink-on: var(--paper);
+  --ink-on: var(--bone);
 }
 .cross[data-color='green'] {
   --ink-on: #4df06a;
@@ -1284,7 +1356,7 @@ input[role='switch']:checked {
   left: -6.5px;
   top: -2px;
   background: var(--c);
-  outline: 1.5px solid var(--ink);
+  outline: 1.5px solid var(--night);
 }
 .mark i:nth-child(1) {
   transform: rotate(45deg) translateX(15px);
@@ -1320,7 +1392,7 @@ input[role='switch']:checked {
   font-size: 24px;
   font-weight: 700;
   color: #fff;
-  -webkit-text-stroke: 4px var(--ink);
+  -webkit-text-stroke: 4px var(--night);
   paint-order: stroke fill;
   transform-origin: 0 100%;
 }
@@ -1337,7 +1409,7 @@ input[role='switch']:checked {
 .scope::after {
   content: '';
   position: absolute;
-  background: var(--ink);
+  background: var(--night);
 }
 .scope::before {
   left: calc(50% - 0.75px);
@@ -1364,23 +1436,23 @@ input[role='switch']:checked {
 #hud.scoped .leadnum,
 #hud.scoped .gain,
 #hud.scoped .score {
-  color: var(--paper);
+  color: var(--bone);
   text-shadow: none;
 }
 #hud.scoped .hp {
   background: #f4ede130;
 }
 #hud.scoped .hp > i.fill {
-  background: var(--paper);
+  background: var(--bone);
 }
 #hud.scoped .hp > b {
-  color: var(--ink);
+  color: var(--night);
 }
 #hud.scoped .pips i {
   background: #f4ede140;
 }
 #hud.scoped .pips.you i.on {
-  background: var(--paper);
+  background: var(--bone);
 }
 .blocked {
   position: absolute;
@@ -1404,7 +1476,7 @@ input[role='switch']:checked {
   margin: -1.5px -26px;
   border-radius: 2px;
   background: var(--ink);
-  box-shadow: 0 0 0 1px #f4ede066;
+  box-shadow: 0 0 0 1px rgb(var(--paper-rgb) / 0.4);
   opacity: 0;
 }
 .cues .aimed {
@@ -1429,7 +1501,7 @@ input[role='switch']:checked {
   inset: 0;
   z-index: 2;
   display: none;
-  border: solid var(--ink);
+  border: solid var(--night);
   border-width: clamp(36px, 7vh, 64px) 0;
 }
 .film p {
@@ -1453,8 +1525,8 @@ input[role='switch']:checked {
   min-width: 26px;
   padding: 3px 7px;
   border-radius: 4px;
-  background: var(--paper);
-  color: var(--ink);
+  background: var(--bone);
+  color: var(--night);
   font: inherit;
   font-weight: 600;
   text-align: center;
@@ -1463,7 +1535,7 @@ input[role='switch']:checked {
   font-style: normal;
 }
 .film b {
-  color: var(--paper);
+  color: var(--bone);
 }
 .filming .film {
   display: block;
@@ -1489,7 +1561,7 @@ input[role='switch']:checked {
   height: 26px;
 }
 .leadrow .mold {
-  fill: #1b1d2226;
+  fill: rgb(var(--ink-rgb) / 0.15);
   stroke: #59616e;
   stroke-width: 2;
   stroke-linejoin: round;
@@ -1498,18 +1570,18 @@ input[role='switch']:checked {
   clip-path: inset(calc((1 - var(--full, 1)) * 100%) 0 0 0);
 }
 .leadrow.out .mold {
-  stroke: #c8260b;
+  stroke: var(--bad);
   stroke-dasharray: 4 3;
 }
 .leadrow.out .leadnum {
-  color: #c8260b;
+  color: var(--bad);
 }
 .leadnum {
   font-size: 60px;
   line-height: 0.8;
   font-weight: 700;
   letter-spacing: -0.03em;
-  text-shadow: 0 0 12px #f4ede1a0;
+  text-shadow: 0 0 12px rgb(var(--paper-rgb) / 0.63);
   transform-origin: 0 60%;
 }
 .gain {
@@ -1519,7 +1591,7 @@ input[role='switch']:checked {
 }
 .hp {
   height: 26px;
-  background: #1b1d2240;
+  background: rgb(var(--ink-rgb) / 0.25);
   border-radius: 4px;
   position: relative;
   overflow: hidden;
@@ -1554,7 +1626,7 @@ input[role='switch']:checked {
   width: 104px;
   height: 66px;
   padding: 9px 11px;
-  background: #f4ede1b8;
+  background: rgb(var(--paper-rgb) / 0.72);
   border-radius: 5px;
   position: relative;
   overflow: hidden;
@@ -1569,7 +1641,7 @@ input[role='switch']:checked {
 }
 .slot span {
   font-size: 14px;
-  color: #4a443c;
+  color: var(--soft);
 }
 .slot em {
   position: absolute;
@@ -1577,14 +1649,14 @@ input[role='switch']:checked {
   top: 9px;
   font-style: normal;
   font-size: 14px;
-  color: #4a443c;
+  color: var(--soft);
 }
 .slot.no b,
 .slot.no span {
   opacity: 0.5;
 }
 .slot.empty span {
-  color: #b3240c;
+  color: var(--bad);
   font-weight: 600;
 }
 .slot.on {
@@ -1596,10 +1668,10 @@ input[role='switch']:checked {
 }
 .slot.on span,
 .slot.on em {
-  color: #cfc6b8;
+  color: var(--on-ink-soft);
 }
 .slot.on.empty span {
-  color: #ff9a6b;
+  color: var(--on-ink-bad);
 }
 .slot > i {
   position: absolute;
@@ -1631,7 +1703,7 @@ input[role='switch']:checked {
   width: 17px;
   height: 9px;
   border-radius: 2px;
-  background: #1b1d2230;
+  background: rgb(var(--ink-rgb) / 0.19);
 }
 .pips.you i.on {
   background: var(--ink);
@@ -1652,13 +1724,13 @@ input[role='switch']:checked {
   font-size: clamp(54px, 8vw, 108px);
   letter-spacing: -0.03em;
   line-height: 0.95;
-  text-shadow: 0 0 26px #f4ede1;
+  text-shadow: 0 0 26px var(--paper);
 }
 .banner span {
   font-size: 21px;
   text-shadow:
-    0 0 12px #f4ede1,
-    0 0 4px #f4ede1;
+    0 0 12px var(--paper),
+    0 0 4px var(--paper);
 }
 .lack {
   position: absolute;
@@ -1671,7 +1743,7 @@ input[role='switch']:checked {
   padding: 7px 14px 11px;
   border-radius: 5px;
   background: #1b1d22e6;
-  color: var(--paper);
+  color: var(--bone);
   white-space: nowrap;
   overflow: hidden;
   opacity: 0;
@@ -1737,7 +1809,7 @@ input[role='switch']:checked {
   overflow: visible;
 }
 .emotes .slice {
-  fill: #f4ede1f0;
+  fill: rgb(var(--paper-rgb) / 0.94);
 }
 .emotes .figure {
   fill: var(--ink);
@@ -1777,7 +1849,7 @@ input[role='switch']:checked {
   gap: 2px;
   margin: 0;
   border-radius: 50%;
-  background: #f4ede1f0;
+  background: rgb(var(--paper-rgb) / 0.94);
   text-align: center;
 }
 .emotes p b {
@@ -1786,7 +1858,7 @@ input[role='switch']:checked {
 }
 .emotes p span {
   font-size: 13px;
-  color: #4a443c;
+  color: var(--soft);
 }
 .prompt {
   position: absolute;
@@ -1796,7 +1868,7 @@ input[role='switch']:checked {
   display: flex;
   gap: 8px;
   align-items: center;
-  background: #f4ede1d8;
+  background: rgb(var(--paper-rgb) / 0.85);
   border-radius: 5px;
   padding: 7px 13px 7px 8px;
   font-size: 16px;
@@ -1854,7 +1926,7 @@ input[role='switch']:checked {
   min-width: 92px;
   padding: 9px 10px;
   border-radius: 5px;
-  background: #f4ede1d8;
+  background: rgb(var(--paper-rgb) / 0.85);
 }
 .sides .pips i.on {
   background: var(--c);
@@ -1867,7 +1939,7 @@ input[role='switch']:checked {
   margin: 0;
   padding: 6px;
   list-style: none;
-  background: #f4ede1d8;
+  background: rgb(var(--paper-rgb) / 0.85);
   border-radius: 5px;
   font-size: 15px;
 }
@@ -1916,7 +1988,7 @@ input[role='switch']:checked {
   white-space: pre;
   padding: 2px 10px;
   border-radius: 4px;
-  background: #f4ede1d8;
+  background: rgb(var(--paper-rgb) / 0.85);
 }
 .clock.low:empty {
   display: none;
@@ -1941,7 +2013,7 @@ input[role='switch']:checked {
   min-width: 142px;
   padding: 7px 12px 11px;
   border-radius: 5px;
-  background: #f4ede1d8;
+  background: rgb(var(--paper-rgb) / 0.85);
   overflow: hidden;
 }
 .tally span {
@@ -1998,8 +2070,8 @@ input[role='switch']:checked {
   display: block;
   width: 13px;
   height: 15px;
-  fill: #fff;
-  stroke: #fff;
+  fill: var(--on-color);
+  stroke: var(--on-color);
   stroke-width: 1;
 }
 .spots .flag b {
@@ -2061,7 +2133,7 @@ input[role='switch']:checked {
 .spots span:not(:empty) {
   padding: 0 6px;
   border-radius: 3px;
-  background: #f4ede1d8;
+  background: rgb(var(--paper-rgb) / 0.85);
 }
 .feed {
   position: absolute;
@@ -2076,7 +2148,7 @@ input[role='switch']:checked {
   display: flex;
   gap: 8px;
   padding: 4px 10px;
-  background: #f4ede1d8;
+  background: rgb(var(--paper-rgb) / 0.85);
   border-radius: 4px;
   animation: fade 0.12s;
 }
@@ -2092,7 +2164,7 @@ input[role='switch']:checked {
   top: 0;
   padding: 1px 7px 4px;
   border-radius: 3px;
-  background: #f4ede1d0;
+  background: rgb(var(--paper-rgb) / 0.82);
   font-size: 14px;
   font-weight: 600;
   color: var(--c);
@@ -2122,13 +2194,13 @@ input[role='switch']:checked {
   opacity: 1;
 }
 #hud.scoped .clock {
-  color: var(--paper);
+  color: var(--bone);
 }
 #hud.deep:not(.scoped) :is(.score, .clock) {
   top: 14px;
   padding: 6px 14px;
   border-radius: 5px;
-  background: #f4ede1d8;
+  background: rgb(var(--paper-rgb) / 0.85);
 }
 #hud.deep:not(.scoped) .clock {
   top: 12px;
@@ -2143,7 +2215,7 @@ input[role='switch']:checked {
   padding: 12px 14px;
   border-radius: 5px;
   background: #14161aee;
-  color: var(--paper);
+  color: var(--bone);
   font-size: 14px;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
@@ -2209,22 +2281,28 @@ input[role='switch']:checked {
   --team2: #a72905;
   --team3: #057705;
 }
+:root.dark {
+  --team0: #efe8db;
+  --team1: #8ba6ff;
+  --team2: #ff7f86;
+  --team3: #49c05b;
+}
 .plays {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
 }
 .btn.dark {
-  background: var(--ink);
-  color: var(--paper);
+  background: var(--strong);
+  color: var(--strong-text);
   font-size: 20px;
   font-weight: 600;
 }
 .btn.dark:hover {
-  background: #33363e;
+  background: var(--strong-hover);
 }
 .btn.dark:active {
-  background: #000;
+  background: var(--strong-press);
 }
 .plays:has(.busy) .dark {
   opacity: 0.35;
@@ -2243,31 +2321,31 @@ input[role='switch']:checked {
   width: 100%;
   min-height: 42px;
   padding: 0 14px;
-  border: 2px solid #c7b698;
+  border: 2px solid var(--fill-press);
   border-radius: 5px;
-  background: #fffaf1;
+  background: var(--key);
   font-size: 17px;
   user-select: text;
 }
 .field input:hover,
 .code input:hover {
-  border-color: #a89a85;
+  border-color: var(--off);
 }
 .field input:focus,
 .code input:focus {
   outline: none;
-  border-color: var(--burnt);
+  border-color: var(--accent);
 }
 .field ::placeholder,
 .code ::placeholder {
-  color: #736a5d;
+  color: var(--faint);
   letter-spacing: 0;
 }
 .friends {
   display: grid;
   gap: 8px;
   padding-top: 20px;
-  border-top: 1px solid #1b1d2222;
+  border-top: 1px solid rgb(var(--ink-rgb) / 0.13);
 }
 .friends h3 {
   margin: 0 0 4px;
@@ -2288,7 +2366,7 @@ input[role='switch']:checked {
   font-weight: 600;
 }
 .btn.asked:hover {
-  background: #bd540f;
+  background: var(--burnt-hover);
 }
 .btn.main.wait i {
   width: 40%;
@@ -2333,7 +2411,7 @@ input[role='switch']:checked {
 .who small {
   font-size: 15px;
   font-weight: 400;
-  color: #5a5348;
+  color: var(--soft);
 }
 .who li.away span {
   opacity: 0.55;
@@ -2341,7 +2419,7 @@ input[role='switch']:checked {
 .who > p {
   margin: 10px 0 0;
   font-size: 15px;
-  color: #5a5348;
+  color: var(--soft);
 }
 .squad {
   padding: 8px 0 8px 14px;
@@ -2383,7 +2461,7 @@ input[role='switch']:checked {
 }
 .match small {
   font-size: 15px;
-  color: #5a5348;
+  color: var(--soft);
 }
 .side .btn.match {
   display: flex;
@@ -2394,18 +2472,18 @@ input[role='switch']:checked {
   padding: 8px 14px;
   text-align: left;
 }
-.waiting {
+p.waiting {
   display: grid;
   place-items: center;
   min-height: 62px;
   margin: 0;
   border-radius: 5px;
-  background: #e8dcc9;
+  background: var(--tile);
   font-size: 18px;
   font-variant-numeric: tabular-nums;
 }
-.waiting.work {
-  background: linear-gradient(90deg, #e8dcc9 30%, #d9c9ae 50%, #e8dcc9 70%) 0 0 / 300% 100%;
+p.waiting.work {
+  background: linear-gradient(90deg, var(--tile) 30%, var(--tile-hover) 50%, var(--tile) 70%) 0 0 / 300% 100%;
   animation: shimmer 1.4s linear infinite;
 }
 @keyframes shimmer {
@@ -2430,7 +2508,7 @@ input[role='switch']:checked {
   animation: fade 0.15s;
 }
 @media (max-height: 824px) {
-  .waiting {
+  p.waiting {
     min-height: 54px;
   }
   .side.room h2 {
@@ -2441,13 +2519,13 @@ input[role='switch']:checked {
   .friends {
     padding-top: 12px;
   }
-  .waiting {
+  p.waiting {
     min-height: 46px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .btn.main.wait i,
-  .waiting.work {
+  p.waiting.work {
     animation: none;
   }
 }
@@ -2460,15 +2538,15 @@ input[role='switch']:checked {
   min-height: 22px;
   margin: 2px 0 0;
   font-size: 15px;
-  color: #5a5348;
+  color: var(--soft);
 }
 .mic-state.warn {
-  color: #a01c08;
+  color: var(--bad);
 }
 .people {
   margin-top: 14px;
   padding-top: 18px;
-  border-top: 1px solid #d5c6ae;
+  border-top: 1px solid var(--fill-hover);
 }
 .people h3 {
   margin: 0 0 8px;
@@ -2476,7 +2554,7 @@ input[role='switch']:checked {
 }
 .people > p {
   margin: 0;
-  color: #5a5348;
+  color: var(--soft);
 }
 .people ul {
   display: grid;
@@ -2522,7 +2600,7 @@ input[role='switch']:checked {
   margin: 0;
   padding: 5px 11px 5px 8px;
   border-radius: 4px;
-  background: rgb(244 237 225 / 0.9);
+  background: rgb(var(--paper-rgb) / 0.9);
   color: var(--ink);
   font-size: 15px;
 }
@@ -2562,8 +2640,8 @@ input[role='switch']:checked {
 .feed .headshot {
   width: 15px;
   height: 15px;
-  fill: #a01c08;
-  stroke: #a01c08;
+  fill: var(--bad);
+  stroke: var(--bad);
   stroke-width: 1.8;
 }
 .feed em {
@@ -2579,10 +2657,10 @@ input[role='switch']:checked {
   height: 12px;
 }
 .feed em.hot {
-  color: var(--burnt);
+  color: var(--accent);
 }
 .feed em.hot svg {
-  fill: var(--burnt);
+  fill: var(--accent);
 }
 .badge {
   width: 40px;
@@ -2649,7 +2727,7 @@ input[role='switch']:checked {
 .earned span {
   padding: 1px 8px 2px;
   border-radius: 3px;
-  background: #f4ede1e0;
+  background: rgb(var(--paper-rgb) / 0.88);
   font-size: 14px;
   font-weight: 600;
   white-space: nowrap;
@@ -2729,7 +2807,7 @@ input[role='switch']:checked {
 }
 .badges.named small {
   display: block;
-  color: #5a5348;
+  color: var(--soft);
   font-size: 14px;
 }
 .badges.named li > b {
@@ -2766,13 +2844,13 @@ body:has(#overlay .sheet) .full {
   display: none !important;
 }
 .btn:disabled {
-  background: #e2d5c1;
-  color: #8d8271;
+  background: var(--fill);
+  color: var(--faint);
   cursor: default;
 }
 body.pad :is(button, input[type='range'], input[role='switch']):focus,
 body.pad :is(.games, .seg) input:focus + span {
-  outline: 3px solid var(--burnt);
+  outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
 .intro {
@@ -2783,7 +2861,7 @@ body.pad :is(.games, .seg) input:focus + span {
   margin: 0 -14px;
   padding: 12px 14px;
   border-radius: 5px;
-  background: #f6d9bd;
+  background: var(--note);
 }
 .intro b {
   font-size: 18px;
@@ -2803,7 +2881,7 @@ body.pad :is(.games, .seg) input:focus + span {
   background: none;
 }
 .intro .btn.quiet:hover {
-  background: #e9bf96;
+  background: var(--note-btn);
 }
 .lesson {
   position: absolute;
@@ -2812,7 +2890,7 @@ body.pad :is(.games, .seg) input:focus + span {
   width: min(360px, calc(100% - 48px));
   padding: 16px 18px 14px;
   border-radius: 5px;
-  background: #f4ede1f0;
+  background: rgb(var(--paper-rgb) / 0.94);
 }
 .lesson.fresh {
   animation: lesson-in 0.25s cubic-bezier(0.2, 0.8, 0.3, 1);
@@ -2826,7 +2904,7 @@ body.pad :is(.games, .seg) input:focus + span {
 .lesson small {
   display: block;
   font-size: 14px;
-  color: #5a5348;
+  color: var(--soft);
 }
 .lesson b {
   display: block;
@@ -2855,20 +2933,20 @@ body.pad :is(.games, .seg) input:focus + span {
 .lesson div {
   height: 4px;
   border-radius: 2px;
-  background: #1b1d2226;
+  background: rgb(var(--ink-rgb) / 0.15);
   overflow: hidden;
 }
 .lesson i {
   display: block;
   height: 100%;
-  background: var(--burnt);
+  background: var(--accent);
   transform-origin: 0 0;
 }
 .lesson .pass {
   margin: 10px 0 0;
   font-size: 14px;
   line-height: 1.3;
-  color: #5a5348;
+  color: var(--soft);
 }
 #hud.scoped .lesson {
   opacity: 0;
@@ -2885,7 +2963,7 @@ body.pad :is(.games, .seg) input:focus + span {
   position: relative;
 }
 .sight > div {
-  background: #e9dfd0;
+  background: var(--chalk);
 }
 .sight > div:nth-child(2) {
   background: #a89a85;
@@ -2905,7 +2983,7 @@ body.pad :is(.games, .seg) input:focus + span {
   margin: 18px 0 8px;
   font-size: 15px;
   font-weight: 400;
-  color: #5a5348;
+  color: var(--soft);
 }
 .pads p {
   margin: 0;

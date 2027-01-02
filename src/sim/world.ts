@@ -25,11 +25,13 @@ import {
   DT,
   FFA,
   FLAG,
+  FOG,
   HEADSHOT,
   HEAT,
   LEAD,
   MELEE,
   MOVE,
+  NIGHT,
   PATCH,
   ROUND,
   THIN,
@@ -288,6 +290,10 @@ export interface WorldOptions {
   lives?: number;
   /** Seconds the point stays in one place. */
   stay?: number;
+  /** Nobody sees further than FOG allows, or what only the camera could. */
+  fog?: boolean;
+  /** It gets dark as the match goes on. */
+  nightfall?: boolean;
   arena?: Arena;
 }
 
@@ -343,6 +349,11 @@ export interface Online {
 export class World {
   online: Online | null = null;
   readonly rules: Rules;
+  readonly fog: boolean;
+  readonly nightfall: boolean;
+  /** How far the match has got as the sun has it, 0 to 1. Below 0 it has yet to be worked out. */
+  hour = -1;
+  private limit: number;
   readonly arena: Arena;
   players: Player[] = [];
   boxes: Box[];
@@ -410,6 +421,8 @@ export class World {
   constructor(seed = 1, o: WorldOptions = {}) {
     this.rand = rng(seed);
     this.rules = o.rules ?? 'rounds';
+    this.fog = !!o.fog;
+    this.nightfall = !!o.nightfall;
     this.arena = o.arena ?? FOUNDRY;
     this.ground = this.arena;
     this.boxes = liveBoxes(this.arena);
@@ -435,7 +448,7 @@ export class World {
         t: 0,
       }));
     this.respawn = o.respawn ?? FFA.respawn;
-    this.timeLeft = (o.time ?? FFA.time) || Infinity;
+    this.timeLeft = this.limit = (o.time ?? FFA.time) || Infinity;
     this.wins = Array(this.teams).fill(0);
     this.kills = Array(n).fill(0);
     this.deaths = Array(n).fill(0);
@@ -484,6 +497,83 @@ export class World {
   }
   enemies(p: Player) {
     return this.players.filter(q => q.team !== p.team);
+  }
+
+  /** How far the match has got, 0 to 1: by rounds won and played, or by the clock or the score. */
+  private get progress() {
+    if (!this.comesBack) {
+      const before = Math.max(1, this.winsNeeded - 1);
+      return Math.min(1, Math.max(...this.wins) / before / 2 + (this.round - 1) / before / 4);
+    }
+    return Math.min(
+      1,
+      Math.max(
+        this.limit < Infinity ? 1 - this.timeLeft / this.limit : 0,
+        Math.max(...this.points) / (this.target || Infinity),
+      ),
+    );
+  }
+  /** Moves the sun on. It never goes back, and never jumps, except to where it is when you come in. */
+  turn(dt: number) {
+    if (!this.nightfall || this.practice || this.phase === 'matchOver') return;
+    const to = this.progress;
+    this.hour = this.hour < 0 ? to : Math.max(this.hour, Math.min(to, this.hour + NIGHT.pace * dt));
+  }
+  /** How dark it is, from 0 by day to 1. */
+  get dark() {
+    const k = clamp((this.hour - NIGHT.from) / (NIGHT.full - NIGHT.from), 0, 1);
+    return this.nightfall ? k * k * (3 - 2 * k) : 0;
+  }
+  /** Whether people can be out of sight though nothing stands between. */
+  get dim() {
+    return this.fog || this.nightfall;
+  }
+
+  /** How far this player sees in the fog of war, and in the dark. */
+  sight(p: Player) {
+    return Math.min(this.fogSight(p), this.darkSight(p));
+  }
+  private fogSight(p: Player) {
+    return !this.fog ? Infinity : p.ads && p.weapon === 'sniper' ? FOG.scope : FOG.far;
+  }
+  private darkSight(p: Player) {
+    const k = this.dark;
+    if (!k) return Infinity;
+    return NIGHT.day * ((NIGHT.far * (p.ads && p.weapon === 'sniper' ? NIGHT.scope : 1)) / NIGHT.day) ** k;
+  }
+  /** Whether something hot, or a pile of lead, throws light on this player. */
+  lit(p: Player) {
+    const by = (at: V3) => dist(at, p.pos) < NIGHT.glow;
+    return (
+      this.pickups.some(q => q.pile >= 0 && by(q.pos)) ||
+      this.walls.some(
+        w =>
+          this.time - w.born < NIGHT.wall &&
+          by(v3(w.box.turn?.x ?? w.box.min.x, w.box.min.y, w.box.turn?.z ?? w.box.min.z)),
+      )
+    );
+  }
+  /** Whether `b` is near enough for `a` to make out, `more` metres allowed. What stands between them is another matter. */
+  reaches(a: Player, b: Player, more = 0) {
+    if (!this.dim || b.sinceShot < FOG.shown) return true;
+    const d = dist(a.pos, b.pos) - more;
+    // Light shows through the dark, but not through fog.
+    return d < this.sight(a) || (d < this.fogSight(a) && this.lit(b));
+  }
+  /**
+   * Whether any of these people can make this one out. Any part of them showing is enough. `then` is how things stood
+   * at another time, for replays.
+   */
+  spotted(eyes: Player[], q: Player, then: { boxes: Box[]; flags: Flag[] } = this) {
+    if (!this.dim || then.flags.some(f => f.by === q.id)) return true;
+    const parts = [headOf(q), chestOf(q), v3(q.pos.x, q.pos.y + 0.2, q.pos.z)];
+    return eyes.some(p => {
+      if (p.team === q.team) return true;
+      if (!this.reaches(p, q)) return false;
+      if (!this.fog) return true;
+      const eye = eyeOf(p);
+      return parts.some(at => !raycast(then.boxes, eye, norm(sub(at, eye)), dist(at, eye)));
+    });
   }
 
   /**
@@ -743,6 +833,7 @@ export class World {
   /** The parts of a step, for a server whose players' inputs arrive unevenly: `open`, any number of `act`, `close`. */
   open(dt = DT) {
     this.time += dt;
+    this.turn(dt);
     if (this.tiles && (this.practice || this.comesBack) && !isDeep(this.arena)) this.patch();
     if (this.practice) this.stepPractice(dt);
     else if (this.comesBack) this.stepOpen(dt);

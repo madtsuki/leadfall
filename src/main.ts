@@ -6,7 +6,8 @@ import { Controls } from './input';
 import { Rig } from './render/camera';
 import { Onlooker, toWatch } from './render/onlooker';
 import { Effects } from './render/effects';
-import { COLOR, Stage } from './render/scene';
+import { COLOR, dark, paint, paintPeople, RIVALS } from './render/palette';
+import { Stage } from './render/scene';
 import { Stickman } from './render/stickman';
 import { navFor } from './ai/nav';
 import { type Action, nameFor, readLayout } from './binds';
@@ -15,8 +16,8 @@ import { Voice } from './voice';
 import { cardOf, Perf } from './perf';
 import { load, type MatchMode } from './settings';
 import { tier } from './render/surface';
-import { type Arena, FOUNDRY, isDeep, raycast } from './sim/arena';
-import { DT, HEAT, LEAD, ROUND, type WeaponId, WEAPONS, ZONE } from './sim/config';
+import { type Arena, type Box, FOUNDRY, isDeep, raycast } from './sim/arena';
+import { DT, HEAT, LEAD, NIGHT, ROUND, type WeaponId, WEAPONS, ZONE } from './sim/config';
 import { addMatch, loadCareer, newStats } from './sim/stats';
 import { MAPS } from './sim/maps';
 import { generateSteps } from './sim/mapgen';
@@ -32,7 +33,7 @@ import { padMenu, padName } from './pad';
 import { reportCrashes } from './report';
 import { type Film, Tape } from './replay';
 import { cycle, ranDry } from './swap';
-import { emptyInput, type Ev, headOf, type Player, rayPlayer, World } from './sim/world';
+import { emptyInput, type Ev, eyeOf, headOf, type Player, rayPlayer, World } from './sim/world';
 import { fill, S } from './strings';
 
 type Mode = 'menu' | 'range' | MatchMode;
@@ -40,6 +41,7 @@ type Mode = 'menu' | 'range' | MatchMode;
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
 const overlay = document.querySelector<HTMLElement>('#overlay')!;
 
+const nightfall = matchMedia('(prefers-color-scheme: dark)');
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const store = (() => {
   try {
@@ -165,6 +167,7 @@ const save = () => {
   hud.setKeys(keyOf);
   perf.show(saved.perf);
   setQuality();
+  setTheme();
   try {
     store?.setItem('leadfall', JSON.stringify(saved));
   } catch {
@@ -272,29 +275,13 @@ let aim: V3 = { x: 0, y: 1, z: 0 };
 let shown: THREE.Vector3[] = [];
 let deadFor = 0;
 
-/**
- * Free-for-all rivals each get their own colour. Orange stays reserved for lead. These stand out equally against the
- * map, lit and shaded (within 6% in real matches), so no colour is a disguise. Change one and that has to be measured again.
- */
-const RIVALS = [
-  COLOR.foe,
-  COLOR.red,
-  COLOR.green,
-  0x6204a0,
-  0x07545b,
-  0x99036a,
-  0x6c5101,
-  0x0c339b,
-  0x623a5f,
-];
-const TEAMS = [COLOR.you, COLOR.foe, COLOR.red, COLOR.green];
 const css = (c: number) => `#${c.toString(16).padStart(6, '0')}`;
 const colorOf = (id: number) =>
   world.teamOf(id) === world.teamOf(0)
     ? COLOR.you
     : world.solo
       ? RIVALS[(id - 1) % RIVALS.length]
-      : TEAMS[world.teamOf(id)];
+      : [COLOR.you, COLOR.foe, COLOR.red, COLOR.green][world.teamOf(id)];
 
 const breathe = () => new Promise(r => setTimeout(r));
 /** Builds a map a candidate at a time, so the page keeps drawing. Null if it was called off. */
@@ -487,6 +474,9 @@ function enter(next: Mode, w: World, seats: Seated[]) {
         });
   film = null;
   hud.film(null);
+  mySight = new Sight();
+  told = false;
+  mySight.plain = world.players.map((_, i) => (i ? 0 : 1));
   seated(seats);
   paused = ended = false;
   acc = deadFor = 0;
@@ -520,6 +510,34 @@ function seated(seats: Seated[]) {
     color: css(colorOf(i)),
   }));
   dress();
+}
+/** Dims the page and the picture together, or brings them back. */
+function setTheme() {
+  const night = saved.theme === 'dark' || (saved.theme === 'auto' && nightfall.matches),
+    page = night || evening,
+    root = document.documentElement.classList;
+  if (night === dark && page === root.contains('dark')) return;
+  if (night !== dark) {
+    paint(night);
+    document.querySelector('meta[name=theme-color]')!.setAttribute('content', css(COLOR.sky));
+    stage.repaint();
+  }
+  paintPeople(page);
+  root.toggle('dark', page);
+  for (const list of [men, ghosts]) list.forEach((m, i) => m.paint(colorOf(i)));
+  if (!cast.length) return;
+  cast = cast.map((c, i) => ({ ...c, color: css(colorOf(i)) }));
+  hud.setCast(world, cast);
+  menus.voiceNews();
+  if (paused && !ended) menus.refresh(menuReport());
+}
+nightfall.addEventListener('change', setTheme);
+/** It has got dark in the match, so the interface and everyone in it turn light on dark, whatever the theme. */
+let evening = false;
+function setEvening(on: boolean) {
+  if (on === evening) return;
+  evening = on;
+  setTheme();
 }
 let looks: Seated['look'][] = [];
 /** Everyone's hat, on them and on their double in replays. */
@@ -620,6 +638,8 @@ function present(e: Ev) {
   const quiet = mode === 'menu';
   const near = (id: number): V3 | null => (id === 0 && !quiet ? null : world.players[id].pos);
   if ('p' in e && e.t !== 'death') {
+    // Heard but not seen: no dust, sparks or beads in the fog.
+    const clearly = shows(e.p);
     // Out of sight, nobody was told where they are.
     if (world.players[e.p].hidden && e.t !== 'wall' && e.t !== 'spawn' && e.t !== 'shot') return;
     const id = e.p,
@@ -679,19 +699,19 @@ function present(e: Ev) {
         break;
       case 'jump':
         man.jump();
-        fx.landing(p.pos, 0);
+        if (clearly) fx.landing(p.pos, 0);
         if (!quiet) sound.jump(at);
         break;
       case 'land': {
         const k = clamp((e.speed - 4) / 11, 0, 1);
         man.land(e.speed);
-        fx.landing(p.pos, k);
+        if (clearly) fx.landing(p.pos, k);
         if (mine) rig.land(e.speed);
         if (!quiet) sound.land(at, k);
         break;
       }
       case 'slide':
-        fx.landing(p.pos, 0.5);
+        if (clearly) fx.landing(p.pos, 0.5);
         if (!quiet) sound.slide(at);
         break;
       case 'mantle':
@@ -707,20 +727,21 @@ function present(e: Ev) {
         if (mine) sound.denied();
         break;
       case 'forged':
-        for (let i = 0; i < 18; i++) fx.ember(man.muzzle, 1.6);
+        for (let i = 0; i < 18 && clearly; i++) fx.ember(man.muzzle, 1.6);
         if (!quiet) sound.forged(at);
         break;
       case 'melt':
-        for (let i = 0; i < 14; i++) fx.ember(man.joints[8], 0.6);
+        for (let i = 0; i < 14 && clearly; i++) fx.ember(man.joints[8], 0.6);
         if (!quiet) sound.melt(at);
         break;
       case 'dig':
-        fx.fly(e.pos, () => men[id].joints[5], 0.045);
+        if (clearly) fx.fly(e.pos, () => men[id].joints[5], 0.045);
         if (!quiet) sound.bead(at, mine);
         if (mine) hud.gain(0);
         break;
       case 'pickup':
-        for (let i = 0; i < (e.value > 20 ? 6 : 1); i++) fx.fly(e.pos, () => men[id].joints[2], 0.06);
+        for (let i = 0; i < (e.value > 20 ? 6 : 1) && clearly; i++)
+          fx.fly(e.pos, () => men[id].joints[2], 0.06);
         if (mine) {
           sound.pickup(e.value);
           hud.gain(e.value);
@@ -921,8 +942,20 @@ function startFilm() {
   for (const m of ghosts) m.reset();
   hud.film(cast[by], keyOf('skip'));
   filmBy = by;
+  filmSight = new Sight();
 }
 let filmBy = 0;
+/** What could be hidden behind at that point of the replay. */
+function boxesThen(f: Film) {
+  const a = world.arena,
+    hp = f.tiles;
+  if (!groundThen || groundThen.arena !== a || groundThen.hp !== hp) {
+    const gone = new Set(hp && a.tiles ? a.tiles.filter((_, i) => !hp[i]) : []);
+    groundThen = { arena: a, hp, boxes: gone.size ? a.boxes.filter(b => !gone.has(b)) : a.boxes };
+  }
+  return [...groundThen.boxes, ...f.walls.map(w => w.box)];
+}
+let groundThen: { arena: World['arena']; hp: World['tiles']; boxes: Box[] } | null = null;
 function endFilm() {
   if (!film) return;
   film = null;
@@ -943,8 +976,22 @@ function showFilm(dt: number) {
     if (g.dead && p.alive) g.reset();
     if (g.dead) g.updateRagdoll(world.boxes, dt);
     else g.update(p, vec(p.pos), dt);
-    g.setOpacity((p.alive || g.dead) && !p.hidden ? 1 : 0);
   });
+  if (world.dim) {
+    const then = { boxes: boxesThen(f), flags: f.flags };
+    filmSight.update(cast, eye, eye.team, f.t, dt, then);
+    filmSight.settle(
+      eye,
+      cast.map(p => p.pos),
+      dt,
+    );
+  }
+  const clearly = (id: number) => !world.dim || filmSight.shows(id);
+  cast.forEach((p, i) =>
+    ghosts[i].setOpacity(
+      (p.alive || ghosts[i].dead) && !p.hidden ? (world.dim ? (filmSight.plain[i] ?? 1) : 1) : 0,
+    ),
+  );
   for (const e of events) {
     if (e.t === 'shot') {
       const look = SHOT_LOOK[e.weapon],
@@ -965,7 +1012,7 @@ function showFilm(dt: number) {
       sound.impact(e.pos, e.metal);
     } else if (e.t === 'hit') {
       ghosts[e.to].hit(e.dir, e.dmg);
-      fx.burst(e.pos, e.dir, colorOf(e.to), e.head ? 12 : 7, 3.4);
+      if (clearly(e.to)) fx.burst(e.pos, e.dir, colorOf(e.to), e.head ? 12 : 7, 3.4);
       if (e.from === filmBy) sound.hit(e.head, cast[e.to].hp / 100);
     } else if (e.t === 'death') {
       ghosts[e.p].die(vec(e.pos), vec(e.dir), e.force, DT);
@@ -973,7 +1020,7 @@ function showFilm(dt: number) {
         splash(e.pos);
         sound.quench(e.pos);
       } else {
-        fx.burst(e.pos, e.dir, colorOf(e.p), 26, 5.5);
+        if (clearly(e.p)) fx.burst(e.pos, e.dir, colorOf(e.p), 26, 5.5);
         sound.death(e.pos);
       }
     } else if (e.t === 'tile') {
@@ -981,8 +1028,9 @@ function showFilm(dt: number) {
       sound.tile(e.pos);
     } else if (e.t === 'jump') ghosts[e.p].jump();
     else if (e.t === 'land') ghosts[e.p].land(e.speed);
-    else if (e.t === 'slide') fx.landing(cast[e.p].pos, 0.5);
-    else if (e.t === 'wall') {
+    else if (e.t === 'slide') {
+      if (clearly(e.p)) fx.landing(cast[e.p].pos, 0.5);
+    } else if (e.t === 'wall') {
       fx.landing(e.pos, 0.7);
       sound.wall(e.pos);
     }
@@ -996,7 +1044,8 @@ function showFilm(dt: number) {
 function footstep(id: number, pos: V3, speed: number) {
   if (film) return;
   stepSide = !stepSide;
-  if (speed > 6.5) fx.puff({ x: pos.x, y: pos.y + 0.05, z: pos.z }, { x: 0, y: 0.25, z: 0 }, 0.035, 0.5);
+  if (speed > 6.5 && shows(id))
+    fx.puff({ x: pos.x, y: pos.y + 0.05, z: pos.z }, { x: 0, y: 0.25, z: 0 }, 0.035, 0.5);
   if (mode === 'menu') return;
   const crouched = world.players[id].crouching;
   if (!crouched || id === 0) sound.step(id === 0 ? null : pos, crouched ? speed * 0.4 : speed, stepSide);
@@ -1014,6 +1063,87 @@ function frame(now: number) {
   tick(Math.min(0.1, gap / 1000));
   perf.frame(gap, simMs, drawMs);
   tuneQuality(gap);
+}
+
+// ---- the fog of war: who you can make out, and from where
+
+/** What somebody, and their team, can make out. Yours is one, and the killer's in a replay another. */
+class Sight {
+  /** How plainly each player shows, 0 to 1. */
+  plain: number[] = [];
+  /** Until when they still do after stepping out of sight. */
+  private until: number[] = [];
+  private glance = 0;
+  private reach = 0;
+  private eye: V3 | null = null;
+
+  shows(id: number) {
+    return (this.plain[id] ?? 1) > 0.5;
+  }
+  update(
+    people: Player[],
+    me: Player,
+    team: number,
+    time: number,
+    dt: number,
+    then?: Parameters<World['spotted']>[2],
+  ) {
+    if ((this.glance -= dt) <= 0) {
+      this.glance = 1 / 30;
+      const eyes = people.filter(p => p.alive && p.team === team);
+      for (const q of people)
+        if (q.alive && !q.hidden && world.spotted(eyes, q, then)) this.until[q.id] = time + 0.25;
+    }
+    people.forEach((q, i) => {
+      const to = q === me || this.until[i] > time ? 1 : 0,
+        was = this.plain[i] ?? to;
+      // Whoever falls in sight stays in sight, and the other way round.
+      this.plain[i] = q.alive ? clamp(was + Math.sign(to - was) * dt * 9, 0, 1) : was;
+    });
+  }
+  /** Looks out from these eyes, where that body is drawn. */
+  settle(from: Player, feet: V3[], dt: number) {
+    const far = Math.min(NIGHT.day, world.sight(from)),
+      at = feet[from.id];
+    this.reach = this.reach ? lerp(this.reach, far, 1 - Math.exp(-dt * 10)) : far;
+    this.eye = { x: at.x, y: eyeOf(from).y - from.pos.y + at.y, z: at.z };
+    this.draw(feet, dt);
+  }
+  /** Lays the fog as last seen from there. */
+  draw(feet: V3[], dt: number) {
+    stage.setHour(Math.max(0, world.hour), world.dark, this.reach);
+    stage.mist.look(
+      !world.fog || !this.eye
+        ? null
+        : {
+            eye: this.eye,
+            far: this.reach,
+            seen: feet.filter((_, i) => this.plain[i] > 0.5),
+            time: performance.now() / 1000,
+          },
+      dt,
+    );
+  }
+}
+/** Whether you have been told that it is dark. */
+let told = false;
+let mySight = new Sight(),
+  filmSight = new Sight();
+const shows = (id: number) => !world.dim || mode === 'menu' || mySight.shows(id);
+function peer(dt: number) {
+  const me = world.players[0],
+    // Through your own eyes, or those of whoever you are watching. Until you are back, what you saw last stays.
+    from = me.alive ? me : watched >= 0 ? world.players[watched] : null;
+  if (!world.dim || mode === 'menu') {
+    stage.mist.look(null);
+    stage.setHour(0, 0, Infinity);
+    return;
+  }
+  mySight.update(world.players, me, (from ?? me).team, world.time, dt);
+  // A replay lays its own, from the killer's eyes.
+  if (film) return;
+  if (from) mySight.settle(from, shown, dt);
+  else mySight.draw(shown, dt);
 }
 
 /** Who is out of sight, online, and has to appear afresh. */
@@ -1140,7 +1270,16 @@ function tick(real: number) {
       hud.note(fill(S.backIn, { n: Math.max(1, Math.ceil(world.backIn(0))) }));
     men[0].setOpacity(1);
   }
-  world.players.forEach((p, i) => i && men[i].setOpacity(p.hidden ? 0 : p.alive && p.safe > 0 ? 0.55 : 1));
+  peer(dt);
+  world.players.forEach(
+    (p, i) =>
+      i &&
+      men[i].setOpacity(
+        p.hidden
+          ? 0
+          : (p.alive && p.safe > 0 ? 0.55 : 1) * (world.dim && mode !== 'menu' ? (mySight.plain[i] ?? 1) : 1),
+      ),
+  );
   const reel = film,
     eye = film ? showFilm(dt) : null;
   if (film) for (const m of men) m.setOpacity(0);
@@ -1171,8 +1310,16 @@ function tick(real: number) {
           tiles: reel.tiles,
         }
       : world,
+    cam.position,
     dt,
   );
+  fx.night = mode === 'menu' ? 0 : world.dark;
+  for (const list of [men, ghosts]) for (const m of list) m.night = fx.night;
+  setEvening(fx.night > 0.5);
+  if (mode !== 'menu' && !film && world.phase === 'live' && evening && !told) {
+    told = true;
+    hud.banner(S.nightTitle, S.nightNote, 2.4);
+  }
   stage.zone(world.zone && { at: world.zoneAt(), open: world.zone.open, color: zoneColor(), t: world.time });
   const actors = film && reel && world.flags.length ? reel.players() : null;
   stage.flags(
@@ -1338,7 +1485,8 @@ function tagged(cam: THREE.PerspectiveCamera): Tag[] {
     out: Tag[] = [];
   if (world.players.length === 2) return out;
   world.players.forEach((p, id) => {
-    if (!id || !p.alive || p.hidden || (p.team !== me.team && !(me.alive && id === aimedAt))) return;
+    if (!id || !p.alive || p.hidden || !shows(id) || (p.team !== me.team && !(me.alive && id === aimedAt)))
+      return;
     project.set(shown[id].x, shown[id].y + headOf(p).y - p.pos.y + 0.38, shown[id].z).project(cam);
     if (project.z > 1) return;
     out.push({
@@ -1366,7 +1514,7 @@ function updateAim(cam: THREE.PerspectiveCamera) {
   let t = wall ? wall.t : 80;
   aimedAt = -1;
   for (const q of world.enemies(me)) {
-    const body = q.alive && !q.hidden ? rayPlayer(from, look, q) : null;
+    const body = q.alive && !q.hidden && shows(q.id) ? rayPlayer(from, look, q) : null;
     if (body && body.t < t) {
       t = body.t;
       aimedAt = q.id;
@@ -1393,7 +1541,7 @@ let drip: number[] = [];
 function ambient(i: number, dt: number) {
   const p = world.players[i],
     man = men[i];
-  if (!p.alive || (drip[i] += dt) < 0.03) return;
+  if (!p.alive || !shows(i) || (drip[i] += dt) < 0.03) return;
   // Smoke off a barrel that is starting to spoil the aim.
   if (WEAPONS[p.weapon].heat && p.heat > HEAT.free && Math.random() < p.heat * 0.5)
     fx.puff(man.muzzle, { x: 0, y: 0.7, z: 0 }, 0.012 + p.heat * 0.014, 0.25);

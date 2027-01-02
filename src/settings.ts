@@ -26,6 +26,8 @@ export interface Settings {
   respawn: number; // seconds
   minutes: number; // 0 is no limit
   skill: keyof typeof SKILLS;
+  fog: 'off' | 'on'; // the fog of war
+  nightfall: 'off' | 'on'; // it gets dark as the match goes on
   sensitivity: number;
   aimSensitivity: number;
   invert: boolean;
@@ -42,6 +44,7 @@ export interface Settings {
   mic: 'hold' | 'always';
   voiceVolume: number;
   quality: 'auto' | 'high' | 'fast';
+  theme: 'light' | 'dark' | 'auto'; // auto goes by the device
   perf: boolean;
   hat: Hat;
   hatColor: HatColor;
@@ -71,7 +74,10 @@ export const CHOICES = {
   respawn: [3, 5, 8],
   minutes: [5, 10, 15, 0],
   skill: ['easy', 'normal', 'hard'],
+  fog: ['off', 'on'],
+  nightfall: ['off', 'on'],
   quality: ['auto', 'high', 'fast'],
+  theme: ['light', 'dark', 'auto'],
   mic: ['hold', 'always'],
   cross: ['full', 'lines', 'ring', 'dot'],
   crossColor: ['paper', 'green', 'cyan', 'yellow', 'pink'],
@@ -115,6 +121,8 @@ export function load(raw: string | null, calm: boolean): Settings {
     respawn: 5,
     minutes: 10,
     skill: 'normal',
+    fog: 'off',
+    nightfall: 'off',
     sensitivity: 1,
     aimSensitivity: 1,
     invert: false,
@@ -131,6 +139,7 @@ export function load(raw: string | null, calm: boolean): Settings {
     mic: 'hold',
     voiceVolume: 0.8,
     quality: 'auto',
+    theme: 'light',
     perf: false,
     hat: 'none',
     hatColor: 'red',
