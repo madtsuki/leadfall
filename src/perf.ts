@@ -1,5 +1,6 @@
 import type * as THREE from 'three';
-import { S } from './strings';
+import type { PerfView } from './settings';
+import { fill, S } from './strings';
 
 const N = 240;
 
@@ -32,9 +33,11 @@ export class Perf {
   private live: WebGLQuery | null = null;
   readonly card: string;
   readonly software: boolean;
-  on = false;
+  private view: PerfView = 'off';
   /** What the connection is like, when there is one. */
   network: (() => string | undefined) | null = null;
+  /** Milliseconds to the server and back, when there is one. */
+  ping: (() => number | undefined) | null = null;
   /** Set when timing should run even with the panel hidden (automatic quality needs it). */
   watch = false;
 
@@ -51,9 +54,11 @@ export class Perf {
     this.root.className = 'perf';
     this.root.hidden = true;
     const rows = ['fps', 'low', 'frame', 'cpu', 'gpu', 'input', 'draws', 'size', 'net'] as const;
-    this.root.innerHTML = `<canvas width="${N}" height="44"></canvas><dl>${rows.map(k => `<dt>${S.perfRows[k]}</dt><dd data-k="${k}"></dd>`).join('')}</dl><p class="card"></p><p class="verdict"></p>`;
+    this.root.innerHTML = `<p class="one-line"><b></b><span></span><span></span></p><div class="readings"><canvas width="${N}" height="44"></canvas><dl>${rows.map(k => `<dt>${S.perfRows[k]}</dt><dd data-k="${k}"></dd>`).join('')}</dl><p class="card"></p><p class="verdict"></p></div>`;
     this.root.querySelectorAll<HTMLElement>('dd').forEach(d => (this.cells[d.dataset.k!] = d));
     this.cells.verdict = this.root.querySelector('.verdict')!;
+    [this.cells.rate, this.cells.time, this.cells.ping] =
+      this.root.querySelectorAll<HTMLElement>('.one-line > *');
     this.root.querySelector('.card')!.textContent = this.card;
     this.g = this.root.querySelector('canvas')!.getContext('2d')!;
     host.append(this.root);
@@ -61,9 +66,17 @@ export class Perf {
       addEventListener(t, e => (this.lastInput ||= e.timeStamp), { capture: true, passive: true });
   }
 
-  show(on: boolean) {
-    this.on = on;
-    this.root.hidden = !on;
+  show(view: PerfView) {
+    if (view === this.view) return;
+    this.view = view;
+    this.root.hidden = view === 'off';
+    this.root.dataset.view = view;
+    this.paintT = 0;
+    // The graph stood still while it was out of sight.
+    if (view === 'full') for (let i = 0; i < N; i++) this.graph(this.frames[(this.at + i) % N]);
+  }
+  get on() {
+    return this.view !== 'off';
   }
   /** Milliseconds the graphics card spends on a frame, or -1 if it can't be measured here. */
   get gpuMs() {
@@ -126,12 +139,13 @@ export class Perf {
       this.lastInput = 0;
     }
     if (!this.on) return;
-    this.graph(gap);
+    if (this.view === 'full') this.graph(gap);
     if ((this.paintT -= gap) > 0) return;
     this.paintT = 250;
     const f = [...this.frames].filter(Boolean).sort((a, b) => a - b),
-      mean = f.reduce((a, b) => a + b, 0) / f.length,
-      worst = f.slice(-Math.max(1, Math.round(f.length / 100))),
+      mean = f.reduce((a, b) => a + b, 0) / f.length;
+    if (this.view === 'small') return this.brief(mean);
+    const worst = f.slice(-Math.max(1, Math.round(f.length / 100))),
       low = worst.reduce((a, b) => a + b, 0) / worst.length;
     const c = this.cells,
       gl = this.gl;
@@ -145,6 +159,14 @@ export class Perf {
     c.size.textContent = `${gl.drawingBufferWidth} x ${gl.drawingBufferHeight}`;
     c.net.textContent = this.network?.() ?? S.perfOffline;
     c.verdict.textContent = this.verdict(mean, low);
+  }
+
+  private brief(mean: number) {
+    const c = this.cells,
+      ping = this.ping?.();
+    c.rate.textContent = fill(S.perfBrief.rate, { n: (1000 / mean).toFixed(0) });
+    c.time.textContent = fill(S.perfBrief.time, { n: mean.toFixed(1) });
+    c.ping.textContent = ping === undefined ? '' : fill(S.perfBrief.ping, { n: Math.round(ping) });
   }
 
   private verdict(mean: number, low: number) {

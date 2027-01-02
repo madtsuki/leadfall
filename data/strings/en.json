@@ -109,7 +109,10 @@
   "q_high": "Sharp",
   "q_fast": "Fast",
   "perf": "Performance readout",
-  "perfNote": "Frame rate, delay and what is limiting it. F3 also shows it.",
+  "perfNote": "Condensed is one line. Expanded adds delay and what is limiting it. F3 switches between them.",
+  "perf_off": "Off",
+  "perf_small": "Condensed",
+  "perf_full": "Expanded",
   "groupMove": "Move",
   "groupFight": "Fight and lead",
   "groupGuns": "Guns",
@@ -203,6 +206,7 @@
     "size": "Picture",
     "net": "Network"
   },
+  "perfBrief": { "rate": "{n} fps", "time": "{n} ms", "ping": "ping {n} ms" },
   "perfNoGpu": "not measurable here",
   "perfOffline": "none, bots run here",
   "verdict": {
