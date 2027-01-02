@@ -244,8 +244,9 @@ export class Online {
       }
       case 'room':
         if (m.room) for (const p of m.room.players) p.name = cleanName(p.name);
+        // Gone, or back with the party: either way that match goes on without you.
+        if (!m.room || (this.room?.open && !m.room.open)) this.client = null;
         this.room = m.room;
-        if (!m.room) this.client = null;
         // The match you dropped out of fell through meanwhile. Had it ended, that would have been said first.
         if (this.resumed && this.client && !this.over && m.room?.phase === 'lobby') {
           this.client = null;

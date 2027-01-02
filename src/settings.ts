@@ -6,7 +6,7 @@ export type MatchMode = 'duel' | 'ffa' | 'teams';
 export interface Settings {
   name: string; // shown to others online, empty until chosen
   mode: MatchMode;
-  quick: MatchMode; // what Quick match looks for
+  quick: Game[]; // what Quick match may pick from, in the order of GAMES
   map: 'foundry' | 'anvil' | 'breakfloor' | 'new'; // for duels
   field: 'made' | 'breakfloor' | 'new'; // for everything else: the map made for that size, or a new one each time
   ffa: number; // players
@@ -55,7 +55,6 @@ export interface Settings {
 }
 export const CHOICES = {
   mode: ['duel', 'ffa', 'teams'],
-  quick: ['duel', 'ffa', 'teams'],
   map: ['foundry', 'anvil', 'breakfloor', 'new'],
   field: ['made', 'breakfloor', 'new'],
   ffa: [4, 6, 8, 10],
@@ -98,12 +97,19 @@ export const RANGES = {
   dumpShare: [10, 100],
 } as const;
 
+/** What people choose between: a mode and, for teams, what it is played for, as one thing. */
+export const GAMES = ['duel', 'ffa', ...CHOICES.goal] as const;
+export type Game = (typeof GAMES)[number];
+/** Only games there are, each once and always in the same order. */
+export const readGames = (from: unknown): Game[] =>
+  Array.isArray(from) ? GAMES.filter(g => from.includes(g)) : [];
+
 /** Anything missing, out of range or damaged falls back to its default. */
 export function load(raw: string | null, calm: boolean): Settings {
   const s: Settings = {
     name: '',
     mode: 'duel',
-    quick: 'ffa',
+    quick: [...GAMES],
     map: 'foundry',
     field: 'made',
     ffa: 6,
@@ -166,6 +172,8 @@ export function load(raw: string | null, calm: boolean): Settings {
   for (const k of ['invert', 'pistolWhenOut', 'perf', 'voice', 'taught'])
     if (typeof from[k] === 'boolean') out[k] = from[k];
   if (typeof from.name === 'string') s.name = from.name.slice(0, 16);
+  const quick = readGames(from.quick);
+  if (quick.length) s.quick = quick;
   s.binds = restore(from.binds);
   const t = from.toggles as Record<string, unknown> | undefined;
   for (const k of TOGGLES) s.toggles[k] = t?.[k] === true;

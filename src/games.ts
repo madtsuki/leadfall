@@ -1,10 +1,8 @@
 import { breaks, goalOf, mapOf, type MatchOptions, matchRules } from './net/protocol';
-import { CHOICES } from './settings';
+import { CHOICES, type Game } from './settings';
 import type { MapId } from './sim/maps';
 
-/** What people choose between: a mode and, for teams, what it is played for, as one thing. */
-export const GAMES = ['duel', 'ffa', ...CHOICES.goal] as const;
-export type Game = (typeof GAMES)[number];
+export { type Game, GAMES } from './settings';
 
 export const gameOf = (s: MatchOptions): Game => (s.mode === 'teams' ? (goalOf(s) as Game) : s.mode);
 
