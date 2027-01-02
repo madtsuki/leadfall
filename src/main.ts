@@ -17,10 +17,10 @@ import { type Action, nameFor, readLayout } from './binds';
 import { Menus, type Report } from './menu';
 import { Voice } from './voice';
 import { cardOf, Perf } from './perf';
-import { load, type MatchMode, PERF_VIEWS } from './settings';
+import { EXTRAS, load, type MatchMode, PERF_VIEWS } from './settings';
 import { tier } from './render/surface';
 import { type Arena, type Box, FOUNDRY, isDeep, raycast } from './sim/arena';
-import { DT, HEAT, NIGHT, ROUND, type WeaponId, WEAPONS, ZONE } from './sim/config';
+import { DT, HEAT, HZ, NIGHT, ROUND, type WeaponId, WEAPONS, ZONE } from './sim/config';
 import { addMatch, loadCareer, newStats } from './sim/stats';
 import { MAPS } from './sim/maps';
 import { generateSteps } from './sim/mapgen';
@@ -44,6 +44,7 @@ import {
   headOf,
   type Player,
   type Post,
+  type Zone,
   postName,
   rayPlayer,
   World,
@@ -376,7 +377,7 @@ let fresh: { key: string; arena: Arena; played: boolean } | null = null;
 let staged = matchOptions(saved),
   settled = false;
 /** Everything about a match that can be seen from outside. Changing how many kills win doesn't restart it. */
-const sight = (o: MatchOptions) => [gameOf(o), mapOf(o), lobbyKey(o), o.skill].join();
+const sight = (o: MatchOptions) => [gameOf(o), mapOf(o), lobbyKey(o), o.skill, o.alloys].join();
 let soon = 0,
   asked = 0; // goes up with every change of mind, so a map built for an earlier one is dropped
 
@@ -538,7 +539,12 @@ function enter(next: Mode, w: World, seats: Seated[]) {
     menus.close();
     capture();
   }
-  if (world.rules === 'rounds' && next !== 'menu') hud.banner(fill(S.round, { n: 1 }), roundNote(), 2.6);
+  // Dropped into a match that is on, or back in it: which round it is isn't known yet, so it says what is played.
+  const late = !!net && net.start.tick > ROUND.countdown * HZ;
+  if (world.rules === 'rounds' && next !== 'menu')
+    late
+      ? hud.banner(text(`game_${next === 'teams' ? 'rounds' : next}`), withRules(aimOf()), 2.6)
+      : hud.banner(fill(S.round, { n: 1 }), roundNote(), 2.6);
   if (world.comesBack) hud.banner(text(`game_${world.rules}`), withRules(aimOf()), 2.6);
   if (next === 'range') hud.banner(S.range, S.rangeNote, 2.2);
   layout();
@@ -547,7 +553,7 @@ function enter(next: Mode, w: World, seats: Seated[]) {
 /** On a floor that breaks, the first round says so. */
 /** Names what is special about this match as it starts, since in public nobody here chose it. */
 const withRules = (note: string) =>
-  [world.fog && S.opt_fog, world.nightfall && S.opt_nightfall, note].filter(Boolean).join('. ');
+  [...EXTRAS.filter(e => world[e]).map(e => S[`opt_${e}`]), note].filter(Boolean).join('. ');
 const roundNote = () =>
   world.round > 1 ? S.forgeNow : withRules(isDeep(world.arena) ? S.floorNote : S.forgeNow);
 
@@ -1044,7 +1050,7 @@ function startFilm() {
   rig.snap();
   for (const m of ghosts) m.reset();
   // Online nobody is told how much lead the others have.
-  hud.film(cast[by], keyOf('skip'), !net, world.builds[by]);
+  hud.film(cast[by], keyOf('skip'), !net, film.builds[by]);
   filmBy = by;
   filmSight = new Sight();
 }
@@ -1057,7 +1063,7 @@ function boxesThen(f: Film) {
     const gone = new Set(hp && a.tiles ? a.tiles.filter((_, i) => !hp[i]) : []);
     groundThen = { arena: a, hp, boxes: gone.size ? a.boxes.filter(b => !gone.has(b)) : a.boxes };
   }
-  return [...groundThen.boxes, ...f.walls.map(w => w.box)];
+  return [...groundThen.boxes, ...f.scene(world, []).walls.map(w => w.box)];
 }
 let groundThen: { arena: World['arena']; hp: World['tiles']; boxes: Box[] } | null = null;
 function endFilm() {
@@ -1082,12 +1088,13 @@ function showFilm(dt: number) {
     else g.update(p, vec(p.pos), dt);
   });
   if (world.dim) {
-    const then = { boxes: boxesThen(f), flags: f.flags };
+    const then = f.scene(world, boxesThen(f));
     filmSight.update(cast, eye, eye.team, f.t, dt, then);
     filmSight.settle(
       eye,
       cast.map(p => p.pos),
       dt,
+      then,
     );
   }
   const clearly = (id: number) => !world.dim || filmSight.shows(id);
@@ -1192,6 +1199,8 @@ function gameState() {
     { frame, worst, cpu, gpu } = perf.lately;
   return {
     mode,
+    game: world.rules,
+    extras: EXTRAS.filter(e => world[e]).join(', ') || 'none',
     map: placeName(),
     online: !!net || !!online.room,
     round: world.round,
@@ -1224,19 +1233,11 @@ class Sight {
   shows(id: number) {
     return (this.plain[id] ?? 1) > 0.5;
   }
-  update(
-    people: Player[],
-    me: Player,
-    team: number,
-    time: number,
-    dt: number,
-    then?: Parameters<World['spotted']>[2],
-  ) {
+  update(people: Player[], me: Player, team: number, time: number, dt: number, w = world) {
     if ((this.glance -= dt) <= 0) {
       this.glance = 1 / 30;
       const eyes = people.filter(p => p.alive && p.team === team);
-      for (const q of people)
-        if (q.alive && !q.hidden && world.spotted(eyes, q, then)) this.until[q.id] = time + 0.25;
+      for (const q of people) if (q.alive && !q.hidden && w.spotted(eyes, q)) this.until[q.id] = time + 0.25;
     }
     people.forEach((q, i) => {
       const to = q === me || this.until[i] > time ? 1 : 0,
@@ -1246,16 +1247,16 @@ class Sight {
     });
   }
   /** Looks out from these eyes, where that body is drawn. */
-  settle(from: Player, feet: V3[], dt: number) {
-    const far = Math.min(NIGHT.day, world.sight(from)),
+  settle(from: Player, feet: V3[], dt: number, w = world) {
+    const far = Math.min(NIGHT.day, w.sight(from)),
       at = feet[from.id];
     this.reach = this.reach ? lerp(this.reach, far, 1 - Math.exp(-dt * 10)) : far;
     this.eye = { x: at.x, y: eyeOf(from).y - from.pos.y + at.y, z: at.z };
-    this.draw(feet, dt);
+    this.draw(feet, dt, w);
   }
   /** Lays the fog as last seen from there. */
-  draw(feet: V3[], dt: number) {
-    stage.setHour(Math.max(0, world.hour), world.dark, this.reach);
+  draw(feet: V3[], dt: number, w = world) {
+    stage.setHour(Math.max(0, w.hour), w.dark, this.reach);
     stage.mist.look(
       !world.fog || !this.eye
         ? null
@@ -1300,7 +1301,7 @@ let fallBack = false;
 
 function tick(real: number) {
   const t0 = performance.now();
-  controls.trades = world.alloys && mode !== 'menu' && !ended && world.phase !== 'matchOver';
+  controls.trades = world.trades && mode !== 'menu' && !ended;
   controls.smelt = world.players[0].smelt;
   if (!controls.trades) controls.shop = false;
   controls.poll(real, aimedAt >= 0);
@@ -1370,7 +1371,7 @@ function tick(real: number) {
     const man = men[i];
     if (p.hidden) return void (vanished[i] = true);
     man.dress(world.builds[i]);
-    ghosts[i]?.dress(world.builds[i]);
+    ghosts[i]?.dress((film ?? world).builds[i]);
     man.show(
       // The local body turns with the mouse at display rate, not at tick rate.
       i === 0 && mode !== 'menu'
@@ -1460,35 +1461,33 @@ function tick(real: number) {
         ? fill(S.wallLead, { n: world.wallCost(me) })
         : S.wallNoRoom;
 
-  stage.update(
-    film && reel
-      ? {
-          time: reel.t,
-          slugs: world.slugs.filter(s => s.born <= reel.t),
-          pickups: world.pickups.filter(q => q.born <= reel.t),
-          walls: reel.walls,
-          tiles: reel.tiles,
-        }
-      : world,
-    cam.position,
-    dt,
-  );
-  fx.night = mode === 'menu' ? 0 : world.dark;
+  // What is drawn: the match as it is, or as it was at this point of the replay.
+  const scene = film && reel ? reel.scene(world, world.boxes) : world;
+  stage.update(scene, cam.position, dt);
+  fx.night = mode === 'menu' ? 0 : scene.dark;
   for (const list of [men, ghosts]) for (const m of list) m.night = fx.night;
-  setEvening(fx.night > 0.5);
+  setEvening(mode !== 'menu' && world.dark > 0.5);
   if (mode !== 'menu' && !film && world.phase === 'live' && evening && !told) {
     told = true;
     hud.banner(S.nightTitle, S.nightNote, 2.4);
   }
   stage.zones(
-    world.zone
-      ? [{ at: world.zoneAt(), open: world.zone.open, color: zoneColor(), t: world.time, flash: flash(0) }]
-      : world.posts.map((q, i) => ({
-          flash: flash(i),
+    scene.zone
+      ? [
+          {
+            at: scene.zoneAt(),
+            open: scene.zone.open,
+            color: zoneColor(scene.zone),
+            t: scene.time,
+            flash: flash(0, scene.time),
+          },
+        ]
+      : scene.posts.map((q, i) => ({
+          flash: flash(i, scene.time),
           at: q.at,
           open: true,
           color: heldBy(q.team),
-          t: world.time,
+          t: scene.time,
           taking: q.contested
             ? { color: FOUGHT, k: q.k }
             : q.k > 0
@@ -1498,7 +1497,7 @@ function tick(real: number) {
   );
   const actors = film && reel && world.flags.length ? reel.players() : null;
   stage.flags(
-    (actors ? reel!.flags : world.flags).map((f, team) => {
+    scene.flags.map((f, team) => {
       const by = f.by < 0 ? null : (actors ?? world.players)[f.by];
       return {
         home: f.home,
@@ -1588,15 +1587,12 @@ const FOUGHT = 0xe8a020;
 const heldBy = (t: number) => (t < 0 ? 0xffffff : teamColor(t));
 const stoodOn = (at: V3) => world.players[0].alive && world.within(world.players[0], at);
 /** 1 as a point changes hands, gone within a second. */
-function flash(i: number) {
-  const past = world.time - (claims.get(i) ?? -9);
+function flash(i: number, at: number) {
+  const past = at - (claims.get(i) ?? -9);
   return past < 0 || past > 0.9 ? 0 : (1 - past / 0.9) ** 2;
 }
 /** White while nobody has it, gold while it is fought over, else the color of whoever holds it. */
-const zoneColor = () => {
-  const z = world.zone!;
-  return z.contested ? FOUGHT : heldBy(z.team);
-};
+const zoneColor = (z: Zone) => (z.contested ? FOUGHT : heldBy(z.team));
 /** Pixels from the place marked up to the middle of its mark. */
 const MARK_LIFT = 30;
 /** Where on screen to mark a place: over it, or at the nearest edge when it is out of the picture. */
@@ -1689,7 +1685,7 @@ function spots(cam: THREE.PerspectiveCamera): Spot[] {
     return {
       ...pin(cam, at, 2.6),
       next: k === 1 || !z.open,
-      color: k ? '#ffffff' : `#${zoneColor().toString(16).padStart(6, '0')}`,
+      color: k ? '#ffffff' : `#${zoneColor(z).toString(16).padStart(6, '0')}`,
       far: Math.max(0, Math.hypot(at.x - me.x, at.z - me.z) - ZONE.radius),
       t: z.t,
     };
@@ -1935,6 +1931,7 @@ function results(r: Report) {
   if (!net) return menus.ended(r);
   menus.over(r, {
     next: ending?.next ?? 0,
+    home: !!online.room?.home,
     room: !inPublic,
     go: () => toRoom(),
   });
@@ -2035,12 +2032,12 @@ const online = new Online({
     inPublic = !!r?.open;
     if (!r) return;
     if (net && was && !r.open) {
-      // Back with the party, whether you asked for it or its leader did.
+      // Back with the party: you or its leader asked for it, or a friend was waiting for your duel to end.
       ending = null;
       toMenu(r.options);
     }
     // During a match the room is out of sight. Results stay until you leave them or the next match starts.
-    if (net) return menus.nextIn(r.next);
+    if (net) return menus.nextIn(r.next, !!r.home);
     menus.room(r);
   },
   start(c, seats, options) {

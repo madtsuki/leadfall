@@ -47,7 +47,8 @@ describe('fog of war', () => {
   it('goes by what stood at the time, for a replay', () => {
     const w = pair(10, [floor, wall]),
       [a, b] = w.players;
-    expect(w.spotted([a], b, { boxes: [floor], flags: [] })).toBe(true);
+    const then = Object.create(w, { boxes: { value: [floor] } }) as World;
+    expect(then.spotted([a], b)).toBe(true);
     expect(w.spotted([a], b)).toBe(false);
   });
   it('reaches further down the scope of a sniper, and of nothing else', () => {

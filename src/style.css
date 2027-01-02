@@ -646,6 +646,8 @@ body:has(#overlay .side) #hud {
 }
 .stats {
   display: grid;
+  /* Wide tables scroll by themselves, not the whole sheet with them. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 26px;
   padding: 22px 28px 26px;
 }

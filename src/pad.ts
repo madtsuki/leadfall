@@ -1,4 +1,4 @@
-import type { Action } from './binds';
+import { type Action, ACTIONS } from './binds';
 
 /** Held down, this one opens the emotes. Tapped, it does what it says below. */
 export const PAD_EMOTE = 13;
@@ -42,6 +42,10 @@ export function padName(a: Action, id = ''): string {
   const n = a === 'skip' ? 3 : Number(Object.keys(PAD).find(k => PAD[+k] === a) ?? -1);
   return names[n] ?? '';
 }
+
+/** Everything a controller can do, in menu order. The stick that moves you counts once. */
+export const padActions = () =>
+  ACTIONS.filter(a => !['back', 'left', 'right'].includes(a) && padName(a) !== '');
 
 /** A stick's push: nothing in the middle, gentle at first, full at the edge. */
 export function push(x: number, y: number, dead = 0.14): [number, number] {

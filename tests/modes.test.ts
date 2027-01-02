@@ -105,6 +105,29 @@ describe('team kills', () => {
     idle(w);
     expect(w.events.filter(e => e.t === 'phase').at(-1)).toMatchObject({ phase: 'matchOver', winner: 1 });
   });
+  it('a team with no lives left can not win on the clock, however far ahead it was', () => {
+    const w = start({
+      rules: 'kills',
+      lives: 1,
+      target: 50,
+      time: 5,
+      players: 6,
+      teams: 3,
+      arena: generate(4, { players: 6, teams: 3 }),
+    });
+    w.points = [9, 2, 1];
+    for (const i of [0, 1]) down(w, i, 2);
+    wait(w, 5.5);
+    expect(w.events.filter(e => e.t === 'phase').at(-1)).toMatchObject({ phase: 'matchOver', winner: 1 });
+  });
+  it('limited lives bring the night as they run out', () => {
+    const w = start({ rules: 'kills', lives: 1, target: 50, time: 0, nightfall: true });
+    wait(w, 1);
+    expect(w.hour).toBeLessThan(0.01);
+    down(w, 0, 2);
+    wait(w, 12);
+    expect(w.hour).toBeCloseTo(0.5, 2);
+  });
 });
 
 describe('the point', () => {

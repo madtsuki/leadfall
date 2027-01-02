@@ -184,6 +184,8 @@ export interface RoomState {
   lead: boolean; // you lead the party you are in
   party: boolean; // you are in one, whichever room this is
   waits: boolean; // you follow your party into its match as soon as there is a place
+  /** A public duel is on, which nobody can follow into: whoever is in it comes back to the party afterwards. */
+  home?: boolean;
   next: number; // seconds until the next public match, or 0
 }
 export type Problem =

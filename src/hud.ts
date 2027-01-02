@@ -120,7 +120,7 @@ export class Hud {
         <div class="shield" aria-label="${S.shield}" hidden><i></i></div>
         <div class="hp" aria-label="${S.health}"><i class="ghost"></i><i class="fill"></i><b></b></div>
       </div>
-      <div class="film"><p><b></b><span></span><span class="kit"></span></p><p class="buy"><kbd></kbd><em>${S.alloysOut}</em></p><p><kbd></kbd><em>${S.replaySkip}</em></p></div>
+      <div class="film"><p><b></b><span></span><span class="kit"></span></p><p class="buy" hidden><kbd></kbd><em>${S.alloysOut}</em></p><p><kbd></kbd><em>${S.replaySkip}</em></p></div>
       <div class="slots">${WEAPON_ORDER.map(() => `<div class="slot"><b></b><span></span><em></em><i></i></div>`).join('')}</div>
       ${emoteWheel()}`;
     root.append(this.shop.root);
@@ -148,6 +148,7 @@ export class Hud {
       'banner',
       'prompt',
       'orerow',
+      'buy',
       'oregain',
       'shield',
       'watch',
@@ -362,12 +363,6 @@ export class Hud {
     if (n.textContent !== says) n.textContent = says;
     gain.textContent = `+${this.oreGot}`;
     gain.style.opacity = String(clamp(this.oreT * 2.5, 0, 1));
-    const ready = canBuy(w);
-    if (ready && !this.ready) this.readyT = 5;
-    this.ready = ready;
-    this.readyT -= dt;
-    e.orerow.classList.toggle('ready', ready);
-    this.root.querySelector<HTMLElement>('.film .buy')!.hidden = !ready || this.shop.open;
     if (w.builds[0] !== this.kit) {
       this.kit = w.builds[0];
       kit.innerHTML = buildIcons(this.kit);
@@ -721,6 +716,13 @@ export class Hud {
       if (who.shield > 0.5) e.hpn.textContent += ` + ${Math.ceil(who.shield)}`;
     }
     if (w.alloys) this.purse(w, dt);
+    // In every match, so that nothing of an earlier one with alloys stays up in one without.
+    const ready = canBuy(w);
+    if (ready && !this.ready) this.readyT = 5;
+    this.ready = ready;
+    this.readyT -= dt;
+    e.orerow.classList.toggle('ready', ready);
+    e.buy.hidden = !ready || this.shop.open;
 
     WEAPON_ORDER.forEach((id, i) => {
       const s = this.slots[i],
@@ -803,8 +805,7 @@ export class Hud {
     const heal = me.alive && !me.healing && !me.smelt && me.hp < 60 && me.lead >= 10,
       cover =
         me.alive && !me.healing && !me.smelt && most > 0 && me.hp >= 100 && me.shield < 1 && me.lead >= 20,
-      spend =
-        w.alloys && this.ready && !this.shop.open && w.phase !== 'over' && (w.instant(me) || this.readyT > 0);
+      spend = ready && !this.shop.open && w.phase !== 'over' && (w.instant(me) || this.readyT > 0);
     e.prompt.classList.toggle(
       'show',
       dig || heal || cover || spend || !!me.forge || me.smelt > 0 || !!this.plan,

@@ -1,5 +1,5 @@
 import { breaks, goalOf, mapOf, type MatchOptions, matchRules } from './net/protocol';
-import { CHOICES, type Game } from './settings';
+import { CHOICES, EXTRAS, type Game } from './settings';
 import type { MapId } from './sim/maps';
 
 export { type Game, GAMES } from './settings';
@@ -43,29 +43,27 @@ export function placeOf(s: MatchOptions): Place {
 
 /** The rules you can change for this game. What can't matter is left out. */
 export function dials(s: MatchOptions): (keyof MatchOptions & keyof typeof CHOICES)[] {
-  if (s.mode === 'duel') return ['rounds', 'fog', 'nightfall', 'alloys'];
-  if (breaks(s)) return ['teamRounds', 'fog', 'nightfall', 'alloys'];
-  if (s.mode === 'ffa') return ['kills', 'minutes', 'respawn', 'fog', 'nightfall', 'alloys'];
+  if (s.mode === 'duel') return ['rounds', ...EXTRAS];
+  if (breaks(s)) return ['teamRounds', ...EXTRAS];
+  if (s.mode === 'ffa') return ['kills', 'minutes', 'respawn', ...EXTRAS];
   switch (s.goal) {
     case 'rounds':
-      return ['teamRounds', 'fog', 'nightfall', 'alloys'];
+      return ['teamRounds', ...EXTRAS];
     // With one life nobody comes back. Last, so its leaving moves nothing.
     case 'kills':
       return [
         'teamKills',
         'teamMinutes',
-        'fog',
-        'nightfall',
-        'alloys',
+        ...EXTRAS,
         'lives',
         ...(s.lives === 1 ? [] : (['teamRespawn'] as const)),
       ];
     case 'point':
-      return ['teamPoints', 'stay', 'teamMinutes', 'teamRespawn', 'fog', 'nightfall', 'alloys'];
+      return ['teamPoints', 'stay', 'teamMinutes', 'teamRespawn', ...EXTRAS];
     case 'domination':
-      return ['teamHold', 'teamMinutes', 'teamRespawn', 'fog', 'nightfall', 'alloys'];
+      return ['teamHold', 'teamMinutes', 'teamRespawn', ...EXTRAS];
     case 'flag':
-      return ['teamFlags', 'teamMinutes', 'teamRespawn', 'fog', 'nightfall', 'alloys'];
+      return ['teamFlags', 'teamMinutes', 'teamRespawn', ...EXTRAS];
   }
 }
 
@@ -80,11 +78,22 @@ export function always(s: MatchOptions): string[] {
   if (g === 'point') out.push(s.teams > 2 ? 'pointMost' : 'pointAlone', 'pointNext');
   if (g === 'domination') out.push('postKept', 'postAlone', 'postScore');
   if (g === 'flag') out.push('flagHome', 'flagBack', 'flagSeen');
-  if (s.fog === 'on') out.push('fogScope', ...(s.mode === 'teams' ? ['fogTeam'] : []));
+  if (s.fog === 'on') out.push('fogScope');
   if (s.nightfall === 'on') out.push('nightClock', 'nightLight');
-  if (s.alloys === 'on') out.push('alloysOre', 'alloysKeep', 'alloysOne');
+  if (s.mode === 'teams' && (s.fog === 'on' || s.nightfall === 'on')) out.push('sightTeam');
+  if (s.alloys === 'on') {
+    out.push('alloysOre');
+    // What else pays, only where there is such a thing.
+    if (g === 'point') out.push('alloysPoint');
+    if (g === 'domination') out.push('alloysPosts');
+    if (g === 'flag') out.push('alloysFlags');
+    out.push('alloysKeep', 'alloysOne');
+  }
   return out;
 }
+
+/** Which rules are on top of the game. */
+export const extrasOf = (s: MatchOptions) => EXTRAS.filter(e => s[e] === 'on');
 
 /** What tells one lobby's built map from another's. */
 export const lobbyKey = (s: MatchOptions) => {
