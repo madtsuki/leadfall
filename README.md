@@ -28,6 +28,20 @@ static files with relative paths, so it works at the top of a site, in a folder,
 - **Link previews:** set the final address when building, such as `SITE_URL=https://example.com/leadfall/ npm run build`
   (PowerShell: `$env:SITE_URL='https://example.com/leadfall/'; npm run build`). Without it, shared links have no picture.
 
+### Releases
+
+Releases use [changesets](https://github.com/changesets/changesets) ([.changeset/README.md](.changeset/README.md)):
+
+1. Every change a player would notice adds a changeset: `npm run changeset`. Pull requests are checked for one.
+2. On main, the `version` workflow keeps a **Release** pull request open that bumps `package.json` and writes
+   `CHANGELOG.md`.
+3. Merging it tags `vX.Y.Z`, and the `release` workflow builds the game, checks that it serves, and creates the GitHub
+   release with `leadfall-web.zip`.
+
+Set the repository variables `VITE_SERVER_URL` and `SITE_URL` to build them into the released zip. Starting the
+`release` workflow by hand on a branch only builds and tests. Uploading to itch.io and deploying the match server are
+separate steps.
+
 ### The match server
 
 Sites like itch.io only host files, so online play needs one Node server running somewhere else:

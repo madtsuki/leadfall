@@ -4,3 +4,5 @@ release
 public
 trailer
 build
+CHANGELOG.md
+.changeset/*.md
