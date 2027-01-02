@@ -182,6 +182,8 @@ fieldset {
 .side form,
 .stack {
   display: grid;
+  /* No wider than the panel, however long a line inside is. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
 .side nav {
@@ -2461,6 +2463,124 @@ input[role='switch']:checked {
   to {
     transform: translateX(250%);
   }
+}
+/* The public games: tick as many as you like. */
+.sheet.small.fit {
+  width: min(600px, 100%);
+}
+.ticks {
+  display: grid;
+  gap: 16px;
+  padding: 20px 28px 26px;
+}
+.ticks .lead {
+  display: grid;
+  grid-template-columns: 1fr 96px;
+  align-items: center;
+  gap: 16px;
+}
+.ticks .lead p {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.35;
+  color: var(--soft);
+}
+.ticks .lead .btn {
+  min-height: 40px;
+  padding: 0 8px;
+  font-size: 16px;
+}
+.ticks fieldset {
+  display: grid;
+  gap: 6px;
+}
+.ticks label {
+  position: relative;
+  cursor: pointer;
+}
+.ticks input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.ticks label > span {
+  display: grid;
+  grid-template-columns: 22px 1fr;
+  align-items: center;
+  column-gap: 14px;
+  padding: 9px 14px 10px;
+  border-radius: 5px;
+  background: var(--tile);
+  line-height: 1.3;
+  transition: background 0.1s;
+}
+.ticks label:hover input:enabled + span {
+  background: var(--tile-hover);
+}
+.ticks i {
+  grid-row: span 2;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--soft);
+  border-radius: 4px;
+}
+.ticks b {
+  font-size: 17px;
+  font-weight: 600;
+}
+.ticks small {
+  font-size: 15px;
+  color: var(--soft);
+}
+.ticks input:checked + span i {
+  border-color: var(--chosen);
+  background: var(--chosen);
+}
+.ticks input:checked + span i::after {
+  content: '';
+  width: 5px;
+  height: 10px;
+  margin-top: -3px;
+  border: solid var(--paper);
+  border-width: 0 2.5px 2.5px 0;
+  transform: rotate(45deg);
+}
+.ticks input:focus-visible + span,
+body.pad .ticks input:focus + span {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+.ticks input:disabled {
+  cursor: default;
+}
+.ticks input:disabled + span {
+  background: none;
+}
+.ticks input:disabled + span :is(b, small) {
+  color: var(--faint);
+}
+.ticks input:disabled + span i {
+  border-color: var(--fill-press);
+}
+/* One line, however many games are ticked, so the button never grows. */
+.match:has(> span) > span {
+  min-width: 0;
+}
+.match small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.aim:disabled input {
+  cursor: default;
+}
+.aim:disabled input:checked + span {
+  background: var(--picked);
+  color: var(--ink);
 }
 .room h2 b {
   letter-spacing: 0.04em;

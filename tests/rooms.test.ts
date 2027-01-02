@@ -161,15 +161,15 @@ describe('rooms', () => {
   test('quick match puts people together, and goes on to another match by itself', async () => {
     const { person, pass, rooms, pool } = place(),
       a = person('A');
-    a.say({ t: 'quick', mode: 'duel' });
+    a.say({ t: 'quick', games: ['duel'] });
     await settle();
     pass(1, [a]);
     const b = person('B');
-    b.say({ t: 'quick', mode: 'duel' });
+    b.say({ t: 'quick', games: ['duel'] });
     expect(rooms.rooms.size).toBe(1);
     expect(b.last('start')).toBeTruthy();
     const c = person('C');
-    c.say({ t: 'quick', mode: 'duel' });
+    c.say({ t: 'quick', games: ['duel'] });
     await settle();
     expect(rooms.rooms.size).toBe(2);
     // End the first match by hand.
@@ -193,8 +193,8 @@ describe('rooms', () => {
     const { person, pass, pool } = place(),
       a = person('A'),
       b = person('B');
-    a.say({ t: 'quick', mode: 'duel' });
-    b.say({ t: 'quick', mode: 'duel' });
+    a.say({ t: 'quick', games: ['duel'] });
+    b.say({ t: 'quick', games: ['duel'] });
     await settle();
     pass(1, [a, b]);
     const number = a.last('start')!.start.match;
@@ -277,7 +277,7 @@ describe('rooms', () => {
     expect(b.last('problem')!.what).toBe('restarted');
     expect(b.shut).toBe(true);
     const c = person('C');
-    c.say({ t: 'quick', mode: 'duel' });
+    c.say({ t: 'quick', games: ['duel'] });
     expect(c.last('problem')!.what).toBe('restarting');
     expect(rooms.live).toBe(1);
     const g = [...pool.pit.matches.values()][0].host;

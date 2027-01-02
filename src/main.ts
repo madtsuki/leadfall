@@ -71,8 +71,8 @@ const menus = new Menus(overlay, saved, {
   resume: () => resume(),
   leave: () => goHome(),
   online: () => menus.online(),
-  quick: () => go(() => online.say({ t: 'quick', mode: saved.quick })),
-  create: () => go(() => online.say({ t: 'create', options: matchOptions(saved) })),
+  quick: () => go(() => online.say({ t: 'quick', games: saved.quick })),
+  create: () => go(() => online.say({ t: 'create', options: matchOptions(saved), games: saved.quick })),
   join: code => go(() => online.say({ t: 'join', code })),
   room: {
     options: o => {
@@ -81,8 +81,24 @@ const menus = new Menus(overlay, saved, {
       online.say({ t: 'options', options: o });
     },
     team: team => online.say({ t: 'team', team }),
+    aim: o => {
+      if (o.games?.length) {
+        saved.quick = o.games;
+        save();
+      }
+      online.say({ t: 'aim', ...o });
+    },
+    find: games => online.say({ t: 'quick', games }),
+    follow: () => online.say({ t: 'follow' }),
+    back: () => {
+      if (!online.say({ t: 'back' })) goHome();
+    },
     begin: () => online.say({ t: 'begin' }),
     leave: () => leaveRoom(),
+  },
+  party: () => {
+    const r = online.room;
+    return r?.open && r.party ? (r.lead ? 'lead' : 'mate') : null;
   },
   voice: {
     state: () => voice.mic,
@@ -1739,6 +1755,7 @@ function results(r: Report) {
   if (!net) return menus.ended(r);
   menus.over(r, {
     next: ending?.next ?? 0,
+    room: !inPublic,
     go: () => toRoom(),
   });
 }
@@ -1828,13 +1845,22 @@ let net: Client | null = null;
 /** What the server said about the end of the match, and whether you have seen it happen yet. */
 let ending: { winner: number; next: number; at: number } | null = null,
   overSeen = false;
+/** The room you were last told of is a public one. */
+let inPublic = false;
 const online = new Online({
   room(r) {
     chat();
     menus.voiceNews();
+    const was = inPublic;
+    inPublic = !!r?.open;
     if (!r) return;
+    if (net && was && !r.open) {
+      // Back with the party, whether you asked for it or its leader did.
+      ending = null;
+      toMenu(r.options);
+    }
     // During a match the room is out of sight. Results stay until you leave them or the next match starts.
-    if (net) return;
+    if (net) return menus.nextIn(r.next);
     menus.room(r);
   },
   start(c, seats, options) {
@@ -1906,7 +1932,8 @@ const online = new Online({
     menus.news('');
     const r = online.room;
     if (r && !net) return menus.room(r, p);
-    if (r && p === 'buildFailed') {
+    // Still in the room, which tries again by itself or has somebody who can.
+    if (r) {
       toMenu();
       return menus.room(r, p);
     }
