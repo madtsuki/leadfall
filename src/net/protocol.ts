@@ -6,7 +6,7 @@ import type { WorldOptions } from '../sim/world';
 import type { Start } from './host';
 
 /** Goes up whenever the game and the server would no longer understand each other. */
-export const VERSION = 16;
+export const VERSION = 17;
 /** Marks a packed message among the game's own. Matches are numbered 0 to 14, so no snapshot starts this way. */
 export const PACKED = 0xff;
 /** WebSocket connections each player uses, so a lost packet holds up only some of the traffic. */
@@ -40,6 +40,7 @@ const SHARED = [
   'skill',
   'fog',
   'nightfall',
+  'alloys',
 ] as const;
 /** The settings that decide what a match is like. */
 export type MatchOptions = Pick<Settings, (typeof SHARED)[number]>;
@@ -103,6 +104,7 @@ export function matchRules(s: MatchOptions): { players: number; teams: number; r
       stay: s.stay,
       fog: s.fog === 'on',
       nightfall: s.nightfall === 'on',
+      alloys: s.alloys === 'on',
     },
   };
 }

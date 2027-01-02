@@ -62,7 +62,7 @@ describe('nightfall', () => {
       ...mk('wall', 0, 0, -51, 2, 1.9, 0.3),
       turn: { x: 0, z: -51, hx: 1, hz: 0.15, s: 0, c: 1 },
     };
-    w.walls = [{ id: 9, owner: 1, box, hp: LEAD.wallHp, yaw: 0, born: 0, mined: 0 }];
+    w.walls = [{ id: 9, owner: 1, box, hp: LEAD.wallHp, full: LEAD.wallHp, yaw: 0, born: 0, mined: 0 }];
     expect(w.lit(me)).toBe(true);
     w.time = NIGHT.wall + 0.1;
     expect(w.lit(me)).toBe(false);

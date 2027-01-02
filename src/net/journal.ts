@@ -1,5 +1,6 @@
 import { type Cause, WEAPON_ORDER, type WeaponId } from '../sim/config';
 import type { V3 } from '../sim/math';
+import { type Alloy, ALLOYS } from '../sim/alloys';
 import { BADGES, packBadges, unpackBadges } from '../sim/badges';
 import type { Finish, FlagDid, Phase } from '../sim/world';
 import type { Reader, Writer } from './bits';
@@ -26,14 +27,26 @@ export const SMALL = [
 export type Entry = { tick: number } & (
   | { t: 'volley'; p: number; weapon: WeaponId; seq: number; ends: End[] }
   | { t: 'swing'; p: number; seq: number; hit: boolean; on: { pos: V3; normal: V3; metal: boolean } | null }
-  | { t: 'hit'; from: number; to: number; dmg: number; head: boolean; pos: V3; dir: V3; seq: number }
+  | {
+      t: 'hit';
+      from: number;
+      to: number;
+      dmg: number;
+      head: boolean;
+      pos: V3;
+      dir: V3;
+      clang: boolean;
+      seq: number;
+    }
   | ({ t: 'death'; p: number; by: number; pos: V3; dir: V3; force: number } & Finish)
   | { t: (typeof SMALL)[number]; p: number }
   | { t: 'land'; p: number; speed: number }
   | { t: 'forged'; p: number; weapon: WeaponId }
   | { t: 'dig'; p: number; pos: V3 }
   | { t: 'pickup'; p: number; pos: V3; value: number }
-  | { t: 'wall'; p: number; id: number; pos: V3; yaw: number }
+  | { t: 'alloy'; p: number; alloy: Alloy; tier: number }
+  | { t: 'smelt'; p: number }
+  | { t: 'wall'; p: number; id: number; pos: V3; yaw: number; full: number }
   | { t: 'wallGone'; id: number; pos: V3; yaw: number; mined: boolean }
   | { t: 'wallState'; id: number; hp: number; mined: number }
   | { t: 'slugsGone'; ids: number[] }
@@ -72,6 +85,8 @@ const KINDS = [
   'swing',
   'flag',
   'post',
+  'alloy',
+  'smelt',
 ] as const;
 const CAUSES: Cause[] = [...WEAPON_ORDER, 'melee'];
 const DID = ['open', 'held', 'contested'] as const,
@@ -176,6 +191,7 @@ export function codec(half: number) {
           .u(Math.min(1023, Math.round(e.dmg * 4)), 10)
           .u(e.seq & 0xffff, 16);
         w.flag(e.head);
+        w.flag(e.clang);
         pos(w, e.pos);
         dir(w, e.dir);
         break;
@@ -198,6 +214,12 @@ export function codec(half: number) {
         w.u(e.p, 5);
         gun(w, e.weapon);
         break;
+      case 'alloy':
+        w.u(e.p, 5).u(ALLOYS.indexOf(e.alloy), 3).u(e.tier, 2);
+        break;
+      case 'smelt':
+        w.u(e.p, 5);
+        break;
       case 'dig':
         w.u(e.p, 5);
         pos(w, e.pos);
@@ -207,7 +229,7 @@ export function codec(half: number) {
         pos(w, e.pos);
         break;
       case 'wall':
-        w.u(e.p, 5).u(e.id, 32);
+        w.u(e.p, 5).u(e.id, 32).u(e.full, 8);
         for (const v of [e.pos.x, e.pos.y, e.pos.z, e.yaw]) f64(w, v);
         break;
       case 'wallGone':
@@ -300,8 +322,9 @@ export function codec(half: number) {
           to = r.u(5),
           dmg = r.u(10) / 4,
           seq = r.u(16),
-          head = r.flag();
-        return { tick, t: 'hit', from, to, dmg, seq, head, pos: rpos(r), dir: rdir(r) };
+          head = r.flag(),
+          clang = r.flag();
+        return { tick, t: 'hit', from, to, dmg, seq, head, clang, pos: rpos(r), dir: rdir(r) };
       }
       case 'death': {
         const p = r.u(5),
@@ -335,6 +358,10 @@ export function codec(half: number) {
         return { tick, t: 'land', p: r.u(5), speed: uq(r, 0, 32, 6) };
       case 'forged':
         return { tick, t: 'forged', p: r.u(5), weapon: rgun(r) };
+      case 'alloy':
+        return { tick, t: 'alloy', p: r.u(5), alloy: ALLOYS[r.u(3)] ?? ALLOYS[0], tier: r.u(2) };
+      case 'smelt':
+        return { tick, t: 'smelt', p: r.u(5) };
       case 'dig':
         return { tick, t: 'dig', p: r.u(5), pos: rpos(r) };
       case 'pickup': {
@@ -344,8 +371,9 @@ export function codec(half: number) {
       }
       case 'wall': {
         const p = r.u(5),
-          id = r.u(32);
-        return { tick, t: 'wall', p, id, pos: { x: rf64(r), y: rf64(r), z: rf64(r) }, yaw: rf64(r) };
+          id = r.u(32),
+          full = r.u(8);
+        return { tick, t: 'wall', p, id, full, pos: { x: rf64(r), y: rf64(r), z: rf64(r) }, yaw: rf64(r) };
       }
       case 'wallGone': {
         const id = r.u(32),

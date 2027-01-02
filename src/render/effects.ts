@@ -264,6 +264,19 @@ export class Effects {
     );
   }
 
+  /** A cold glint: silver, glass. */
+  glint(p: V3, color: number, up = 0.4) {
+    this.mote(
+      {
+        x: p.x + (Math.random() - 0.5) * 0.24,
+        y: p.y + (Math.random() - 0.5) * 0.2,
+        z: p.z + (Math.random() - 0.5) * 0.24,
+      },
+      { x: (Math.random() - 0.5) * 0.5, y: up * (0.4 + Math.random()), z: (Math.random() - 0.5) * 0.5 },
+      { a: color, b: color, size: 0.016 + Math.random() * 0.014, max: 0.3 + Math.random() * 0.3, g: 0 },
+    );
+  }
+
   /** A bead of lead that arcs to wherever `to` is by the time it lands. */
   fly(from: V3, to: () => THREE.Vector3, size = 0.05) {
     const a = new THREE.Vector3(from.x, from.y, from.z),

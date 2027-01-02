@@ -25,8 +25,10 @@ const WHEN = 0,
   HEAT = 12,
   HANDS = 13,
   CLIMB = 14,
-  LEDGE = 15;
-export const POSE = 16;
+  LEDGE = 15,
+  /** What alloys do to them: see `extra`. */
+  EXTRA = 16;
+export const POSE = 17;
 const FLAG = {
   alive: 1,
   low: 2,
@@ -63,6 +65,15 @@ export function maskPose(out: Int32Array, from: Int32Array, i: number) {
   out[o + FLAGS] = (from[o + FLAGS] & FLAG.alive) | FLAG.hidden;
 }
 
+/** See-through, shielded, busy with an alloy, rushing, firing for free, and whether a headshot would be stopped. */
+const extra = (p: Player) =>
+  Math.round(p.veil * 15) |
+  (clampQ(Math.ceil(p.shield), 63) << 4) |
+  (p.smelt ? 1024 : 0) |
+  (p.rush > 0 ? 2048 : 0) |
+  (p.stoke > 0 ? 4096 : 0) |
+  (p.helm ? 8192 : 0);
+
 const span = (half: number) => half + 2;
 const clampQ = (v: number, top: number) => Math.min(top, Math.max(0, Math.round(v)));
 
@@ -97,6 +108,7 @@ export function writePose(out: Int32Array, i: number, p: Player, half: number, l
     (p.emote << 5);
   out[o + CLIMB] = p.mantle ? Math.round(p.mantle.t * 31) : 0;
   out[o + LEDGE] = p.mantle ? clampQ((p.mantle.to.y + Y_LOW) * Y_STEP, 16383) : 0;
+  out[o + EXTRA] = extra(p);
 }
 
 /** Where a pose would be by now had it kept going: only the difference from that is sent. */
@@ -124,12 +136,13 @@ export function writeOne(w: Writer, a: Int32Array, b: Int32Array, i: number, gon
       w.s(d >= YAWS / 2 ? d - YAWS : d, 4).s(b[o + PITCH] - a[o + PITCH], 3);
     }
     if (w.flag(!same(WHEN))) w.s(b[o + WHEN] - a[o + WHEN], 2);
-    if (w.flag(!(same(LIFE) && same(FLAGS) && same(HP) && same(HEAT) && same(HANDS)))) {
+    if (w.flag(!(same(LIFE) && same(FLAGS) && same(HP) && same(HEAT) && same(HANDS) && same(EXTRA)))) {
       if (w.flag(!same(LIFE))) w.u(b[o + LIFE], 8);
       if (w.flag(!same(FLAGS))) w.u(b[o + FLAGS], 12);
       if (w.flag(!same(HP))) w.u(b[o + HP], 7);
       if (w.flag(!same(HEAT))) w.u(b[o + HEAT], 4);
       if (w.flag(!same(HANDS))) w.u(b[o + HANDS], 9);
+      if (w.flag(!same(EXTRA))) w.u(b[o + EXTRA], 14);
     }
     if (w.flag(!same(CLIMB) || !same(LEDGE))) w.u(b[o + CLIMB], 5).u(b[o + LEDGE], 14);
   }
@@ -164,6 +177,7 @@ export function readPoses(r: Reader, base: Frame | null, n: number, players: num
       if (r.flag()) b[o + HP] = r.u(7);
       if (r.flag()) b[o + HEAT] = r.u(4);
       if (r.flag()) b[o + HANDS] = r.u(9);
+      if (r.flag()) b[o + EXTRA] = r.u(14);
     }
     if (r.flag()) {
       b[o + CLIMB] = r.u(5);
@@ -220,6 +234,12 @@ export interface Pose {
   emote: number;
   climb: number;
   ledge: number;
+  veil: number;
+  shield: number;
+  smelt: boolean;
+  rush: boolean;
+  stoke: boolean;
+  helm: boolean;
 }
 export const has = (p: Pose, f: keyof typeof FLAG) => (p.flags & FLAG[f]) !== 0;
 export const whenOf = (f: Frame, id: number) => f.n * STEP + f.poses[id * POSE + WHEN];
@@ -251,6 +271,12 @@ function unpack(f: Frame, id: number, half: number): Pose {
     emote: hands >> 5,
     climb: q[o + CLIMB] / 31,
     ledge: q[o + LEDGE] / Y_STEP - Y_LOW,
+    veil: (q[o + EXTRA] & 15) / 15,
+    shield: (q[o + EXTRA] >> 4) & 63,
+    smelt: !!(q[o + EXTRA] & 1024),
+    rush: !!(q[o + EXTRA] & 2048),
+    stoke: !!(q[o + EXTRA] & 4096),
+    helm: !!(q[o + EXTRA] & 8192),
   };
 }
 
@@ -299,6 +325,7 @@ export function poseAt(
   pose.vz = lerp(pose.vz, q.vz, k);
   pose.yaw += wrapAngle(q.yaw - pose.yaw) * k;
   pose.pitch = lerp(pose.pitch, q.pitch, k);
+  pose.veil = lerp(pose.veil, q.veil, k);
   if (has(pose, 'mantle') && has(q, 'mantle')) pose.climb = lerp(pose.climb, q.climb, k);
   return { pose, guess: 0 };
 }
@@ -326,6 +353,13 @@ const CORE = [
   'digT',
   'safe',
   'emote',
+  'smelt',
+  'smeltT',
+  'shield',
+  'rush',
+  'stoke',
+  'veil',
+  'exposed',
 ] as const;
 const YES = [
   'alive',
@@ -427,7 +461,7 @@ const LIES = 32;
 const TAKEN = 60;
 /** How many numbers it takes. */
 export const scoreSize = (w: World) =>
-  10 + w.teams * 2 + w.players.length * 4 + w.flags.length * 6 + w.posts.length * 2;
+  10 + w.teams * 2 + w.players.length * 6 + w.flags.length * 6 + w.posts.length * 2;
 export function packScore(w: World, tick: number, back: (id: number) => number) {
   const n = w.players.length,
     out = new Int32Array(scoreSize(w));
@@ -451,6 +485,8 @@ export function packScore(w: World, tick: number, back: (id: number) => number) 
     out[i++] = w.deaths[p];
     out[i++] = Number.isFinite(w.livesLeft[p]) ? w.livesLeft[p] : NEVER;
     out[i++] = w.players[p].alive ? 0 : ends(tick, back(p));
+    out[i++] = Math.floor(w.ore[p]);
+    out[i++] = w.builds[p];
   }
   for (const f of w.flags) {
     // On its stand or on somebody's back, where it is goes without saying.
@@ -475,7 +511,7 @@ export interface Score {
   zone: { i: number; ends: number; open: boolean; contested: boolean; team: number };
   wins: number[];
   points: number[];
-  players: { kills: number; deaths: number; lives: number; back: number }[];
+  players: { kills: number; deaths: number; lives: number; back: number; ore: number; build: number }[];
   flags: { by: number; away: boolean; x: number; y: number; z: number; ends: number }[];
   posts: { team: number; by: number; contested: boolean; k: number }[];
 }
@@ -502,6 +538,8 @@ export function readScore(
       deaths: s[i++],
       lives: end(s[i++]),
       back: end(s[i++]),
+      ore: s[i++],
+      build: s[i++],
     })),
     flags: Array.from({ length: flags }, () => ({
       by: s[i++] - 1,

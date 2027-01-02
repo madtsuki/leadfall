@@ -2,6 +2,8 @@ import type { Action } from './binds';
 
 /** Held down, this one opens the emotes. Tapped, it does what it says below. */
 export const PAD_EMOTE = 13;
+/** Held down, this one opens the alloys, where a match has them. Then the D-pad chooses. */
+export const PAD_ALLOYS = 12;
 /** Both sticks held down melt the gun in hand: too much to lose to one slip of a thumb. */
 export const PAD_MELT = [10, 11] as const;
 /** Heal and dig together, which mean nothing at once, dump lead. */
@@ -32,6 +34,7 @@ const XBOX = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'View', 'Menu', 'Left 
 export function padName(a: Action, id = ''): string {
   if (a === 'forward' || a === 'back' || a === 'left' || a === 'right') return 'Left stick';
   if (a === 'emote') return `Hold ${CROSS[1].replace('D', 'd')}`;
+  if (a === 'alloys') return `Hold ${CROSS[0].replace('D', 'd')}`;
   if (a === 'melt') return 'Hold both sticks';
   const names = [...(/054c|dualsense|dualshock|playstation/i.test(id) ? SONY : XBOX), ...CROSS];
   if (a === 'dump') return `Hold ${PAD_DUMP.map(n => names[n]).join(' + ')}`;

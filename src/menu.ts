@@ -145,7 +145,10 @@ function gist(s: MatchOptions, g: Game = gameOf(s)) {
 }
 /** The rules as they are set, in a few words. */
 const inShort = (s: MatchOptions) =>
-  baseRules(s) + (s.fog === 'on' ? S.ruleFog : '') + (s.nightfall === 'on' ? S.ruleNightfall : '');
+  baseRules(s) +
+  (s.fog === 'on' ? S.ruleFog : '') +
+  (s.nightfall === 'on' ? S.ruleNightfall : '') +
+  (s.alloys === 'on' ? S.ruleAlloys : '');
 function baseRules(s: MatchOptions) {
   const goal = goalOf(s),
     time = (n: number) => (n ? fill(S.rule_time, { n }) : S.rule_noTime);
@@ -291,6 +294,7 @@ const DIAL: Partial<Record<Pick, [note: string, name?: (v: Value) => Value]>> = 
   lives: [S.optLivesNote, v => v || S.endless],
   fog: [fill(S.optFogNote, { n: FOG.far }), v => text(`fog_${v}`)],
   nightfall: [fill(S.optNightfallNote, { n: NIGHT.far }), v => text(`fog_${v}`)],
+  alloys: [S.optAlloysNote, v => text(`fog_${v}`)],
   stay: [S.optStayNote, v => fill(S.seconds, { n: v })],
 };
 DIAL.respawn = DIAL.teamRespawn = [S.optRespawnNote, v => fill(S.seconds, { n: v })];
@@ -315,8 +319,8 @@ function rulesOf(s: MatchOptions, changed: (o: Partial<MatchOptions>) => void) {
     const i = e.target as HTMLInputElement,
       o = { [i.name]: valueOf(i) } as Partial<MatchOptions>;
     Object.assign(s, o);
-    if (i.name === 'lives' || i.name === 'fog' || i.name === 'nightfall') {
-      // Limited lives bring a rule of their own, and a single one takes one away. So do fog and nightfall.
+    if (['lives', 'fog', 'nightfall', 'alloys'].includes(i.name)) {
+      // Limited lives bring a rule of their own, and a single one takes one away. So do fog, nightfall and alloys.
       paint();
       root.querySelector<HTMLElement>(`[name=${i.name}]:checked`)?.focus();
     }

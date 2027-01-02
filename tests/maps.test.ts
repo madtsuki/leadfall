@@ -299,6 +299,7 @@ describe('a wall over a pile of lead', () => {
       owner: 1,
       box: { ...mk('wall', pile.x, 0, pile.z, 3, 1.9, 3), wallId: 900 },
       hp: 1e9,
+      full: 1e9,
       yaw: 0,
       born: 0,
       mined: 0,

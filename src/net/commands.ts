@@ -1,5 +1,6 @@
 import type { WeaponId } from '../sim/config';
 import { LEAD, WEAPON_ORDER } from '../sim/config';
+import { ALLOYS } from '../sim/alloys';
 import { EMOTES } from '../sim/emotes';
 import { emptyInput, type Input } from '../sim/world';
 import { Reader, unwrap, Writer } from './bits';
@@ -71,11 +72,12 @@ export function writeUpload(w: Writer, u: Upload) {
     if (w.flag(now.keys !== was.keys)) w.u(now.keys, Z + 2);
     if (w.flag(now.yaw !== was.yaw || now.pitch !== was.pitch))
       w.s(near16(now.yaw - was.yaw), 5).s(near16(now.pitch - was.pitch), 4);
-    if (w.flag(!!i.select || i.wall || i.melt || !!i.dump || !!i.emote)) {
+    if (w.flag(!!i.select || i.wall || i.melt || !!i.dump || !!i.emote || !!i.alloy)) {
       w.u(i.select ? WEAPON_ORDER.indexOf(i.select) + 1 : 0, 3);
       w.flag(i.melt);
       if (w.flag(!!i.dump)) w.u(Math.round(i.dump / LEAD.dumpStep), 5);
       w.u(i.emote, 4);
+      w.u(i.alloy, 3);
       if (w.flag(i.wall) && w.flag(i.wallAimed)) w.u(i.wallTurn, 3);
     }
     if (needsAim(i)) for (const k of ['x', 'y', 'z'] as const) w.u(reach(i.aim[k]) + 131072, 18);
@@ -121,6 +123,8 @@ export function readUpload(r: Reader, last: number, newest: number): Upload {
       if (r.flag()) i.dump = Math.min(100, r.u(5) * LEAD.dumpStep);
       const emote = r.u(4);
       i.emote = emote <= EMOTES.length ? emote : 0;
+      const alloy = r.u(3);
+      i.alloy = alloy <= ALLOYS.length ? alloy : 0;
       i.wall = r.flag();
       if (i.wall && (i.wallAimed = r.flag())) i.wallTurn = r.u(3);
     }
