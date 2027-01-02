@@ -49,13 +49,15 @@ export interface Settings {
   voiceVolume: number;
   quality: 'auto' | 'high' | 'fast';
   theme: 'light' | 'dark' | 'auto'; // auto goes by the device
-  perf: boolean;
+  perf: PerfView;
   hat: Hat;
   hatColor: HatColor;
   hatWay: HatWay;
   binds: Binds;
   toggles: Record<Toggle, boolean>;
 }
+export const PERF_VIEWS = ['off', 'small', 'full'] as const;
+export type PerfView = (typeof PERF_VIEWS)[number];
 export const CHOICES = {
   mode: ['duel', 'ffa', 'teams'],
   map: ['foundry', 'anvil', 'breakfloor', 'new'],
@@ -84,6 +86,7 @@ export const CHOICES = {
   quality: ['auto', 'high', 'fast'],
   theme: ['light', 'dark', 'auto'],
   mic: ['hold', 'always'],
+  perf: PERF_VIEWS,
   cross: ['full', 'lines', 'ring', 'dot'],
   crossColor: ['paper', 'green', 'cyan', 'yellow', 'pink'],
   hat: HATS,
@@ -164,7 +167,7 @@ export function load(raw: string | null, calm: boolean): Settings {
     voiceVolume: 0.8,
     quality: 'auto',
     theme: 'light',
-    perf: false,
+    perf: 'off',
     hat: 'none',
     hatColor: 'red',
     hatWay: 'front',
@@ -184,8 +187,10 @@ export function load(raw: string | null, calm: boolean): Settings {
     const v = from[k];
     if (typeof v === 'number' && v >= lo && v <= hi) out[k] = v;
   }
-  for (const k of ['invert', 'pistolWhenOut', 'perf', 'voice', 'taught'])
+  for (const k of ['invert', 'pistolWhenOut', 'voice', 'taught'])
     if (typeof from[k] === 'boolean') out[k] = from[k];
+  // It used to be only on or off, and on was all of it.
+  if (from.perf === true) s.perf = 'full';
   if (typeof from.name === 'string') s.name = from.name.slice(0, 16);
   const quick = readGames(from.quick);
   if (quick.length) s.quick = quick;

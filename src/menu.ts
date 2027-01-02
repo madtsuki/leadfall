@@ -1294,15 +1294,21 @@ export class Menus {
       .join('')}</dl>`;
   }
 
+  /** Its key works with the settings open too, so the choice there follows. */
+  perfNews() {
+    const i = this.sheet?.querySelector<HTMLInputElement>(`[name=perf][value=${this.saved.perf}]`);
+    if (i) i.checked = true;
+  }
+
   private page(id: string) {
     const s = this.saved;
     const slider = (k: keyof typeof RANGES, note: string, step = 0.05) => {
       const [lo, hi] = RANGES[k];
       return `<label class="slide"><span>${text(k)}<small>${note}</small></span><input type="range" name="${k}" min="${lo}" max="${hi}" step="${step}" value="${s[k]}"><output></output></label>`;
     };
-    const check = (k: 'invert' | 'pistolWhenOut' | 'perf' | 'voice', note: string) =>
+    const check = (k: 'invert' | 'pistolWhenOut' | 'voice', note: string) =>
       `<label class="switch"><span>${text(k)}<small>${note}</small></span><input type="checkbox" role="switch" name="${k}" ${s[k] ? 'checked' : ''}></label>`;
-    const pick = (k: 'theme' | 'quality' | 'cross' | 'crossColor', note: string, pre: string) =>
+    const pick = (k: 'theme' | 'quality' | 'cross' | 'crossColor' | 'perf', note: string, pre: string) =>
       `<div class="pick"><span>${text(k)}${note && `<small>${note}</small>`}</span>${seg(k, text(k), v => text(`${pre}_${v}`), s[k])}</div>`;
     const p = el(
       `<div class="opts">${
@@ -1329,7 +1335,7 @@ export class Menus {
                 : '') +
               slider('shake', S.shakeNote) +
               pick('quality', S.qualityNote, 'q') +
-              check('perf', S.perfNote)
+              pick('perf', S.perfNote, 'perf')
       }</div>`,
     );
     const paint = (i: HTMLInputElement) => {

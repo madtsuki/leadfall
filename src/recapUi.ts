@@ -38,7 +38,7 @@ function wentLike({ trend, first, last, peak, more, bars }: NonNullable<Recap['c
     peak: R.quarters[peak],
   });
   return `<div class="went"><h4><svg viewBox="0 0 14 14" aria-hidden="true"><path d="${ARROWS[trend]}"/></svg>${R.trends[trend]}</h4>
-    <p>${says}${more ? ` ${R.more}` : ''}</p>${course(bars)}</div>`;
+    <p>${says}${more ? ` ${R.more}` : ''}</p>${trend === 'none' ? '' : course(bars)}</div>`;
 }
 const card = ({ name, color, recap }: Entry, i: number) => {
   const [best, second] = recap!.titles;

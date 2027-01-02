@@ -113,7 +113,10 @@
   "q_high": "Sharp",
   "q_fast": "Fast",
   "perf": "Performance readout",
-  "perfNote": "Frame rate, delay and what is limiting it. F3 also shows it.",
+  "perfNote": "Condensed is one line. Expanded adds delay and what is limiting it. F3 switches between them.",
+  "perf_off": "Off",
+  "perf_small": "Condensed",
+  "perf_full": "Expanded",
   "groupMove": "Move",
   "groupFight": "Fight and lead",
   "groupGuns": "Guns",
@@ -207,6 +210,7 @@
     "size": "Picture",
     "net": "Network"
   },
+  "perfBrief": { "rate": "{n} fps", "time": "{n} ms", "ping": "ping {n} ms" },
   "perfNoGpu": "not measurable here",
   "perfOffline": "none, bots run here",
   "verdict": {
@@ -866,7 +870,7 @@
     "nightClock": "The closer the match is to its end, the darker it gets.",
     "nightLight": "In the dark, firing gives you away. So does standing by a pile of lead or a wall still hot from casting.",
     "fogTeam": "Whoever a teammate sees, you see too.",
-    "alloysOre": "Ore comes from damage, kills, badges, holding the point, and flags. Beating someone with more alloys pays extra.",
+    "alloysOre": "Ore comes from damage, kills, badges, holding the point, and flags. Beating someone with more alloys pays extra. Each kill pays less in matches with lots of them.",
     "alloysKeep": "Alloys last until the match ends. Between lives you have them at once, in a fight they take a moment.",
     "alloysOne": "Only one alloy can be mastered, so choose well. Everyone can see what you wear.",
     "flagHome": "You only score while your own flag is on its stand.",

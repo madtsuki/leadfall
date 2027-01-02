@@ -3,11 +3,13 @@ import {
   ALLOY,
   ALLOYS,
   type Build,
+  killPay,
   offer,
   ORE,
   type Refusal,
   showing,
   spentOn,
+  taper,
   tierOf,
   tiersIn,
   withTier,
@@ -403,6 +405,8 @@ export class World {
   readonly fog: boolean;
   readonly nightfall: boolean;
   readonly alloys: boolean;
+  /** What kills are worth in ore here: see `killPay`. */
+  readonly killPay: number;
   /** How far the match has got as the sun has it, 0 to 1. Below 0 it has yet to be worked out. */
   hour = -1;
   private limit: number;
@@ -517,6 +521,15 @@ export class World {
       }));
     this.respawn = o.respawn ?? FFA.respawn;
     this.timeLeft = this.limit = (o.time ?? FFA.time) || Infinity;
+    this.killPay = killPay({
+      rules: this.rules,
+      players: n,
+      teams: this.teams,
+      rounds: this.winsNeeded,
+      target: this.target,
+      time: this.limit,
+      lives: this.livesLeft[0] + 1,
+    });
     this.wins = Array(this.teams).fill(0);
     this.kills = Array(n).fill(0);
     this.deaths = Array(n).fill(0);
@@ -798,7 +811,7 @@ export class World {
     this.players.forEach((p, i) => {
       if (p.alive || (this.back[i] -= dt) > 0) return;
       this.players[i] = this.spawn(i, LEAD.start);
-      this.players[i].safe = FFA.safe;
+      this.players[i].safe = this.flags.length ? FLAG.safe : FFA.safe;
       this.events.push({ t: 'spawn', p: i });
     });
     this.fallen = this.fallen.filter(f => this.time - f.at < 7);
@@ -1049,7 +1062,8 @@ export class World {
     return this.alloys ? tierOf(this.builds[typeof p === 'number' ? p : p.id], a) : 0;
   }
   private earn(id: number, n: number) {
-    if (this.alloys && !this.practice) this.ore[id] = Math.min(ORE.most, this.ore[id] + n);
+    if (!this.alloys || this.practice) return;
+    this.ore[id] = Math.min(ORE.most, this.ore[id] + taper(n, this.ore[id] + spentOn(this.builds[id])));
   }
   /** Whether an alloy is theirs at once. In a fight it takes both hands and a moment. */
   instant(p: Player) {
@@ -1480,7 +1494,7 @@ export class World {
     this.nemesis = this.nemesis.map((q, i) => (q === id || i === id ? -1 : q));
     // What was earned in this seat is there to be spent again, so nobody joins far behind.
     if (!this.alloys || this.practice) return;
-    this.earn(id, spentOn(this.builds[id]));
+    this.ore[id] = Math.min(ORE.most, this.ore[id] + spentOn(this.builds[id]));
     this.builds[id] = 0;
     Object.assign(this.players[id], { shield: 0, helm: false, smelt: 0, smeltT: 0, rush: 0, stoke: 0 });
   }
@@ -1515,7 +1529,7 @@ export class World {
     const got = this.stats[by].badges;
     for (const q of badges) got[q] = (got[q] ?? 0) + 1;
     const over = tiersIn(this.builds[v.id]) - tiersIn(this.builds[by]);
-    this.earn(by, ORE.kill + ORE.badge * badges.length + ORE.bounty * Math.max(0, over));
+    this.earn(by, this.killPay * (ORE.kill + ORE.badge * badges.length) + ORE.bounty * Math.max(0, over));
     return { weapon, head, run, badges };
   }
 
@@ -1585,7 +1599,7 @@ export class World {
 
   /** What a wound is worth to whoever gave it. Shields give nothing. */
   private feed(k: Player, took: number) {
-    this.earn(k.id, took * ORE.damage);
+    this.earn(k.id, took * ORE.damage * this.killPay);
     const n = this.tier(k, 'lodestone');
     if (!k.alive || n < 2) return;
     if (!k.infiniteLead) k.lead += took * ALLOY.lodestone.lead;

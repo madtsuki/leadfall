@@ -21,6 +21,8 @@ export interface Tag {
   id: number;
   x: number;
   y: number;
+  scale: number;
+  alpha: number; // less when it would be in the way
 }
 const BOARD = 6;
 const calm = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -38,6 +40,7 @@ export interface Spot {
   color: string;
   far: number; // metres
   t: number; // seconds until it moves or opens
+  alpha?: number; // less when it would be in the way
   flag?: 'home' | 'out' | 'down'; // a flag, and how it is
   post?: PostMark;
 }
@@ -385,9 +388,10 @@ export class Hud {
     const kids = this.el.tags.children as HTMLCollectionOf<HTMLElement>;
     for (let i = 0; i < kids.length; i++) {
       const t = list.find(q => q.id === i);
-      kids[i].style.opacity = t ? '1' : '0';
+      kids[i].style.opacity = t ? t.alpha.toFixed(2) : '0';
       if (!t) continue;
-      kids[i].style.transform = `translate(${t.x.toFixed(1)}px, ${t.y.toFixed(1)}px) translate(-50%, -100%)`;
+      kids[i].style.transform =
+        `translate(${t.x.toFixed(1)}px, ${t.y.toFixed(1)}px) translate(-50%, -100%) scale(${t.scale.toFixed(2)})`;
       (kids[i].children[2] as HTMLElement).style.transform = `scaleX(${people[i].hp / 100})`;
       const kit = kids[i].children[1] as HTMLElement,
         b = String(w.builds[i] ?? 0);
@@ -492,6 +496,7 @@ export class Hud {
         if (mark.children[1].textContent !== s.post.name) mark.children[1].textContent = s.post.name;
       }
       d.style.setProperty('--c', s.color);
+      d.style.opacity = (s.alpha ?? 1).toFixed(2);
       d.style.transform = `translate(${s.x.toFixed(1)}px, ${s.y.toFixed(1)}px) translate(-50%, -50%)`;
       const t =
         s.next || s.flag === 'down'

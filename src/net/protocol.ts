@@ -8,7 +8,7 @@ import type { Start } from './host';
 import type { About, Clip } from './reel';
 
 /** Goes up whenever the game and the server would no longer understand each other. */
-export const VERSION = 18;
+export const VERSION = 19;
 /** Marks a packed message among the game's own. Matches are numbered 0 to 14, so no snapshot starts this way. */
 export const PACKED = 0xff;
 /** WebSocket connections each player uses, so a lost packet holds up only some of the traffic. */

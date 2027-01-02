@@ -311,6 +311,19 @@ describe('flags', () => {
     expect(w.phase).toBe('matchOver');
     expect(w.events.filter(e => e.t === 'phase').at(-1)).toMatchObject({ phase: 'matchOver', winner: 0 });
   });
+  it('gives whoever comes back a moment in which they cannot be hurt, until they attack', () => {
+    const w = flags();
+    w.players[1].alive = false;
+    w['back'][1] = 0;
+    w.step(w.players.map(emptyInput), DT);
+    expect(w.players[1].alive).toBe(true);
+    expect(w.players[1].safe).toBeCloseTo(FLAG.safe, 1);
+    w.step(
+      w.players.map((_, i) => ({ ...emptyInput(), fire: i === 1 })),
+      DT,
+    );
+    expect(w.players[1].safe).toBe(0);
+  });
   it('counts only while your own flag is on its stand', () => {
     const w = flags();
     put(w, 0, w.flags[1].home);

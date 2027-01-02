@@ -4,7 +4,7 @@ export type Alloy = (typeof ALLOYS)[number];
 /** Tiers in each. */
 export const TIERS = 3;
 
-/** What earns ore, and what it buys. */
+/** What earns ore, and what it buys. Kills, damage and badges are paid by `killPay`, and all of it goes through `taper`. */
 export const ORE = {
   kill: 100,
   damage: 0.5, // for each point of health taken
@@ -16,7 +16,58 @@ export const ORE = {
   bounty: 25, // more for a kill, for each tier they had over yours
   cost: [125, 200, 325], // the first tier, the second, the third
   most: 16383, // all that fits in what is sent
+  // Kills each player can expect in a match that pays as written above. More of them pay less each, and fewer more.
+  kills: 5,
+  payLeast: 0.25,
+  payMost: 1.5,
 };
+/**
+ * How many kills a match leads to, for each player in it. Read off bot matches: `simulate --alloys` shows how much of
+ * everything people can buy by the end (`tree`), which is what to look at after changing any of this.
+ */
+export const PACE = {
+  ffa: 0.62, // share of the kills that win which somebody has at the end
+  team: 0.87, // share of their part of their team's
+  life: 0.8, // kills for each life people have
+  rounds: 0.95, // kills a round, for each player who has to fall in it
+  wins: 0.65, // rounds played grow with teams to this power
+  // Seconds played for each point to win with two teams, and kills a minute.
+  point: { each: 3.9, rate: 1.8 },
+  domination: { each: 0.7, rate: 1.3 },
+  flag: { each: 47, rate: 1.1 },
+  most: 2, // a minute, in any match
+};
+export interface Lobby {
+  rules: string;
+  players: number;
+  teams: number;
+  rounds: number; // that win
+  target: number; // kills or points that win
+  time: number; // seconds it may last, or Infinity
+  lives: number; // each, or Infinity
+}
+/** Kills each player can expect. */
+export function killsIn(m: Lobby) {
+  const size = m.players / m.teams,
+    minutes = m.time / 60;
+  switch (m.rules) {
+    case 'ffa':
+      return Math.min(m.target * PACE.ffa, minutes * PACE.most);
+    case 'kills':
+      return Math.min((m.target / size) * PACE.team, m.lives * PACE.life, minutes * PACE.most);
+    case 'point':
+    case 'domination':
+    case 'flag': {
+      const { each, rate } = PACE[m.rules];
+      return Math.min((m.target * each * m.teams) / 120, minutes) * rate;
+    }
+    default:
+      return ((m.rounds * m.teams ** PACE.wins * (m.teams - 1)) / m.teams) * PACE.rounds;
+  }
+}
+/** Times what ORE says that kills, damage and badges pay, so a match full of kills buys about as much as any other. */
+export const killPay = (m: Lobby) =>
+  Math.min(ORE.payMost, Math.max(ORE.payLeast, ORE.kills / Math.max(0.1, killsIn(m))));
 
 /** Every number that says what an alloy does. */
 export const ALLOY = {
@@ -59,6 +110,10 @@ export const tiersIn = (b: Build) => ALLOYS.reduce((n, a) => n + tierOf(b, a), 0
 /** The ore it all took. */
 export const spentOn = (b: Build) =>
   ALLOYS.reduce((n, a) => n + ORE.cost.slice(0, tierOf(b, a)).reduce((x, y) => x + y, 0), 0);
+/** What everything anyone can have at once costs: two tiers of each, and the third of one. */
+export const TREE = spentOn(ALLOYS.reduce((b, a, i) => withTier(b, a, i ? TIERS - 1 : TIERS), 0));
+/** What is left of `n` ore for somebody who has had `had` this match. It comes slower the nearer that is to everything. */
+export const taper = (n: number, had: number) => n * Math.max(0, 1 - had / TREE);
 /** The one alloy somebody has all of, if any. There is never a second. */
 export const masteryOf = (b: Build) => ALLOYS.find(a => tierOf(b, a) === TIERS) ?? null;
 

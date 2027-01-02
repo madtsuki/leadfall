@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { Bot, dealStyles, SKILLS } from './ai/bot';
 import { Sound } from './audio';
 import { Chat } from './chat';
+import { clearance, type Patch, patch, tagScale } from './clear';
 import { type Cast, Hud, type Tag, type PostMark, type Spot } from './hud';
 import { Controls } from './input';
 import { Rig } from './render/camera';
@@ -16,7 +17,7 @@ import { type Action, nameFor, readLayout } from './binds';
 import { Menus, type Report } from './menu';
 import { Voice } from './voice';
 import { cardOf, Perf } from './perf';
-import { load, type MatchMode } from './settings';
+import { load, type MatchMode, PERF_VIEWS } from './settings';
 import { tier } from './render/surface';
 import { type Arena, type Box, FOUNDRY, isDeep, raycast } from './sim/arena';
 import { DT, HEAT, NIGHT, ROUND, type WeaponId, WEAPONS, ZONE } from './sim/config';
@@ -1655,17 +1656,20 @@ function tick(real: number) {
   if (mode !== 'menu') hud.update(world, facing, blocked, focal, rig.scoped, dt, film && eye);
   if (mode !== 'menu') {
     hud.trade(world, controls.shop, controls.pad ? controls.mark : -1);
-    const then = film?.players();
-    hud.tags(world, then ? named(cam, film!, then) : tagged(cam), then);
-    hud.spots(
+    const seen = film ? [] : bodies(cam),
+      then = film?.players();
+    hud.tags(world, then ? named(cam, film!, then) : tagged(cam, seen), then);
+    const marks =
       film || world.phase !== 'live'
         ? []
         : world.zone
           ? spots(cam)
           : world.posts.length
             ? postSpots(cam)
-            : flagSpots(cam),
-    );
+            : flagSpots(cam);
+    const mid = middle();
+    for (const m of marks) m.alpha = clearance(patch(m.x, m.y + 26, 44, 48), seen, mid);
+    hud.spots(marks);
     hud.posts(world.posts.map(postMark));
     hud.emotes(me.alive && !film ? controls.emoting() : null);
     hud.grab(controls.active && !controls.locked && !controls.pad);
@@ -1712,6 +1716,8 @@ function flash(i: number) {
 const zoneColor = (z = world.zone!) => {
   return z.contested ? FOUGHT : heldBy(z.team);
 };
+/** Pixels from the place marked up to the middle of its mark. */
+const MARK_LIFT = 30;
 /** Where on screen to mark a place: over it, or at the nearest edge when it is out of the picture. */
 function pin(cam: THREE.PerspectiveCamera, at: V3, up: number) {
   const w = canvas.clientWidth,
@@ -1720,8 +1726,9 @@ function pin(cam: THREE.PerspectiveCamera, at: V3, up: number) {
   const behind = project.z > -0.1;
   if (behind) project.z = -0.1;
   project.applyMatrix4(cam.projectionMatrix);
+  // Lifted by its own size: from afar that is more than a body, and it would hide whoever stands there.
   let x = project.x,
-    y = behind ? -1 : project.y;
+    y = behind ? -1 : project.y + (2 * MARK_LIFT) / h;
   const edge = Math.max(Math.abs(x) / (1 - 110 / w), Math.abs(y) / 0.72);
   if (edge > 1) {
     x /= edge;
@@ -1812,20 +1819,58 @@ function spots(cam: THREE.PerspectiveCamera): Spot[] {
   return list;
 }
 
+const middle = () => ({ x: canvas.clientWidth / 2, y: canvas.clientHeight / 2 });
+/**
+ * Where on screen people are, by id, so nothing is written over them. Only those really in view: a mark that made way
+ * for somebody behind a wall, or nearly gone in glass, would give them away.
+ */
+function bodies(cam: THREE.PerspectiveCamera): Patch[] {
+  const me = world.players[0],
+    w = canvas.clientWidth,
+    h = canvas.clientHeight,
+    out: Patch[] = [];
+  world.players.forEach((p, id) => {
+    if (!id || !p.alive || p.hidden || !shows(id) || world.glimpse(me, p) < 0.5) return;
+    const s = shown[id],
+      tall = headOf(p).y - p.pos.y + 0.25;
+    project.set(s.x, s.y, s.z).project(cam);
+    if (project.z > 1) return;
+    const x = ((project.x + 1) / 2) * w,
+      feet = ((1 - project.y) / 2) * h;
+    project.set(s.x, s.y + tall, s.z).project(cam);
+    const top = ((1 - project.y) / 2) * h;
+    if (x < 0 || x > w || feet < 0 || top > h) return;
+    const open = [tall - 0.25, tall * 0.5].some(up => {
+      const to = sub(v3(s.x, s.y + up, s.z), cam.position);
+      return !raycast(world.boxes, cam.position, norm(to), Math.hypot(to.x, to.y, to.z));
+    });
+    if (open) out[id] = patch(x, feet, Math.max(8, (feet - top) * 0.45), feet - top);
+  });
+  return out;
+}
+
 let aimedAt = -1;
-function tagged(cam: THREE.PerspectiveCamera): Tag[] {
+function tagged(cam: THREE.PerspectiveCamera, seen: Patch[]): Tag[] {
   const me = world.players[0],
     out: Tag[] = [];
   if (world.players.length === 2) return out;
+  const mid = middle();
   world.players.forEach((p, id) => {
     if (!id || !p.alive || p.hidden || !shows(id) || (p.team !== me.team && !(me.alive && id === aimedAt)))
       return;
     project.set(shown[id].x, shown[id].y + headOf(p).y - p.pos.y + 0.38, shown[id].z).project(cam);
     if (project.z > 1) return;
+    const x = ((project.x + 1) / 2) * canvas.clientWidth,
+      y = ((1 - project.y) / 2) * canvas.clientHeight - 3,
+      scale = tagScale(dist(cam.position, shown[id])),
+      wide = (cast[id].name.length * 7.5 + (world.builds[id] ? 40 : 6)) * scale,
+      others = seen.filter((_, i) => i !== id);
     out.push({
       id,
-      x: ((project.x + 1) / 2) * canvas.clientWidth,
-      y: ((1 - project.y) / 2) * canvas.clientHeight,
+      x,
+      y,
+      scale,
+      alpha: clearance(patch(x, y, wide, 21 * scale), others, mid, id === aimedAt),
     });
   });
   return out;
@@ -1855,7 +1900,10 @@ function named(cam: THREE.PerspectiveCamera, f: Film, people: Player[]): Tag[] {
       : {
           id: p.id,
           x: ((project.x + 1) / 2) * canvas.clientWidth,
-          y: ((1 - project.y) / 2) * canvas.clientHeight,
+          y: ((1 - project.y) / 2) * canvas.clientHeight - 3,
+          scale: tagScale(dist(from, p.pos)),
+          // Names are what a replay is watched with, so none of them fade.
+          alpha: 1,
         };
   });
 }
@@ -2302,6 +2350,7 @@ const menuReport = () => {
   if (net) r.sub = S.onlineMenuNote;
   return r;
 };
+perf.ping = () => net?.net.ping;
 perf.network = () =>
   net
     ? fill(S.netRow, {
@@ -2367,8 +2416,11 @@ document.addEventListener('pointerlockchange', () => {
 addEventListener('keydown', e => {
   if (e.code === 'F3') {
     e.preventDefault();
-    saved.perf = !saved.perf;
-    save();
+    if (!e.repeat) {
+      saved.perf = PERF_VIEWS[(PERF_VIEWS.indexOf(saved.perf) + 1) % PERF_VIEWS.length];
+      save();
+      menus.perfNews();
+    }
   }
   if (!e.repeat && (controls.actionOf(e.code) === 'skip' || (show && e.code === 'Escape'))) skipFilm();
   if (mode === 'menu' || ended) return;
