@@ -1,5 +1,13 @@
 # leadfall
 
+## 0.4.0
+
+### Minor Changes
+
+- New match rule: Alloys. Turn it on in any game and damage, kills, badges and objectives earn ore, which buys powers that last the match. There are six, from a shield you heal into to near invisibility, each with three tiers and a catch. Only one can be mastered, and everyone can see what you wear. Press T, or hold the D-pad up. It is free to try on the practice range.
+
+- [#10](https://github.com/madtsuki/leadfall/pull/10) [`e7a5364`](https://github.com/madtsuki/leadfall/commit/e7a5364fa4fdfbc7705c72556e90e2df81b75e9c) Thanks [@dillonstreator](https://github.com/dillonstreator)! - Public matches now sometimes come with fog of war or nightfall. Don't like one? Untick it in the list of games for Quick match and you won't be put in a match with it. In a party, the leader's choice counts.
+
 ## 0.3.0
 
 ### Minor Changes
