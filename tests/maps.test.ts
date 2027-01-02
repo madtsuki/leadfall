@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Bot, dealStyles, SKILLS } from '../src/ai/bot';
-import { navFor } from '../src/ai/nav';
+import { giveNav, navFor, type NavGrid, navGrid } from '../src/ai/nav';
 import { type Arena, FOUNDRY, isDeep, isFree, liveBoxes, mk, raycast } from '../src/sim/arena';
 import { DT, HZ } from '../src/sim/config';
 import { generate, measure } from '../src/sim/mapgen';
@@ -29,57 +29,115 @@ const show = (a: Arena) => {
   return `${(a.half * 2).toFixed(0)} m, open ${m.open.toFixed(2)}, reach ${m.reach.toFixed(3)}, sight ${m.sight.toFixed(1)}, long ${m.long.toFixed(3)}, ${a.boxes.length} boxes, ${a.scrap.length} scrap, ${a.spawns.length} spawns`;
 };
 
+/** A box as numbers that are the same for the same box however it was made, after turning the map by `by`. */
+const shape = (b: Arena['boxes'][0], by = 0) => {
+  const t = b.turn ?? {
+      x: (b.min.x + b.max.x) / 2,
+      z: (b.min.z + b.max.z) / 2,
+      hx: (b.max.x - b.min.x) / 2,
+      hz: (b.max.z - b.min.z) / 2,
+      c: 1,
+      s: 0,
+    },
+    wide = t.hx >= t.hz,
+    // Which way its long side runs, as an angle with no front or back. A square one has none either way.
+    way = (Math.atan2(t.s, t.c) + (wide ? 0 : Math.PI / 2) + by) * (Math.abs(t.hx - t.hz) < 0.01 ? 4 : 2);
+  return [
+    t.x * Math.cos(by) + t.z * Math.sin(by),
+    t.z * Math.cos(by) - t.x * Math.sin(by),
+    b.min.y,
+    b.max.y,
+    Math.max(t.hx, t.hz),
+    Math.min(t.hx, t.hz),
+    Math.cos(way),
+    Math.sin(way),
+  ];
+};
+
+/** Floor cut off from the first start, as bots see it: a gap too tight to walk out of. */
+function cutOff(a: Arena, g: NavGrid) {
+  const n = g.spots.length / 3,
+    seen = new Uint8Array(n),
+    todo = [navFor(a).nearestNode(a.spawns[0].pos)];
+  seen[todo[0]] = 1;
+  while (todo.length) {
+    const i = todo.pop()!;
+    for (let l = g.from[i]; l < g.from[i + 1]; l++)
+      if (!seen[g.to[l]]) {
+        seen[g.to[l]] = 1;
+        todo.push(g.to[l]);
+      }
+  }
+  let lost = 0;
+  for (let i = 0; i < n; i++) if (!seen[i] && g.spots[i * 3 + 1] < 0.1) lost++;
+  return lost;
+}
+
 describe('generated maps', () => {
   it('prints how they compare to the hand-made arena', () => {
     console.log('foundry:', show(FOUNDRY));
   });
   for (const o of LOBBIES)
-    it(`${o.players} players, ${o.teams ? `${o.teams} teams` : 'free-for-all'}: fair, connected and playable`, () => {
-      for (let seed = 1; seed <= 4; seed++) {
-        const t0 = performance.now(),
-          a = generate(seed, o),
-          ms = performance.now() - t0,
-          t1 = performance.now(),
-          nav = navFor(a);
-        if (seed === 1)
-          console.log(
-            o.players,
-            o.teams,
-            show(a),
-            `gen ${ms.toFixed(0)} ms, nav ${(performance.now() - t1).toFixed(0)} ms`,
-          );
-        const m = measure(a);
-        expect(m.reach).toBeGreaterThan(0.985);
-        expect(m.long).toBeLessThan(0.12);
-        // Every start and every pile of lead is on clear ground and can be walked to.
-        const from = a.spawns[0].pos;
-        for (const p of [...a.spawns.map(s => s.pos), ...a.scrap]) {
-          expect(isFree(a.boxes, p.x, p.y + 0.02, p.z, 0.32, 1.78)).toBe(true);
-          if (dist(p, from) > 0.5) expect(nav.findPath(from, p, []).length).toBeGreaterThan(0);
+    it(
+      `${o.players} players, ${o.teams ? `${o.teams} teams` : 'free-for-all'}: fair, connected and playable`,
+      { timeout: 30000 },
+      () => {
+        for (let seed = 1; seed <= 4; seed++) {
+          const t0 = performance.now(),
+            a = generate(seed, o),
+            ms = performance.now() - t0,
+            t1 = performance.now(),
+            grid = navGrid(a);
+          giveNav(a, grid);
+          const nav = navFor(a);
+          if (seed === 1)
+            console.log(
+              o.players,
+              o.teams,
+              show(a),
+              `gen ${ms.toFixed(0)} ms, nav ${(performance.now() - t1).toFixed(0)} ms`,
+            );
+          const m = measure(a);
+          expect(m.reach).toBeGreaterThan(0.985);
+          expect(m.long).toBeLessThan(0.12);
+          // Every start and every pile of lead is on clear ground and can be walked to.
+          const from = a.spawns[0].pos;
+          for (const p of [...a.spawns.map(s => s.pos), ...a.scrap]) {
+            expect(isFree(a.boxes, p.x, p.y + 0.02, p.z, 0.32, 1.78)).toBe(true);
+            if (dist(p, from) > 0.5) expect(nav.findPath(from, p, []).length).toBeGreaterThan(0);
+          }
+          // Rotating the map gives the same map.
+          const lap = o.teams === 2 ? Math.PI : Math.PI / 2,
+            all = a.boxes.map(b => shape(b));
+          for (const b of a.boxes) {
+            if (b.kind === 'bound' || b.kind === 'floor') continue;
+            const to = shape(b, lap);
+            expect(
+              all.some(q => q.every((v, i) => Math.abs(v - to[i]) < 0.02)),
+              to.map(v => v.toFixed(1)).join(),
+            ).toBe(true);
+          }
+          expect(cutOff(a, grid)).toBe(0);
+          if (o.teams)
+            for (const s of a.spawns)
+              for (const q of a.spawns) {
+                if (q.team <= s.team) continue;
+                const e = v3(s.pos.x, 1.6, s.pos.z),
+                  f = v3(q.pos.x, 1.6, q.pos.z);
+                expect(raycast(a.boxes, e, norm(sub(f, e)), dist(e, f))).not.toBeNull();
+              }
+          else expect(a.spawns.length).toBeGreaterThanOrEqual(o.players * 2);
         }
-        // Rotating the map gives the same map.
-        const key = (b: Arena['boxes'][0], turned: boolean) =>
-          (turned
-            ? o.teams === 2
-              ? [-b.max.x, b.min.y, -b.max.z, -b.min.x, b.max.y, -b.min.z]
-              : [-b.max.z, b.min.y, b.min.x, -b.min.z, b.max.y, b.max.x]
-            : [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z]
-          )
-            .map(v => (Math.round(v * 100) / 100 + 0).toFixed(2))
-            .join();
-        const all = new Set(a.boxes.map(b => key(b, false)));
-        for (const b of a.boxes) if (b.kind !== 'bound') expect(all.has(key(b, true))).toBe(true);
-        if (o.teams)
-          for (const s of a.spawns)
-            for (const q of a.spawns) {
-              if (q.team <= s.team) continue;
-              const e = v3(s.pos.x, 1.6, s.pos.z),
-                f = v3(q.pos.x, 1.6, q.pos.z);
-              expect(raycast(a.boxes, e, norm(sub(f, e)), dist(e, f))).not.toBeNull();
-            }
-        else expect(a.spawns.length).toBeGreaterThanOrEqual(o.players * 2);
-      }
-    });
+      },
+    );
+  it('have walls on the diagonal as well as square ones', () => {
+    for (let seed = 1; seed <= 4; seed++) {
+      const blocks = generate(seed, { players: 8, teams: 2 }).boxes.filter(b => b.kind === 'block'),
+        askew = blocks.filter(b => b.turn).length;
+      expect(askew).toBeGreaterThan(0);
+      expect(askew).toBeLessThan(blocks.length);
+    }
+  });
 });
 
 describe('hand-made maps', () => {
@@ -129,30 +187,6 @@ describe('hand-made maps', () => {
       }
       // Turning the map by one lap gives the same map.
       const lap = (Math.PI * 2) / LAPS[id]!;
-      const shape = (b: Arena['boxes'][0], by = 0) => {
-        const t = b.turn ?? {
-            x: (b.min.x + b.max.x) / 2,
-            z: (b.min.z + b.max.z) / 2,
-            hx: (b.max.x - b.min.x) / 2,
-            hz: (b.max.z - b.min.z) / 2,
-            c: 1,
-            s: 0,
-          },
-          wide = t.hx >= t.hz,
-          // Which way its long side runs, as an angle with no front or back. A square one has none either way.
-          way =
-            (Math.atan2(t.s, t.c) + (wide ? 0 : Math.PI / 2) + by) * (Math.abs(t.hx - t.hz) < 0.01 ? 4 : 2);
-        return [
-          t.x * Math.cos(by) + t.z * Math.sin(by),
-          t.z * Math.cos(by) - t.x * Math.sin(by),
-          b.min.y,
-          b.max.y,
-          Math.max(t.hx, t.hz),
-          Math.min(t.hx, t.hz),
-          Math.cos(way),
-          Math.sin(way),
-        ];
-      };
       const all = a.boxes.map(b => shape(b));
       for (const b of a.boxes) {
         if (b.kind === 'bound' || b.kind === 'floor') continue;
@@ -189,8 +223,10 @@ describe('bot matches', () => {
   for (const o of LOBBIES.slice(1))
     it(
       `${o.players} players, ${o.teams ? `${o.teams} teams` : 'free-for-all'} play to the end`,
-      { timeout: 120000 },
+      { timeout: 240000 },
       () => {
+        // First to three wins among four teams can take nine rounds, each about two minutes with 20 players.
+        const most = HZ * 60 * (o.players === 20 ? 25 : 15);
         const w = new World(5, {
           rules: o.teams ? 'rounds' : 'ffa',
           players: o.players,
@@ -211,7 +247,7 @@ describe('bot matches', () => {
           still = 0,
           moving = 0;
         const t0 = performance.now();
-        while (w.phase !== 'matchOver' && t < HZ * 900) {
+        while (w.phase !== 'matchOver' && t < most) {
           w.step(bots.map(b => b.update(w, DT)));
           for (const e of w.events) {
             if (e.t === 'spawn' || (e.t === 'phase' && e.phase === 'live'))

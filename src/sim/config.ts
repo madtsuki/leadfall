@@ -239,6 +239,7 @@ export const MAP = {
   areaPerModule: 210, // square metres of floor for each built-up tile
   laneCover: 0.3, // share of lanes that get something in them
   laneCoverMore: 0.04, // added per player over 6: longer lanes need more to break them up
+  askew: 0.5, // share of cover that can stand on the diagonal and does
   scrapPerPlayer: 2.4,
   open: 0.83, // the hand-made arena's figure
   sight: 13,
