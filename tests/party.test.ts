@@ -317,6 +317,34 @@ describe('a party', () => {
     expect(new Set([a, b, c, d].map(side)).size).toBe(1);
   });
 
+  test('a leader in a public duel comes back after it to whoever is waiting', async () => {
+    const { party, person, end, next, rooms } = place(),
+      [a] = party('A'),
+      { code } = a.room();
+    a.say({ t: 'quick', games: ['duel'] });
+    const rival = person('R');
+    rival.say({ t: 'quick', games: ['duel'] });
+    await settle();
+    expect(rival.room().code).toBe(a.room().code);
+    expect(a.room().home).toBe(false);
+    const b = person('B');
+    b.say({ t: 'join', code });
+    // Both are told, and the duel is played to its end.
+    expect(b.room()).toMatchObject({ open: false, waits: true, home: true, code });
+    expect(a.room()).toMatchObject({ open: true, home: true });
+    expect(rival.room()).toMatchObject({ open: true, home: false });
+    end();
+    await next();
+    for (const p of [a, b]) expect(p.room()).toMatchObject({ open: false, code, phase: 'lobby' });
+    expect(a.room().lead).toBe(true);
+    expect(rival.room()).toMatchObject({ open: true, phase: 'playing' });
+    // And from there they can go on together.
+    a.say({ t: 'quick', games: ['kills'] });
+    expect(b.room().code).toBe(a.room().code);
+    expect(b.room().open).toBe(true);
+    expect(rooms.rooms.size).toBe(3);
+  });
+
   test('someone who was reconnecting follows once back', () => {
     const { party, person, side } = place(),
       [a, b] = party('A', 'B');

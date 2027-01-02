@@ -70,7 +70,7 @@ export class Shop {
 
   /** `pick` is the one marked with a controller, or -1. */
   show(w: World, open: boolean, key: string, pick: number) {
-    this.open = open && w.alloys;
+    this.open = open && w.trades;
     this.root.classList.toggle('show', this.open);
     if (!this.open) return;
     const me = w.players[0],
@@ -127,5 +127,5 @@ export class Shop {
   }
 }
 
-/** The cheapest thing on offer, if anything is. */
-export const canBuy = (w: World) => !w.practice && ALLOYS.some(a => !w.offer(0, a).no);
+/** Whether you have the ore for anything. Never in a match without alloys, or one that is over. */
+export const canBuy = (w: World) => w.trades && !w.practice && ALLOYS.some(a => !w.offer(0, a).no);

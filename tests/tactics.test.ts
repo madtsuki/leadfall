@@ -4,6 +4,8 @@ import { groundFor } from '../src/ai/ground';
 import { sideFor } from '../src/ai/intel';
 import { navFor } from '../src/ai/nav';
 import { headOff, squadFor } from '../src/ai/squad';
+import { Host } from '../src/net/host';
+import { withTier } from '../src/sim/alloys';
 import { mk, raycast } from '../src/sim/arena';
 import { DT, HZ } from '../src/sim/config';
 import { MAPS } from '../src/sim/maps';
@@ -28,7 +30,61 @@ const live = (o: WorldOptions) => {
 };
 const member = (id: number, patient = 0.5) => ({ id, wits: 1, patient });
 
+describe('what a bot makes of its situation', () => {
+  it('a wall it can shoot through still hides it from others', () => {
+    const w = live({ arena: split, alloys: true }),
+      bot = new Bot(0, SKILLS.hard, 5) as unknown as Record<'los' | 'bare', (...a: unknown[]) => boolean>,
+      [from, to] = [v3(-15, 1.5, -5), v3(-15, 1.5, 5)];
+    w.builds[0] = withTier(0, 'mason', 3);
+    expect(bot.bare(w, from, to)).toBe(true);
+    const box = { ...mk('wall', -15, 0, 0, 3, 3, 0.4), wallId: 9 };
+    w.boxes = [...w.boxes, box];
+    w.walls.push({ id: 9, owner: 0, box } as (typeof w.walls)[0]);
+    expect(bot.los(w, to, from)).toBe(true);
+    expect(bot.bare(w, from, to)).toBe(false);
+  });
+  it('goes after people less on its last life', () => {
+    const pushes = (left: number) => {
+      const w = live({ arena: split, rules: 'kills', players: 2, teams: 2, lives: 3 });
+      w.livesLeft[0] = left;
+      let n = 0;
+      for (let seed = 1; seed <= 400; seed++) {
+        const bot = new Bot(0, SKILLS.hard, seed);
+        bot.update(w, DT);
+        // Close by, where there is no time to go round, and with somewhere to wait.
+        const me = w.players[0],
+          news = { pos: v3(me.pos.x + 4, 0, me.pos.z), hp: 100 },
+          mind = bot as unknown as { choose: (...a: unknown[]) => string; stake: () => unknown };
+        mind.stake = () => ({ goal: me.pos, look: news.pos });
+        const play = mind.choose(w, me, news, null, (kind: string) => kind);
+        n += +(play === 'push');
+      }
+      return n;
+    };
+    expect(pushes(0)).toBeLessThan(pushes(2));
+  });
+});
+
 describe('what a side knows', () => {
+  it('is not held against whoever takes over a seat, but is there again for whoever comes back', () => {
+    const host = new Host({
+        match: 1,
+        seed: 1,
+        rules: { rules: 'kills', players: 4, teams: 2, arena: MAPS.causeway },
+        skill: 'hard',
+      }),
+      chases = () => sideFor(host.world, 0).studies[2].chases,
+      send = () => true;
+    host.join(2, 0, send);
+    sideFor(host.world, 0).studies[2].chases = 0.9;
+    host.leave(2);
+    expect(chases()).toBe(0.5);
+    host.join(2, 0, send, undefined, true);
+    expect(chases()).toBe(0.9);
+    host.leave(2);
+    host.join(2, 0, send);
+    expect(chases()).toBe(0.5);
+  });
   it('has no idea of somebody who was never seen or heard', () => {
     const w = live({ arena: split }),
       bot = new Bot(0, SKILLS.hard, 5),

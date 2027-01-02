@@ -30,7 +30,7 @@ import {
 import { ALLOY, ORE, PACE, spentOn, TREE } from '../src/sim/alloys';
 import { isFree, raycast } from '../src/sim/arena';
 import { generate, measure } from '../src/sim/mapgen';
-import { madeFor, type MapId, MAPS } from '../src/sim/maps';
+import { breakfloorFor, madeFor, type MapId, MAPS } from '../src/sim/maps';
 import { dist, norm, sub } from '../src/sim/math';
 import { eyeOf, World, type WorldOptions } from '../src/sim/world';
 
@@ -58,9 +58,10 @@ for (const skill of ['easy', 'normal', 'hard'] as const) {
   const made = (p: number, t: number, flags = false) => [
     ...new Set([madeFor(p, t, flags) ?? 'new', 'new'] as const),
   ];
-  add('duel', 2, 2, { rules: 'rounds', rounds: 4 }, ['foundry', 'anvil', 'new']);
+  add('duel', 2, 2, { rules: 'rounds', rounds: 4 }, ['foundry', 'anvil', 'breakfloor', 'new']);
   for (const p of [4, 6, 8, 10])
     add(`ffa${p}`, p, 0, { rules: 'ffa', target: 10, time: 600, respawn: 5 }, made(p, 0));
+  add('ffa6', 6, 0, { rules: 'rounds', rounds: 3 }, [breakfloorFor(6, 0)]);
   for (const [t, n] of [
     [2, 2],
     [2, 3],
@@ -74,7 +75,17 @@ for (const skill of ['easy', 'normal', 'hard'] as const) {
     [4, 5],
   ]) {
     const size = Array(t).fill(n).join('v');
-    add(`rounds${size}`, t * n, t, { rules: 'rounds', rounds: 3 }, made(t * n, t));
+    add(`rounds${size}`, t * n, t, { rules: 'rounds', rounds: 3 }, [
+      ...made(t * n, t),
+      breakfloorFor(t * n, t),
+    ]);
+    add(
+      `lives${size}`,
+      t * n,
+      t,
+      { rules: 'kills', target: 20, time: 600, respawn: 5, lives: 3 },
+      made(t * n, t),
+    );
     add(`kills${size}`, t * n, t, { rules: 'kills', target: 20, time: 600, respawn: 5 }, made(t * n, t));
     add(`point${size}`, t * n, t, { rules: 'point', target: 100, time: 600, respawn: 5 }, made(t * n, t));
     add(

@@ -142,7 +142,13 @@ describe('best moments of a whole match', () => {
       const w = new World(5, { ...o, time: 300 }),
         bots = w.players.map((_, i) => new Bot(i, SKILLS.hard, i + 1, [])),
         reel = new Reel(w),
-        was: { t: number; at: { x: number; z: number }[]; walls: number; alive: boolean[] }[] = [];
+        was: {
+          t: number;
+          at: { x: number; z: number }[];
+          walls: number;
+          alive: boolean[];
+          builds: number[];
+        }[] = [];
       let over = 0;
       while (!over || w.time < over + PLAY.after) {
         w.step(bots.map(b => b.update(w, DT)));
@@ -155,6 +161,7 @@ describe('best moments of a whole match', () => {
           at: w.players.map(p => ({ x: p.pos.x, z: p.pos.z })),
           walls: w.walls.length,
           alive: w.players.map(p => p.alive),
+          builds: [...w.builds],
         });
         if (w.time > 900) throw new Error('never over');
       }
@@ -174,7 +181,11 @@ describe('best moments of a whole match', () => {
           // Between two pictures somebody can come back elsewhere.
           if (at.alive !== real.alive[c.by]) continue;
           expect(Math.hypot(at.pos.x - real.at[c.by].x, at.pos.z - real.at[c.by].z)).toBeLessThan(0.35);
-          expect(Math.abs(film.walls.length - real.walls)).toBeLessThan(3);
+          // A picture is up to four steps old.
+          expect([0, 1, 2, 3, 4, 5].map(k => was[Math.round(film.t / DT) - 1 - k]?.builds)).toContainEqual(
+            film.builds,
+          );
+          expect(Math.abs(film.scene(w, []).walls.length - real.walls)).toBeLessThan(3);
         }
         expect(kills).toBe(c.kills);
         expect(film.t - start).toBeLessThan(PLAY.span + PLAY.before + PLAY.after + 2.2);

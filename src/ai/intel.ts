@@ -29,6 +29,9 @@ export interface Study {
   haunts: Map<number, number>;
 }
 
+/** Nothing to go on yet. */
+const unknown = (): Study => ({ chases: 0.5, range: 11, sure: 0, haunts: new Map<number, number>() });
+
 /** Seconds until word of something gets round the side. */
 const TELL = 0.6;
 /** Across a square of the map that is looked over as one. */
@@ -61,12 +64,7 @@ export class Side {
     this.lost = Array(n).fill(null);
     this.hits = Array(n).fill(-1);
     this.deaths = Array(n).fill(0);
-    this.studies = Array.from({ length: n }, () => ({
-      chases: 0.5,
-      range: 11,
-      sure: 0,
-      haunts: new Map<number, number>(),
-    }));
+    this.studies = Array.from({ length: n }, unknown);
     this.ground = isDeep(w.arena) ? null : groundFor(w.arena);
     const seen = new Set<number>();
     for (const p of this.ground?.perches ?? []) {
@@ -140,6 +138,14 @@ export class Side {
     this.deaths[id] = w.deaths[id];
     this.falls = this.falls.filter(f => w.time - f.at < GRIM);
     this.falls.push({ pos: copy(w.players[id].pos), at: w.time });
+  }
+  /** Whoever went down comes back somewhere else, so what was known of them no longer holds. Everybody hears of it. */
+  bury() {
+    for (const { id, team } of this.w.players) {
+      if (team === this.team || this.w.deaths[id] === this.deaths[id]) continue;
+      this.deaths[id] = this.w.deaths[id];
+      this.news[id] = this.lost[id] = null;
+    }
   }
   private learn(id: number, what: 'chases' | 'range', to: number) {
     const s = this.studies[id];
@@ -223,6 +229,17 @@ export class Side {
 }
 
 const made = new WeakMap<World, { round: number; sides: Side[] }>();
+/**
+ * Somebody else plays as this one from here on. What each side had learned of the one before is no guide to them.
+ * Returns that, to be given back with them should they return.
+ */
+export function swapStudies(w: World, id: number, known: (Study | undefined)[] = []) {
+  return (made.get(w)?.sides ?? []).map((s, t) => {
+    const was = s?.studies[id];
+    if (s) s.studies[id] = known[t] ?? unknown();
+    return was;
+  });
+}
 export function sideFor(w: World, team: number): Side {
   let all = made.get(w);
   if (!all) made.set(w, (all = { round: w.round, sides: [] }));

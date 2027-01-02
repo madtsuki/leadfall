@@ -347,6 +347,8 @@ Crouching cuts everyone's spread by 30% (`CROUCH_SPREAD`), and the crosshair sho
 - The menu asks for a game, then its size, map, bots and rules, each deciding what the next one offers. `src/games.ts` says which
   maps and rules go with which game. Behind it bots play a match of whatever is picked, and a random map shown there is the
   one Play starts.
+- Rules that go on top of any game (fog, nightfall, alloys) are listed once, as `EXTRAS` in `src/settings.ts`. The menu, the
+  banner at the start and feedback all read that list, and `tests/games.test.ts` checks that each has its texts.
 - Kills, points or rounds to win, lives, respawn time and the time limit are set under Rules in the menu.
 - Tap F for a wall square to where you look. Hold it to aim one, turn it with the wheel, let go to build, or right click to
   cancel. A wall being dug out only stops what is still standing.

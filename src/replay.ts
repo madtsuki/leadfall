@@ -1,19 +1,17 @@
 import { lerp, wrapAngle } from './sim/math';
-import type { Ev, Flag, Player, Post, Wall, World, Zone } from './sim/world';
+import type { Ev, Player, World } from './sim/world';
 
 /** Seconds kept, and how often a picture of everyone is taken. */
 const KEEP = 4.5,
   RATE = 1 / 60;
 
-export interface Still {
+/** What is kept of a world: all that is seen of it, and how far it could be seen in. */
+const SET = ['walls', 'tiles', 'flags', 'builds', 'hour', 'slugs', 'pickups', 'posts', 'zone'] as const;
+type Scene = Pick<World, (typeof SET)[number]>;
+export type Taped = Pick<World, 'time' | 'players'> & Scene;
+export interface Still extends Scene {
   t: number;
   players: Player[];
-  walls: Wall[];
-  tiles: World['tiles'];
-  flags: Flag[];
-  /** Only where the match may have moved on since. */
-  zone?: Zone | null;
-  posts?: Post[];
 }
 export interface Mark {
   t: number;
@@ -29,7 +27,7 @@ export class Tape {
     this.stills = [];
     this.marks = [];
   }
-  record(w: Pick<World, 'time' | 'players' | 'walls' | 'tiles' | 'flags'>, events: Ev[]) {
+  record(w: Taped, events: Ev[]) {
     for (const e of events) this.marks.push({ t: w.time, e });
     const last = this.stills[this.stills.length - 1];
     if (last && w.time - last.t < RATE - 1e-6) return;
@@ -45,6 +43,12 @@ export class Tape {
       walls: w.walls.map(q => ({ ...q })),
       tiles: w.tiles,
       flags: w.flags.map(f => ({ ...f })),
+      builds: [...w.builds],
+      hour: w.hour,
+      slugs: w.slugs.slice(),
+      pickups: w.pickups.map(q => ({ ...q })),
+      posts: w.posts.map(q => ({ ...q })),
+      zone: w.zone && { ...w.zone },
     });
     while (this.stills[0].t < w.time - KEEP) this.stills.shift();
     while (this.marks.length && this.marks[0].t < w.time - KEEP) this.marks.shift();
@@ -80,20 +84,22 @@ export class Film {
   get done() {
     return this.t >= this.stills[this.stills.length - 1].t;
   }
-  get walls() {
-    return this.stills[this.i].walls;
-  }
   get tiles() {
     return this.stills[this.i].tiles;
   }
-  get flags() {
-    return this.stills[this.i].flags;
+  /** The alloys everyone had then. */
+  get builds() {
+    return this.stills[this.i].builds;
   }
-  get zone() {
-    return this.stills[this.i].zone;
-  }
-  get posts() {
-    return this.stills[this.i].posts;
+  /** This world as it stood at this moment. What the film has no record of is as it is now. */
+  scene(w: World, boxes: World['boxes']): World {
+    const still = this.stills[this.i],
+      then = Object.create(w) as World,
+      put = (k: string, value: unknown) => Object.defineProperty(then, k, { value });
+    for (const k of SET) put(k, still[k]);
+    put('time', this.t);
+    put('boxes', boxes);
+    return then;
   }
   /** Moves on, and returns what happened in between. */
   play(dt: number): Ev[] {

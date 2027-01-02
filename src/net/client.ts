@@ -4,6 +4,7 @@ import { DT, LEAD, WEAPONS } from '../sim/config';
 import { copy, type V3, v3 } from '../sim/math';
 import type { Stats } from '../sim/stats';
 import { type Ev, type Input, type Player, type Wall, World } from '../sim/world';
+import type { Taped } from '../replay';
 import { Reader, unwrap, Writer } from './bits';
 import { type Command, round, roundView, writeUpload } from './commands';
 import {
@@ -702,7 +703,7 @@ export class Client {
   }
   private double: Player | null = null;
   /** Everyone as the server had them at the moment shown, you included, for the replay of how you died. */
-  record(dt: number): Pick<World, 'time' | 'players' | 'walls' | 'tiles' | 'flags'> {
+  record(dt: number): Taped {
     const w = this.world,
       got = poseAt(this.frames, this.me, this.view, w.arena.half);
     this.double ??= { ...w.players[0], forge: null, mantle: null };
@@ -713,6 +714,12 @@ export class Client {
       walls: w.walls,
       tiles: w.tiles,
       flags: w.flags,
+      builds: w.builds,
+      hour: w.hour,
+      slugs: w.slugs,
+      pickups: w.pickups,
+      posts: w.posts,
+      zone: w.zone,
     };
   }
   private heardAt = 0;

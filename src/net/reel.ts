@@ -269,8 +269,11 @@ export function develop(clip: Clip, w: World, names: Names = SAME): Film {
       t = timeOf(frame),
       score = readScore(frame.score, w.teams, count, w.flags.length, w.posts.length);
     was = frame;
-    for (let id = 0; id < count; id++)
+    const builds: number[] = Array(count).fill(0);
+    for (let id = 0; id < count; id++) {
       puppets.fill(bodies[names.local(id)], unpack(frame, id, half), EVERY * DT);
+      builds[names.local(id)] = score.players[id].build;
+    }
     for (; next < marks.length && marks[next].t <= t; next++) {
       const { e } = marks[next];
       if (e.t === 'shot') bodies[e.p].sinceShot = 0;
@@ -302,6 +305,11 @@ export function develop(clip: Clip, w: World, names: Names = SAME): Film {
       walls: up,
       tiles: floor,
       flags,
+      builds,
+      hour: clip.hour,
+      // Not in the clip: what is still there of it has to do.
+      slugs: w.slugs.filter(q => q.born <= t),
+      pickups: w.pickups.filter(q => q.born <= t),
       zone: w.zone && { ...score.zone, t: 0, team: side(score.zone.team) },
       posts: w.posts.map((q, i) => {
         const s = score.posts[i];

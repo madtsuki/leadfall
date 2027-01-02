@@ -646,6 +646,8 @@ body:has(#overlay .side) #hud {
 }
 .stats {
   display: grid;
+  /* Wide tables scroll by themselves, not the whole sheet with them. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 26px;
   padding: 22px 28px 26px;
 }
@@ -4365,10 +4367,6 @@ body.pad :is(.games, .seg) input:focus + span {
   .bars {
     height: 84px;
   }
-}
-/* The match is over: there is nothing left to buy. */
-#hud.playing .film .buy {
-  display: none;
 }
 /* A replay is there to be watched, so the names can be larger than they are in the way of a fight. */
 #hud.filming .tags div {

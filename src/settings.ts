@@ -112,8 +112,15 @@ export type Game = (typeof GAMES)[number];
 export const readGames = (from: unknown): Game[] =>
   Array.isArray(from) ? GAMES.filter(g => from.includes(g)) : [];
 
+/**
+ * Rules that go on top of any game, each on or off. Menus, banners and the HUD all go by this list, so a new one only has
+ * to be added here, and given its texts: `opt_`, `rule_` and a note.
+ */
+export const EXTRAS = ['fog', 'nightfall', 'alloys'] as const;
+export type Extra = (typeof EXTRAS)[number];
+
 /** Rules that a public match sometimes has on top of its game, unless somebody in it would rather not. */
-export const TWISTS = ['fog', 'nightfall'] as const;
+export const TWISTS = ['fog', 'nightfall'] as const satisfies readonly Extra[];
 export type Twist = (typeof TWISTS)[number];
 /** The same as for games, but wanting none of them is fine. */
 export const readTwists = (from: unknown): Twist[] =>

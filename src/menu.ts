@@ -3,11 +3,22 @@ import type { Career } from './sim/stats';
 import { EARSHOT } from './net/voice';
 import type { MicState } from './voice';
 import { type Action, nameFor } from './binds';
+import { padActions } from './pad';
 import { badgeRow } from './badges';
 import { careerPage, type Entry, headline, matchPage } from './statsUi';
-import { always, dials, type Game, gameOf, GAMES, placeOf, places, toGame } from './games';
+import { always, dials, extrasOf, type Game, gameOf, GAMES, placeOf, places, toGame } from './games';
 import { FOG, NIGHT } from './sim/config';
-import { CHOICES, load, RANGES, readGames, readTwists, type Settings, type Twist, TWISTS } from './settings';
+import {
+  CHOICES,
+  EXTRAS,
+  load,
+  RANGES,
+  readGames,
+  readTwists,
+  type Settings,
+  type Twist,
+  TWISTS,
+} from './settings';
 import type { Hat } from './hats';
 import { hatsUi } from './hatsUi';
 import { feedbackUi } from './feedbackUi';
@@ -99,6 +110,8 @@ interface Hooks {
 export interface After {
   /** Seconds until the next match, or 0 if none comes by itself. */
   next: number;
+  /** You go back to your party then, instead of into another match. */
+  home: boolean;
   /** There is a party's room to go back to. */
   room: boolean;
   go: () => void;
@@ -136,8 +149,9 @@ const text = (k: string) => (S as unknown as Record<string, string>)[k];
 const gameName = (s: MatchOptions) => text(`game_${gameOf(s)}`);
 const placeName = (p: ReturnType<typeof placeOf>) =>
   text(`map_${p.map && p.value !== 'breakfloor' ? p.map : p.value}`);
-/** What you do and what wins, in a sentence. */
-function gist(s: MatchOptions, g: Game = gameOf(s)) {
+/** What you do and what wins, in a sentence. `people`: others may play, not only bots. */
+function gist(s: MatchOptions, people = false) {
+  const g = gameOf(s);
   const n = {
     duel: s.rounds,
     ffa: breaks(s) ? s.teamRounds : s.kills,
@@ -147,15 +161,22 @@ function gist(s: MatchOptions, g: Game = gameOf(s)) {
     domination: s.teamHold,
     flag: s.teamFlags,
   }[g];
-  const k = g === 'ffa' && breaks(s) ? 'ffaFloor' : g === 'flag' && n === 1 ? 'flagOne' : g;
+  const k =
+    g === 'ffa' && breaks(s)
+      ? 'ffaFloor'
+      : g === 'flag' && n === 1
+        ? 'flagOne'
+        : g === 'duel' && people
+          ? 'duelOnline'
+          : g;
   return fill(text(`goal_${k}`), { n });
 }
 /** The rules as they are set, in a few words. */
 const inShort = (s: MatchOptions) =>
   baseRules(s) +
-  (s.fog === 'on' ? S.ruleFog : '') +
-  (s.nightfall === 'on' ? S.ruleNightfall : '') +
-  (s.alloys === 'on' ? S.ruleAlloys : '');
+  extrasOf(s)
+    .map(e => text(`rule_${e}`))
+    .join('');
 function baseRules(s: MatchOptions) {
   const goal = goalOf(s),
     time = (n: number) => (n ? fill(S.rule_time, { n }) : S.rule_noTime);
@@ -180,8 +201,7 @@ const sizeOf = (s: MatchOptions) =>
 /** What Quick match would play of this. */
 const publicly = (g: Game) => readOptions(QUICK[g], load(null, false));
 /** What that is about, against people. */
-const publicGist = (g: Game) =>
-  g === 'duel' ? fill(S.goal_duelOnline, { n: publicly(g).rounds }) : gist(publicly(g));
+const publicGist = (g: Game) => gist(publicly(g), true);
 /** Which rules were turned down for public matches, in a few words. */
 const without = (twists: Twist[]) => {
   const off = TWISTS.filter(t => !twists.includes(t));
@@ -252,7 +272,7 @@ function gamesPage({ games, twists, party, changed, twisted }: Wanted) {
 }
 
 /** The rows under the games. There are as many whatever is picked, so nothing ever moves. */
-function lobby(s: MatchOptions) {
+function lobby(s: MatchOptions, people: boolean) {
   const place = placeOf(s),
     note =
       place.value === 'new' && s.mode !== 'duel' && !places(s).some(p => p.value === 'made')
@@ -260,7 +280,7 @@ function lobby(s: MatchOptions) {
         : place.value;
   return `${
     s.mode === 'duel'
-      ? `<div class="row"><span>${S.players}</span><span class="fixed">${S.pair}</span></div>`
+      ? `<div class="row"><span>${S.players}</span><span class="fixed">${people ? S.pairOnline : S.pair}</span></div>`
       : s.mode === 'ffa'
         ? seg('ffa', S.players, v => v, s.ffa)
         : `<div class="row"><span>${S.teamsRow}</span><div class="sizes"><fieldset><legend class="unseen">${S.teamsRow}</legend>${choices('teams', v => v, s.teams)}</fieldset><span>${S.teamsOf}</span><fieldset><legend class="unseen">${S.teamsOfFull}</legend>${choices('team', v => v, s.team)}</fieldset></div></div>`
@@ -277,7 +297,7 @@ function lobby(s: MatchOptions) {
 }
 
 /** Game, size, map and bots, in the order they decide each other. */
-function setup(s: MatchOptions, changed: (o: Partial<MatchOptions>) => void) {
+function setup(s: MatchOptions, people: boolean, changed: (o: Partial<MatchOptions>) => void) {
   const root = el(`<div class="setup">
     <fieldset class="games"><legend class="unseen">${S.game}</legend>${GAMES.map(
       g =>
@@ -287,8 +307,8 @@ function setup(s: MatchOptions, changed: (o: Partial<MatchOptions>) => void) {
     <div class="rows"></div></div>`);
   const rows = root.querySelector<HTMLElement>('.rows')!;
   const paint = () => {
-    root.querySelector('.gist')!.textContent = gist(s);
-    rows.innerHTML = lobby(s);
+    root.querySelector('.gist')!.textContent = gist(s, people);
+    rows.innerHTML = lobby(s, people);
   };
   paint();
   root.addEventListener('change', e => {
@@ -318,9 +338,9 @@ const DIAL: Partial<Record<Pick, [note: string, name?: (v: Value) => Value]>> = 
   teamHold: [S.optTeamHoldNote],
   teamFlags: [S.optTeamFlagsNote],
   lives: [S.optLivesNote, v => v || S.endless],
-  fog: [fill(S.optFogNote, { n: FOG.far }), v => text(`fog_${v}`)],
-  nightfall: [fill(S.optNightfallNote, { n: NIGHT.far }), v => text(`fog_${v}`)],
-  alloys: [S.optAlloysNote, v => text(`fog_${v}`)],
+  fog: [fill(S.optFogNote, { n: FOG.far }), v => text(`extra_${v}`)],
+  nightfall: [fill(S.optNightfallNote, { n: NIGHT.far }), v => text(`extra_${v}`)],
+  alloys: [S.optAlloysNote, v => text(`extra_${v}`)],
   stay: [S.optStayNote, v => fill(S.seconds, { n: v })],
 };
 DIAL.respawn = DIAL.teamRespawn = [S.optRespawnNote, v => fill(S.seconds, { n: v })];
@@ -345,8 +365,8 @@ function rulesOf(s: MatchOptions, changed: (o: Partial<MatchOptions>) => void) {
     const i = e.target as HTMLInputElement,
       o = { [i.name]: valueOf(i) } as Partial<MatchOptions>;
     Object.assign(s, o);
-    if (['lives', 'fog', 'nightfall', 'alloys'].includes(i.name)) {
-      // Limited lives bring a rule of their own, and a single one takes one away. So do fog, nightfall and alloys.
+    if (['lives', ...EXTRAS].includes(i.name)) {
+      // Limited lives bring a rule of their own, and a single one takes one away. The extras bring theirs too.
       paint();
       root.querySelector<HTMLElement>(`[name=${i.name}]:checked`)?.focus();
     }
@@ -542,7 +562,7 @@ export class Menus {
     const short = () => (side.querySelector('#rules')!.textContent = inShort(s));
     short();
     side.querySelector('form')!.prepend(
-      setup(s, () => {
+      setup(s, false, () => {
         short();
         this.on.sound();
         this.on.save();
@@ -712,6 +732,8 @@ export class Menus {
 
   private inRoom: RoomState | null = null;
   private nextAt = 0;
+  /** The party comes next, not another match. */
+  private nextHome = false;
   private clock = 0;
   /** Who is here and what will be played. Called again on every change, it only redraws what is inside. */
   room(r: RoomState, trouble?: Trouble) {
@@ -816,8 +838,9 @@ export class Menus {
             ? `<button class="btn quiet rules match" id="${find ? 'games' : 'match'}" type="button">${find ? ticked(fit, r.twists, GAMES.length - (many ? 1 : 0)) : this.summary(r.options)}</button>`
             : `<div class="match">${
                 // Between public matches the next game isn't picked yet: it will be one of those you ticked.
+                // Your leader's ticks, even those a party can't play: there is nothing for you to put right.
                 find
-                  ? ticked(fit, r.twists, GAMES.length - (many ? 1 : 0))
+                  ? ticked(fit.length ? fit : r.games, r.twists, GAMES.length - (many ? 1 : 0))
                   : r.next
                     ? ticked(r.games, r.twists)
                     : this.summary(r.options)
@@ -830,11 +853,13 @@ export class Menus {
               ? `<button class="btn main" id="follow" type="button">${S.follow}</button>`
               : `<p class="waiting ${busy || (r.open && !r.next) ? 'work' : ''}" role="status">${
                   behind
-                    ? S.followWaits
+                    ? r.home
+                      ? S.followDuel
+                      : S.followWaits
                     : busy || (r.open && !r.next)
                       ? S.building
                       : r.open
-                        ? fill(S.nextIn, { n: r.next })
+                        ? fill(r.home ? S.homeIn : S.nextIn, { n: r.next })
                         : r.phase === 'playing'
                           ? S.matchOn
                           : fill(S.waitingHost, { name: host?.name ?? '' })
@@ -868,7 +893,7 @@ export class Menus {
       this.on.sound();
       this.on.room.aim({ find: (e.target as HTMLInputElement).value === 'find' });
     });
-    if (r.open && r.next) this.count(r.next);
+    if (r.open && r.next) this.count(r.next, !!r.home);
     act('#settings', () => this.openSettings());
     act('#leave', this.on.room.leave);
     for (let t = 0; t < teams; t++) act(`#team${t}`, () => this.on.room.team(t));
@@ -1033,7 +1058,7 @@ export class Menus {
         `<div class="side" role="dialog" aria-modal="true" aria-label="${r.title}">${this.report(r)}
         <div class="stack"><p class="talk"></p>${
           after.next
-            ? `<p class="waiting" role="timer">${fill(S.nextIn, { n: after.next })}</p>`
+            ? `<p class="waiting" role="timer">${fill(after.home ? S.homeIn : S.nextIn, { n: after.next })}</p>`
             : after.room
               ? `<button class="btn main" id="go">${S.backToRoom}</button>`
               : ''
@@ -1047,12 +1072,13 @@ export class Menus {
         },
       ),
     );
-    if (after.next) this.count(after.next);
+    if (after.next) this.count(after.next, after.home);
   }
-  /** Counts down to the next public match, on whichever panel says so. */
-  private count(next: number) {
+  /** Counts down to the next public match, or to going back to the party, on whichever panel says so. */
+  private count(next: number, home: boolean) {
     clearInterval(this.clock);
     this.nextAt = performance.now() + next * 1000;
+    this.nextHome = home;
     const p = this.side!.querySelector('.waiting')!;
     this.clock = window.setInterval(() => {
       if (!p.isConnected) return clearInterval(this.clock);
@@ -1064,13 +1090,17 @@ export class Menus {
     const left = Math.max(0, Math.ceil((this.nextAt - performance.now()) / 1000)),
       p = this.side!.querySelector('.waiting')!,
       over = this.sheet?.querySelector('.soon');
-    p.textContent = left ? fill(S.nextIn, { n: left }) : S.building;
+    p.textContent = left
+      ? fill(this.nextHome ? S.homeIn : S.nextIn, { n: left })
+      : this.nextHome
+        ? S.homeNow
+        : S.building;
     p.classList.toggle('work', !left);
     if (over) over.textContent = p.textContent;
   }
   /** The server's word on when that is, which changes when the room goes into another. */
-  nextIn(next: number) {
-    if (next && this.side?.querySelector('[role=timer]')) this.count(next);
+  nextIn(next: number, home: boolean) {
+    if (next && this.side?.querySelector('[role=timer]')) this.count(next, home);
   }
   ended(r: Report) {
     this.watchable(
@@ -1139,11 +1169,11 @@ export class Menus {
     this.openSheet(S.matchSettings, [], 'match', () => {
       const page = el('<div class="whole"></div>'),
         rules = rulesOf(s, o => {
-          page.querySelector('.gist')!.textContent = gist(s);
+          page.querySelector('.gist')!.textContent = gist(s, true);
           tell(o);
         });
       page.append(
-        setup(s, o => {
+        setup(s, true, o => {
           rules.paint();
           tell(o);
         }),
@@ -1285,9 +1315,7 @@ export class Menus {
   /** What each button does on the controller that is plugged in. */
   private pads() {
     if (this.on.pad('fire') === null) return `<p>${S.padNone}</p>`;
-    const list: Action[] = ['forward', 'sprint', 'jump', 'crouch', 'fire', 'aim', 'wall', 'heal', 'dig', 'melt', 'dump']; // prettier-ignore
-    const more: Action[] = ['pistol', 'smg', 'shotgun', 'sniper', 'nextGun', 'emote', 'skip', 'talk'];
-    return `<dl>${[...list, ...more]
+    return `<dl>${padActions()
       .map(
         a => `<div><dt>${a === 'forward' ? S.groupMove : S.actions[a]}</dt><dd>${this.on.pad(a)}</dd></div>`,
       )

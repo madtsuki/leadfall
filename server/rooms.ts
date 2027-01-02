@@ -238,7 +238,14 @@ class Room {
   get out() {
     return this.party.filter(m => m.room !== this);
   }
+  /** Those in a public duel here whose friends are waiting. It has no place for them, so these go back after it. */
+  get awaited() {
+    return this.open && this.options.mode === 'duel'
+      ? this.members.filter(m => m.party?.members.some(q => q.waits && q.conn))
+      : [];
+  }
   tell() {
+    const home = this.open ? this.awaited : (this.host?.room?.awaited ?? []);
     const next =
       this.phase === 'results' ? Math.max(1, Math.round((this.nextAt - this.all.clock()) / 1000)) : 0;
     for (const m of this.members)
@@ -265,6 +272,7 @@ class Room {
           lead: m.party?.host === m,
           party: !!m.party,
           waits: m.waits && this.out.length > 0,
+          home: home.includes(this.open ? m : this.host!),
           next,
         },
       });
@@ -295,6 +303,8 @@ class Room {
       m.party = this;
     }
     this.host ??= list[0];
+    // With the leader here there is nobody left to go after.
+    if (!this.open && list.includes(this.host)) for (const m of this.party) m.waits = false;
     this.emptyAt = 0;
     this.settle();
     if (this.match) for (const m of list) this.seat(m, now);
@@ -417,6 +427,8 @@ class Room {
     if (this.all.closing) return stop('restarting');
     if (!this.open && this.party.length > this.size) return this.tellAll({ t: 'problem', what: 'tooSmall' });
     if (this.open) {
+      for (const m of this.awaited) this.all.home(m, now);
+      if (!this.members.length) return;
       if (this.all.merge(this, now)) return;
       if (this.phase === 'results') {
         this.all.fetch(this, now);
@@ -428,14 +440,13 @@ class Room {
     if (!ring) return stop('busy');
     this.phase = 'building';
     this.nextAt = 0;
+    // Strangers take turns on the two duel maps.
+    if (this.open && this.options.mode === 'duel')
+      this.options = { ...this.options, map: (['foundry', 'anvil'] as const)[this.number % 2] };
     this.tell();
     const seed = randomInt(1, 1e9);
     try {
-      // Strangers take turns on the two duel maps.
-      const made =
-        this.open && this.options.mode === 'duel'
-          ? (['foundry', 'anvil'] as const)[this.number % 2]
-          : mapOf(this.options);
+      const made = mapOf(this.options);
       const plan = made
         ? null
         : await this.all.build(this.place, seed, players, this.options.mode === 'ffa' ? 0 : teams);
@@ -479,9 +490,10 @@ class Room {
   broke(now: number) {
     this.shut();
     this.phase = 'lobby';
-    this.tellAll({ t: 'problem', what: 'buildFailed' });
     if (this.open) this.nextAt = now + 5000;
     this.tell();
+    // Last, as the room is drawn afresh when told of.
+    this.tellAll({ t: 'problem', what: 'buildFailed' });
   }
   /** Stops playing, whatever happens to the room. */
   shut() {
@@ -506,7 +518,10 @@ class Room {
       const list = Array.from({ length: g.seats }, (_, i) => i).filter(
         i => !this.members.some(q => q !== m && q.seat === i),
       );
-      m.seat = list.find(i => Math.floor(i / each) === m.team) ?? list[0] ?? -1;
+      // Somebody still in it, if there is anyone: the others may have no lives left.
+      const own = list.filter(i => Math.floor(i / each) === m.team),
+        up = (i: number) => g.where.at(i).alive;
+      m.seat = own.find(up) ?? own[0] ?? list.find(up) ?? list[0] ?? -1;
       if (m.seat < 0) return;
       m.team = Math.floor(m.seat / each);
     }
@@ -917,12 +932,8 @@ export class Rooms {
         return me.conn?.say({ t: 'room', room: null });
       case 'options': {
         if (!room || room.host !== me || room.open || room.phase !== 'lobby') return;
-        const next = readOptions(m.options, room.options);
-        if (matchRules(next).players < room.party.length) {
-          no('tooSmall');
-          return room.tell();
-        }
-        room.options = next;
+        // One with too few places is taken as well, and can't be started: the size may be what they change next.
+        room.options = readOptions(m.options, room.options);
         room.settle();
         return room.tell();
       }
@@ -995,6 +1006,11 @@ export class Rooms {
   fetch(r: Room, now: number) {
     for (const party of new Set(r.members.map(m => m.party)))
       for (const m of party ? [...party.members] : []) if (m.waits && m.conn) this.follow(m, now);
+  }
+  /** Back to the party from a public match. */
+  home(m: Member, now: number) {
+    this.part([m]);
+    m.party!.enter([m], now);
   }
   /** After the party into its match, now or once there is a place. */
   private follow(m: Member, now: number) {

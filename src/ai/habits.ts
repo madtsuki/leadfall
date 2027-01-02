@@ -13,6 +13,7 @@ export interface Habit {
   /** How much those crossings are in one place: 0 all over, 1 the same every time. */
   steady: number;
 }
+const unknown = (): Habit => ({ rounds: 0, waits: 0.5, cross: null, steady: 0 });
 interface Round {
   /** Quarter turns from their start to the first one on the map. */
   turn: number;
@@ -43,7 +44,7 @@ export class Habits {
   private start = 0;
 
   constructor(private w: World) {
-    this.of = w.players.map(() => ({ rounds: 0, waits: 0.5, cross: null, steady: 0 }));
+    this.of = w.players.map(unknown);
     this.now = this.blank();
   }
   private blank = (): Round[] => this.w.players.map(() => ({ turn: 0, first: null, at: Infinity }));
@@ -101,6 +102,13 @@ export class Habits {
 }
 
 const made = new WeakMap<World, Habits>();
+/** Somebody else plays as this one from here on. Returns the habits of the one before. */
+export function swapHabit(w: World, id: number, known = unknown()) {
+  const h = made.get(w),
+    was = h?.of[id];
+  if (h) h.of[id] = known;
+  return was;
+}
 /** Shared by every bot in the match, and gone with it. */
 export function habitsFor(w: World): Habits {
   let h = made.get(w);

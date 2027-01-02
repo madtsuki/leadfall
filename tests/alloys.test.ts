@@ -266,6 +266,15 @@ describe('what alloys do', () => {
     expect(me.hp).toBeCloseTo(50 + 50 * ALLOY.lodestone.health);
     expect(me.lead).toBeCloseTo(10 + 50 * ALLOY.lodestone.lead);
   });
+  it('a shield counts the same for whoever hits it and whoever wears it', () => {
+    const w = match(3);
+    w.players[1].shield = 5;
+    w.players[0].weapon = 'pistol';
+    run(w, 1.5, { fire: true, aim: v3(0, 1.1, -3) });
+    expect(w.players[1].shield).toBe(0);
+    expect(w.stats[0].damage).toBeGreaterThan(5);
+    expect(w.stats[1].taken).toBeCloseTo(w.stats[0].damage, 6);
+  });
   it('lodestone pulls in lead, but not what you have just thrown away', () => {
     const w = match(40),
       me = w.players[0],
@@ -343,5 +352,15 @@ describe('bots', () => {
       expect(tiersIn(b)).toBeGreaterThan(1);
       expect(ALLOYS.filter(a => tierOf(b, a) === 3).length).toBeLessThan(2);
     }
+  });
+  it('go on to what they can have when somebody else mastered another in their place', () => {
+    const w = new World(1, { alloys: true }),
+      bot = new Bot(0, SKILLS.normal, 3),
+      [a, b] = bot.taste,
+      other = ALLOYS.find(q => !bot.taste.slice(0, 3).includes(q))!;
+    w.ore[0] = 5000;
+    w.builds[0] = withTier(withTier(withTier(0, a, 2), b, 1), other, 3);
+    const shop = (bot as unknown as { shop: (w: World, p: unknown) => number }).shop(w, w.players[0]);
+    expect(ALLOYS[shop - 1]).toBe(b);
   });
 });

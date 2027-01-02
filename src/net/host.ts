@@ -1,4 +1,6 @@
 import { Bot, dealStyles, SKILLS } from '../ai/bot';
+import { swapHabit } from '../ai/habits';
+import { swapStudies } from '../ai/intel';
 import { type Arena, type Box, liveBoxes, raycast } from '../sim/arena';
 import { type MapId, nameOf } from '../sim/maps';
 import { DT } from '../sim/config';
@@ -220,6 +222,8 @@ export class Host {
     this.bots[i] = bot;
     this.seats[i] = { link: null, bot };
   }
+  /** What the bots had learned of whoever left a seat, until they are back or somebody else has it. */
+  private learned: { studies: ReturnType<typeof swapStudies>; habit: ReturnType<typeof swapHabit> }[] = [];
   /** Puts a person in a seat a bot was keeping warm. */
   join(i: number, now: number, send: Link['send'], onGot?: Link['onGot'], back = false) {
     this.bots[i] = null;
@@ -232,12 +236,18 @@ export class Host {
       this.reel.forget(i);
       this.pace.forget(i);
     }
+    const was = back ? this.learned[i] : undefined;
+    swapStudies(this.world, i, was?.studies);
+    swapHabit(this.world, i, was?.habit);
+    delete this.learned[i];
     link.last.yaw = this.world.players[i].yaw;
     this.seats[i] = { link, bot: null };
     return link;
   }
   leave(i: number) {
-    if (this.seats[i].link) this.toBot(i);
+    if (!this.seats[i].link) return;
+    this.toBot(i);
+    this.learned[i] = { studies: swapStudies(this.world, i), habit: swapHabit(this.world, i) };
   }
   start(link: Link): Start {
     const w = this.world,
@@ -611,8 +621,14 @@ export class Host {
       if (until - this.tick < SIGHT.every && (this.tick / STEP + id) % (SIGHT.every / STEP) === 0) {
         // About how far both could run before word of it gets there.
         const lead = Math.min(5.5, 1.6 + link.rtt * 0.015);
-        const eyes = me.alive ? [me] : [me, ...ps.filter(m => m.alive && m.team === me.team)];
-        if (eyes.some(m => this.mightSee(m, q, lead))) link.views[id] = this.tick + SIGHT.hold;
+        const mates = ps.filter(m => m !== me && m.alive && m.team === me.team);
+        if (
+          this.mightSee(me, q, lead) ||
+          // In fog and dark a teammate's eyes count as yours, though not for what stands behind something from you.
+          ((!me.alive || ((w.fog || w.nightfall) && this.clear(me, q, lead))) &&
+            mates.some(m => this.mightSee(m, q, lead)))
+        )
+          link.views[id] = this.tick + SIGHT.hold;
       }
       if ((link.views[id] ?? 0) > this.tick) bits |= 1 << id;
     }
@@ -627,10 +643,16 @@ export class Host {
     if (!w.reaches(a, b, 2 * lead)) return false;
     if (d < SIGHT.loud * w.noise(b) && !w.quiet(b) && !b.crouching && Math.hypot(b.vel.x, b.vel.z) > 2)
       return true;
+    return this.clear(a, b, lead);
+  }
+  /** Whether nothing stands between them, or won't in a moment. */
+  private clear(a: Player, b: Player, lead: number) {
+    const w = this.world,
+      d = Math.max(0.1, dist(a.pos, b.pos));
     const sx = (-(b.pos.z - a.pos.z) / d) * lead,
       sz = ((b.pos.x - a.pos.x) / d) * lead,
       at = (p: Player, k: number, up: number) => v3(p.pos.x + sx * k, p.pos.y + 1.6 + up, p.pos.z + sz * k),
-      clear = (o: V3, t: V3) => {
+      free = (o: V3, t: V3) => {
         const l = dist(o, t);
         return !raycast(w.boxes, o, v3((t.x - o.x) / l, (t.y - o.y) / l, (t.z - o.z) / l), l);
       };
@@ -642,7 +664,7 @@ export class Host {
         [1, -1],
         [-1, 1],
       ])
-        if (clear(at(a, m, up), at(b, n, up))) return true;
+        if (free(at(a, m, up), at(b, n, up))) return true;
     return false;
   }
 

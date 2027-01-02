@@ -460,6 +460,8 @@ export class World {
   points: number[];
   /** Lives left after this one, by player. */
   livesLeft: number[];
+  /** How many each player starts with, or Infinity. */
+  private readonly livesEach: number;
   zone: Zone | null = null;
   private stay: number;
   /** The points, when they play domination. */
@@ -500,7 +502,8 @@ export class World {
       ] ??
       0;
     this.points = Array(this.teams).fill(0);
-    this.livesLeft = Array(n).fill(((this.rules === 'kills' && o.lives) || Infinity) - 1);
+    this.livesEach = (this.rules === 'kills' && o.lives) || Infinity;
+    this.livesLeft = Array(n).fill(this.livesEach - 1);
     this.stay = o.stay ?? ZONE.stay;
     if (this.rules === 'point') this.zone = { i: 0, t: ZONE.first, open: false, team: -1, contested: false };
     if (this.rules === 'domination')
@@ -563,9 +566,9 @@ export class World {
     return this.teams === this.kills.length;
   }
   /** Where the point is `ahead` moves from now. */
-  zoneAt(ahead = 0, zone = this.zone!): V3 {
+  zoneAt(ahead = 0): V3 {
     const list = this.arena.points ?? [this.arena.centre];
-    return list[(zone.i + ahead) % list.length];
+    return list[(this.zone!.i + ahead) % list.length];
   }
   inZone(p: Player, r = ZONE.radius) {
     return this.within(p, this.zoneAt(), r);
@@ -585,7 +588,15 @@ export class World {
     return this.players.filter(q => q.team !== p.team);
   }
 
-  /** How far the match has got, 0 to 1: by rounds won and played, or by the clock or the score. */
+  /** How near limited lives are to deciding it, 0 to 1: what all but the best-off team have used up. */
+  private get spent() {
+    if (this.livesEach === Infinity) return 0;
+    const used = Array<number>(this.teams).fill(0),
+      each = (this.livesLeft.length / this.teams) * this.livesEach;
+    this.livesLeft.forEach((n, i) => (used[this.teamOf(i)] += (this.livesEach - Math.max(0, n + 1)) / each));
+    return (used.reduce((a, b) => a + b, 0) - Math.min(...used)) / (this.teams - 1);
+  }
+  /** How far the match has got, 0 to 1: by rounds won and played, or by the clock, the score or the lives. */
   private get progress() {
     if (!this.comesBack) {
       const before = Math.max(1, this.winsNeeded - 1);
@@ -596,6 +607,7 @@ export class World {
       Math.max(
         this.limit < Infinity ? 1 - this.timeLeft / this.limit : 0,
         Math.max(...this.points) / (this.target || Infinity),
+        this.spent,
       ),
     );
   }
@@ -609,6 +621,10 @@ export class World {
   get dark() {
     const k = clamp((this.hour - NIGHT.from) / (NIGHT.full - NIGHT.from), 0, 1);
     return this.nightfall ? k * k * (3 - 2 * k) : 0;
+  }
+  /** Whether alloys can be had: the match has them, and isn't over. */
+  get trades() {
+    return this.alloys && this.phase !== 'matchOver';
   }
   /** Whether people can be out of sight though nothing stands between. */
   get dim() {
@@ -653,18 +669,17 @@ export class World {
     return !b.veil || a.team === b.team ? 1 : showing(b.veil, far);
   }
   /**
-   * Whether any of these people can make this one out. Any part of them showing is enough. `then` is how things stood
-   * at another time, for replays.
+   * Whether any of these people can make this one out. Any part of them showing is enough.
    */
-  spotted(eyes: Player[], q: Player, then: { boxes: Box[]; flags: Flag[] } = this) {
-    if (!this.dim || then.flags.some(f => f.by === q.id)) return true;
+  spotted(eyes: Player[], q: Player) {
+    if (!this.dim || this.flags.some(f => f.by === q.id)) return true;
     const parts = [headOf(q), chestOf(q), v3(q.pos.x, q.pos.y + 0.2, q.pos.z)];
     return eyes.some(p => {
       if (p.team === q.team) return true;
       if (!this.reaches(p, q)) return false;
       if (!this.fog) return true;
       const eye = eyeOf(p);
-      return parts.some(at => !raycast(then.boxes, eye, norm(sub(at, eye)), dist(at, eye)));
+      return parts.some(at => !raycast(this.boxes, eye, norm(sub(at, eye)), dist(at, eye)));
     });
   }
 
@@ -819,15 +834,18 @@ export class World {
     if (this.zone) this.stepZone(this.zone, dt);
     this.stepPosts(dt);
     this.stepFlags(dt);
+    // Without lives a team is out, however well it was doing.
+    let points = this.points;
     if (this.rules === 'kills') {
       const left = new Set(this.players.filter(p => p.alive || this.livesLeft[p.id] >= 0).map(p => p.team));
       if (left.size === 1) return this.setPhase('matchOver', 0, [...left][0]);
+      if (left.size) points = points.map((n, t) => (left.has(t) ? n : -1));
     }
-    const top = Math.max(...this.points),
-      lead = this.points.filter(k => k === top).length;
+    const top = Math.max(...points),
+      lead = points.filter(k => k === top).length;
     // Points come in for everyone at once in domination, so there a tie can be at the target too.
     if ((top >= this.target && (lead === 1 || !this.posts.length)) || (this.timeLeft <= 0 && lead === 1))
-      this.setPhase('matchOver', 0, this.points.indexOf(top));
+      this.setPhase('matchOver', 0, points.indexOf(top));
   }
   /**
    * A team alone on the point scores a point a second. With two teams anyone else in there stops it. With more, somebody
@@ -1076,7 +1094,7 @@ export class World {
   }
   private choose(p: Player, n: number) {
     const a = ALLOYS[n - 1];
-    if (!this.alloys || !a || p.forge || this.phase === 'matchOver') return;
+    if (!this.trades || !a || p.forge) return;
     if (p.smelt) {
       const same = p.smelt === n;
       p.smelt = p.smeltT = 0;
@@ -1584,7 +1602,6 @@ export class World {
     v.shield -= stopped;
     dmg -= stopped / bite;
     const took = Math.min(dmg, v.hp);
-    this.stats[v.id].taken += took;
     this.struck[v.id] = { by, at: this.time, dir };
     v.hp -= dmg;
     v.emote = 0;
@@ -1592,6 +1609,8 @@ export class World {
     v.vel.z += dir.z * push * 0.5;
     this.feed(this.players[by], took);
     const dealt = took + stopped / bite;
+    // The same number for both sides, whether a shield or the body took it.
+    this.stats[v.id].taken += dealt;
     if (v.hp > 0) return dealt;
     this.goDown(v, by, weapon, head, pos, dir, 3 + push);
     return dealt;

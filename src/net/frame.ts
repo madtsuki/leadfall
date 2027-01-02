@@ -372,6 +372,7 @@ const YES = [
   'sliding',
   'triggerHeld',
   'digging',
+  'helm',
 ] as const;
 /** Every number that decides what you can do next, exact enough to carry on from. */
 export const SELF = 6 + CORE.length + 1 + 1 + 1 + 4 + 2 + 11;
