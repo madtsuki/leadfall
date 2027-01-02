@@ -139,6 +139,9 @@ It needs a mouse and keyboard or a controller, and a browser with WebGL 2.
 - **Quick match:** you tick the games you would play, all of them at first, and land in the fullest public match of
   those, or a new one with bots. After each match the room goes on to another game that everyone in it ticked, or moves
   into a fuller room if all of them fit there. Every public game but the duel has 8 places, so nobody is dropped.
+- **Special rules:** one public match in three (`TWIST_EVERY`) is rolled the fog of war or nightfall, never both. Each can
+  be unticked under the games. Nobody is put in a match with a rule they unticked, and a roll that somebody in the room
+  turned down becomes a plain match. In a party the leader's ticks count.
 - **Parties:** a party has a code and a room of its own, which it keeps while it is out in a public match. Up to 4 go in
   together, always on the same side, and only the leader takes them in or back. Whoever joins later follows as soon as
   there is a place. Bigger parties can play private matches. `tests/party.test.ts` holds the rules.
@@ -203,7 +206,7 @@ enough, and that every start and pile of lead can be walked to.
 
 ## Fog of war
 
-A rule for any match, off by default. You are only shown who you, or a teammate, could really see: within 20 m (`FOG` in
+A rule for any match, off by default. Public matches sometimes have it. You are only shown who you, or a teammate, could really see: within 20 m (`FOG` in
 `src/sim/config.ts`), with a clear line from the eyes of the body, not of the camera behind it. So looking round a corner
 without stepping out shows the place, never who is there. Firing gives you away from any distance to whoever has a clear
 line, and a sniper's scope sees twice as far. Footsteps, gunfire and the marks for them still come through.
@@ -217,7 +220,7 @@ line, and a sniper's scope sees twice as far. Footsteps, gunfire and the marks f
 
 ## Nightfall
 
-A rule for any match, off by default. The sun goes down as the match gets on, by the clock or the score, whichever is
+A rule for any match, off by default. Public matches sometimes have it. The sun goes down as the match gets on, by the clock or the score, whichever is
 further, and by rounds where there are rounds. By day you see all of a map, by night 18 m, or twice that down a sniper's
 scope (`NIGHT` in `src/sim/config.ts`). Firing gives you away from any distance. So does standing by a pile of lead or a
 wall cast in the last 8 seconds, as both give light.

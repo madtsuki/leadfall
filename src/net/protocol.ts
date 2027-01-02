@@ -1,6 +1,6 @@
 import { breakfloorFor, madeFor, type MapId } from '../sim/maps';
 import { HAT_COLORS, HAT_WAYS, HATS } from '../hats';
-import { CHOICES, type Game, type MatchMode, type Settings } from '../settings';
+import { CHOICES, type Game, type MatchMode, type Settings, type Twist } from '../settings';
 import type { Stats } from '../sim/stats';
 import type { WorldOptions } from '../sim/world';
 import type { Start } from './host';
@@ -68,6 +68,9 @@ export const QUICK: Record<Game, Partial<MatchOptions>> = {
   domination: { ...SIDES, goal: 'domination' },
   flag: { ...SIDES, goal: 'flag' },
 };
+
+/** One public match in this many has a rule on top, one of TWISTS. */
+export const TWIST_EVERY = 3;
 
 /** Whether the floor breaks. That is always played in rounds with one life each, whatever the mode. */
 export const breaks = (s: MatchOptions) => (s.mode === 'duel' ? s.map : s.field) === 'breakfloor';
@@ -177,6 +180,7 @@ export interface RoomState {
   options: MatchOptions;
   find: boolean; // the party means to look for a public match, not play by itself
   games: Game[]; // which public games the party would play
+  twists: Twist[]; // and which rules may come with them
   lead: boolean; // you lead the party you are in
   party: boolean; // you are in one, whichever room this is
   waits: boolean; // you follow your party into its match as soon as there is a place
@@ -206,9 +210,9 @@ export type ToServer =
       rtc: boolean;
       trace?: Record<string, string>;
     }
-  | { t: 'quick'; games: Game[] } // the whole party goes, if its leader asks
-  | { t: 'create'; options: MatchOptions; games?: Game[] }
-  | { t: 'aim'; find?: boolean; games?: Game[] } // what the party is about to do
+  | { t: 'quick'; games: Game[]; twists?: Twist[] } // the whole party goes, if its leader asks
+  | { t: 'create'; options: MatchOptions; games?: Game[]; twists?: Twist[] }
+  | { t: 'aim'; find?: boolean; games?: Game[]; twists?: Twist[] } // what the party is about to do
   | { t: 'back' } // from a public match to the party's room, with everyone if its leader asks
   | { t: 'follow' } // into the match the party is in
   | { t: 'join'; code: string }

@@ -7,7 +7,7 @@ import { badgeRow } from './badges';
 import { careerPage, type Entry, headline, matchPage } from './statsUi';
 import { always, dials, type Game, gameOf, GAMES, placeOf, places, toGame } from './games';
 import { FOG, NIGHT } from './sim/config';
-import { CHOICES, load, RANGES, readGames, type Settings } from './settings';
+import { CHOICES, load, RANGES, readGames, readTwists, type Settings, type Twist, TWISTS } from './settings';
 import type { Hat } from './hats';
 import { hatsUi } from './hatsUi';
 import { feedbackUi } from './feedbackUi';
@@ -77,8 +77,8 @@ interface Hooks {
     options: (o: Partial<MatchOptions>) => void;
     team: (t: number) => void;
     /** What the party is about to do. */
-    aim: (o: { find?: boolean; games?: Game[] }) => void;
-    find: (games: Game[]) => void;
+    aim: (o: { find?: boolean; games?: Game[]; twists?: Twist[] }) => void;
+    find: (games: Game[], twists: Twist[]) => void;
     /** After the party into its match, and out of a match to the party's room. */
     follow: () => void;
     back: () => void;
@@ -175,8 +175,13 @@ const publicly = (g: Game) => readOptions(QUICK[g], load(null, false));
 /** What that is about, against people. */
 const publicGist = (g: Game) =>
   g === 'duel' ? fill(S.goal_duelOnline, { n: publicly(g).rounds }) : gist(publicly(g));
+/** Which rules were turned down for public matches, in a few words. */
+const without = (twists: Twist[]) => {
+  const off = TWISTS.filter(t => !twists.includes(t));
+  return !off.length ? '' : off.length === TWISTS.length ? S.twistsNone : text(`twistNo_${off[0]}`);
+};
 /** The button that shows which public games are ticked and opens the list. `of`: how many there are to tick. */
-const ticked = (games: Game[], of: number = GAMES.length) =>
+const ticked = (games: Game[], twists: Twist[], of: number = GAMES.length) =>
   `<span><b>${
     games.length === of
       ? S.gamesAll
@@ -185,7 +190,7 @@ const ticked = (games: Game[], of: number = GAMES.length) =>
         : games.length
           ? fill(S.gamesSome, { n: games.length, of })
           : S.gamesNone
-  }</b><small>${
+  }${games.length ? without(twists) : ''}</b><small>${
     games.length === of
       ? S.gamesAllNote
       : games.length === 1
@@ -194,15 +199,28 @@ const ticked = (games: Game[], of: number = GAMES.length) =>
           ? games.map(g => text(`game_${g}`)).join(', ')
           : S.gamesNoneNote
   }</small></span>`;
-/** Every public game with what it is about, to tick as many as you like. */
-function gamesPage(games: Game[], party: boolean, changed: (games: Game[], last: Game | null) => void) {
+/** What was ticked for public matches, and how to hear of changes to it. */
+interface Wanted {
+  games: Game[];
+  twists: Twist[];
+  party: boolean;
+  changed: (games: Game[], last: Game | null) => void;
+  twisted: (twists: Twist[]) => void;
+}
+/** Every public game with what it is about, to tick as many as you like, and the rules that may come with them. */
+function gamesPage({ games, twists, party, changed, twisted }: Wanted) {
   const root = el(`<div class="ticks"><div class="lead"><p>${party ? S.gamesNoteParty : S.gamesNote}</p>
       <button class="btn" type="button"></button></div>
       <fieldset><legend class="unseen">${S.gamesTitle}</legend>${GAMES.map(g => {
         const off = party && g === 'duel';
         return `<label><input type="checkbox" value="${g}" ${games.includes(g) && !off ? 'checked' : ''} ${off ? 'disabled' : ''}><span><i></i><b>${text(`game_${g}`)}</b><small>${off ? S.gamesDuelOff : publicGist(g)}</small></span></label>`;
-      }).join('')}</fieldset></div>`);
-  const boxes = [...root.querySelectorAll('input')].filter(b => !b.disabled),
+      }).join('')}</fieldset>
+      <fieldset class="twists"><legend>${S.twistsTitle}</legend><p>${party ? S.twistsNoteParty : S.twistsNote}</p>${TWISTS.map(
+        t =>
+          `<label><input type="checkbox" value="${t}" ${twists.includes(t) ? 'checked' : ''}><span><i></i><b>${text(`opt_${t}`)}</b><small>${DIAL[t]![0]}</small></span></label>`,
+      ).join('')}</fieldset></div>`);
+  const extra = [...root.querySelectorAll<HTMLInputElement>('.twists input')],
+    boxes = [...root.querySelectorAll('input')].filter(b => !b.disabled && !extra.includes(b)),
     all = root.querySelector('button')!;
   const name = () => (all.textContent = boxes.every(b => b.checked) ? S.gamesClear : S.gamesTickAll);
   // What can't be played with a party is kept for when you are alone again.
@@ -220,6 +238,7 @@ function gamesPage(games: Game[], party: boolean, changed: (games: Game[], last:
   root.addEventListener('change', e => {
     e.stopPropagation();
     const b = e.target as HTMLInputElement;
+    if (extra.includes(b)) return twisted(readTwists(extra.filter(x => x.checked).map(x => x.value)));
     tell(b.checked ? (b.value as Game) : null);
   });
   return root;
@@ -589,7 +608,7 @@ export class Menus {
         <header><h2>${S.playOnline}</h2><p>${S.onlineNote}</p></header>
         <form>
           <label class="field"><span>${S.yourName}</span><input id="name" maxlength="16" autocomplete="nickname" spellcheck="false" placeholder="${S.player}"></label>
-          <button class="btn quiet rules match" id="games" type="button">${ticked(s.quick)}</button>
+          <button class="btn quiet rules match" id="games" type="button">${ticked(s.quick, s.twists)}</button>
           <button class="btn main play" type="submit"><i></i><span>${S.quickMatch}</span></button>
           <p class="problem" role="alert"></p>
         </form>
@@ -607,12 +626,24 @@ export class Menus {
     this.on.preview(publicly(s.quick[0] ?? 'ffa'));
     side.querySelector('#games')!.addEventListener('click', () => {
       this.on.sound();
-      this.openGames(s.quick, false, (games, last) => {
-        s.quick = games;
-        side.querySelector('#games')!.innerHTML = ticked(games);
-        if (games.length) this.problem('');
-        this.on.preview(publicly(last ?? games[0] ?? 'ffa'));
+      const show = () => {
+        side.querySelector('#games')!.innerHTML = ticked(s.quick, s.twists);
         this.on.save();
+      };
+      this.openGames({
+        games: s.quick,
+        twists: s.twists,
+        party: false,
+        changed: (games, last) => {
+          s.quick = games;
+          if (games.length) this.problem('');
+          this.on.preview(publicly(last ?? games[0] ?? 'ffa'));
+          show();
+        },
+        twisted: twists => {
+          s.twists = twists;
+          show();
+        },
       });
     });
     name.value = s.name;
@@ -646,11 +677,18 @@ export class Menus {
     this.noPlay('.play', '#join', '#create');
   }
   /** Which public games to look for. */
-  private openGames(games: Game[], party: boolean, changed: (games: Game[], last: Game | null) => void) {
+  private openGames(w: Wanted) {
     this.openSheet(S.gamesTitle, [], 'games', () =>
-      gamesPage(games, party, (now, last) => {
-        this.on.sound();
-        changed(now, last);
+      gamesPage({
+        ...w,
+        changed: (games, last) => {
+          this.on.sound();
+          w.changed(games, last);
+        },
+        twisted: twists => {
+          this.on.sound();
+          w.twisted(twists);
+        },
       }),
     );
     this.sheet!.querySelector('.sheet')!.classList.add('small', 'fit');
@@ -768,13 +806,13 @@ export class Menus {
         <p class="problem" role="alert">${stuck}</p>
         <div class="${choosing ? '' : 'told'}">${
           choosing
-            ? `<button class="btn quiet rules match" id="${find ? 'games' : 'match'}" type="button">${find ? ticked(fit, GAMES.length - (many ? 1 : 0)) : this.summary(r.options)}</button>`
+            ? `<button class="btn quiet rules match" id="${find ? 'games' : 'match'}" type="button">${find ? ticked(fit, r.twists, GAMES.length - (many ? 1 : 0)) : this.summary(r.options)}</button>`
             : `<div class="match">${
                 // Between public matches the next game isn't picked yet: it will be one of those you ticked.
                 find
-                  ? ticked(fit, GAMES.length - (many ? 1 : 0))
+                  ? ticked(fit, r.twists, GAMES.length - (many ? 1 : 0))
                   : r.next
-                    ? ticked(r.games)
+                    ? ticked(r.games, r.twists)
                     : this.summary(r.options)
               }</div>`
         }</div>
@@ -807,8 +845,16 @@ export class Menus {
       });
     act('#copy', () => void this.copy(r.code));
     act('#match', () => this.openMatch({ ...r.options }));
-    act('#begin', () => (find ? this.on.room.find(r.games) : this.on.room.begin()));
-    act('#games', () => this.openGames(r.games, many, games => this.on.room.aim({ games })));
+    act('#begin', () => (find ? this.on.room.find(r.games, r.twists) : this.on.room.begin()));
+    act('#games', () =>
+      this.openGames({
+        games: r.games,
+        twists: r.twists,
+        party: many,
+        changed: games => this.on.room.aim({ games }),
+        twisted: twists => this.on.room.aim({ twists }),
+      }),
+    );
     act('#follow', this.on.room.follow);
     act('#back', this.on.room.back);
     side.querySelector('.aim')?.addEventListener('change', e => {

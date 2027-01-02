@@ -2920,6 +2920,23 @@ svg.ore {
   display: grid;
   gap: 6px;
 }
+.ticks .twists {
+  padding-top: 16px;
+  border-top: 1px solid var(--tile-hover);
+}
+.twists legend {
+  float: left;
+  width: 100%;
+  padding: 0;
+  font-size: 19px;
+  font-weight: 600;
+}
+.twists p {
+  margin: 0 0 6px;
+  font-size: 16px;
+  line-height: 1.35;
+  color: var(--soft);
+}
 .ticks label {
   position: relative;
   cursor: pointer;
