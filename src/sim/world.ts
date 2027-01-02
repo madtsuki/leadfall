@@ -821,6 +821,10 @@ export class World {
   outOf(id: number) {
     return !this.players[id].alive && this.livesLeft[id] < 0;
   }
+  /** Nobody on this team is in it any more, or will be before the round is over. */
+  teamOut(team: number) {
+    return this.players.every(p => p.team !== team || (!p.alive && (!this.comesBack || this.outOf(p.id))));
+  }
 
   step(inputs: Input[], dt = DT) {
     this.open(dt);

@@ -224,6 +224,8 @@ Crouching cuts everyone's spread by 30% (`CROUCH_SPREAD`), and the crosshair sho
 - Hats are in Settings, under Hat. They are only for looks, and can be worn facing any of four ways. Seasonal ones show up by date: party (New Year), clover (St. Patrick's Day), bunny (Easter), pumpkin (Halloween) and Santa (December). `src/hats.ts` has the list and dates, `src/render/hats.ts` the shapes.
 - Hold B (or d-pad down) and point to pick an emote. Tap it to repeat the last one. Moving, shooting or getting hit ends it. `src/sim/emotes.ts` has the list, `src/render/dances.ts` the moves. Twerking and push-ups lower the body that bullets hit.
 - When you die, the last few seconds play back over your killer's shoulder until you respawn or press R (it can be changed in Settings). `src/replay.ts` keeps the recording.
+- Out for the round, you watch a teammate, or anyone still in it once your whole team is out. Fire goes to the next player and
+  aim to the one before, and so do the keys that change guns. See `src/render/onlooker.ts`.
 - On a controller, hold both sticks in to melt the gun in hand.
 - The wheel goes through the guns you own. Running out of lead switches you to the pistol, unless you turn that off in Settings.
 - Short of lead, the game says what was short and by how much, under the crosshair and on the gun's slot. The last shots in a gun tick higher as it runs dry.

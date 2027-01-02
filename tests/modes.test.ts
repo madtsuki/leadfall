@@ -46,6 +46,21 @@ describe('who you watch once you are out', () => {
     down(w, 2, 4);
     expect(toWatch(w, 2)?.id).toBe(3);
   });
+  it('goes round teammates only while there are any, and round everyone after', () => {
+    const big = generate(3, { players: 9, teams: 3 }),
+      w = start({ players: 9, teams: 3, arena: big });
+    down(w, 0, 4);
+    expect(w.teamOut(0)).toBe(false);
+    expect(toWatch(w, 1, 1)?.id).toBe(2);
+    expect(toWatch(w, 2, 1)?.id).toBe(1);
+    expect(toWatch(w, 1, -1)?.id).toBe(2);
+    for (const i of [1, 2]) down(w, i, 4);
+    expect(w.teamOut(0)).toBe(true);
+    const round = [3];
+    while (round.length < 7) round.push(toWatch(w, round.at(-1)!, 1)!.id);
+    expect(round).toEqual([3, 4, 5, 6, 7, 8, 3]);
+    expect(toWatch(w, 3, -3)?.id).toBe(6);
+  });
   it('is nobody else while a teammate is only waiting to come back', () => {
     const w = start({ rules: 'kills', lives: 2, respawn: 3, target: 50, players: 6, teams: 3, arena: three });
     for (const i of [0, 1]) down(w, i, 2);

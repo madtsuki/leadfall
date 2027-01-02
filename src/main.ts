@@ -5,7 +5,7 @@ import { Chat } from './chat';
 import { type Cast, Hud, type Tag, type Spot } from './hud';
 import { Controls } from './input';
 import { Rig } from './render/camera';
-import { Onlooker, toWatch } from './render/onlooker';
+import { Onlooker, toWatch, watchable } from './render/onlooker';
 import { Effects } from './render/effects';
 import { COLOR, dark, paint, paintPeople, RIVALS } from './render/palette';
 import { Stage } from './render/scene';
@@ -639,6 +639,20 @@ function blowFrom(p: Player, man: Stickman, all: Player[], hit: boolean, watched
   );
 }
 
+/** Drops a body where it was hit. One that was out of sight is put where it really is first. */
+function fall(e: Extract<Ev, { t: 'death' }>) {
+  const p = world.players[e.p],
+    man = men[e.p];
+  // Not known yet: it is laid down once it is.
+  if (p.hidden) return;
+  if (vanished[e.p]) {
+    man.reset();
+    man.update(p, vec(p.pos), DT);
+    vanished[e.p] = false;
+  }
+  man.die(vec(e.pos), vec(e.dir), e.force, DT);
+}
+
 function present(e: Ev) {
   const quiet = mode === 'menu';
   const near = (id: number): V3 | null => (id === 0 && !quiet ? null : world.players[id].pos);
@@ -780,7 +794,7 @@ function present(e: Ev) {
       }
       break;
     case 'death': {
-      men[e.p].die(vec(e.pos), vec(e.dir), e.force, DT);
+      fall(e);
       if (e.p === 0) drowned = !!e.fall;
       if (e.fall) splash(e.pos);
       else fx.burst(e.pos, e.dir, colorOf(e.p), 26, 5.5);
@@ -828,7 +842,6 @@ function present(e: Ev) {
     case 'crumble':
       if (quiet) break;
       hud.banner(S.crumble, S.crumbleNote, 2.4);
-      news = world.time + 2.4;
       rig.shake(0.4);
       sound.tick(true);
       break;
@@ -925,7 +938,7 @@ function unseen(e: Ev) {
     present(e);
   } else if (e.t === 'spawn') men[e.p].reset();
   else if (e.t === 'death') {
-    men[e.p].die(vec(e.pos), vec(e.dir), e.force, DT);
+    fall(e);
     if (world.players.length > 2) hud.kill(e.by, e.p, e);
   }
 }
@@ -1223,21 +1236,23 @@ function tick(real: number) {
     if (net && !i) shown[0].add(project.set(net.off.x, net.off.y, net.off.z));
     const man = men[i];
     if (p.hidden) return void (vanished[i] = true);
-    if ((man.dead && p.alive) || vanished[i]) man.reset();
+    man.show(
+      // The local body turns with the mouse at display rate, not at tick rate.
+      i === 0 && mode !== 'menu'
+        ? Object.assign(Object.create(p), { yaw: controls.yaw, pitch: controls.pitch })
+        : p,
+      shown[i],
+      world.boxes,
+      dt,
+      vanished[i],
+    );
     vanished[i] = false;
-    if (man.dead) man.updateRagdoll(world.boxes, dt);
-    // The local body turns with the mouse at display rate, not at tick rate.
-    else
-      man.update(
-        i === 0 && mode !== 'menu'
-          ? Object.assign(Object.create(p), { yaw: controls.yaw, pitch: controls.pitch })
-          : p,
-        shown[i],
-        dt,
-      );
     if (!film) ambient(i, dt);
   });
 
+  const turn = controls.watch;
+  controls.watch = 0;
+  let mate: Player | undefined;
   if (mode === 'menu') {
     // High and wide enough to read as a match, leaning towards whoever is fighting.
     const { arena } = world;
@@ -1253,11 +1268,12 @@ function tick(real: number) {
     // Watch your own fall, then somebody who is still in it.
     deadFor += dt;
     if (fell && deadFor > 0.45) startFilm();
-    const alone = world.solo && world.players.length > 2,
-      mate =
-        (mode === 'teams' || alone) && !film && deadFor > 1.8 && (!world.comesBack || world.outOf(0))
-          ? toWatch(world, watched)
-          : undefined;
+    const alone = world.solo && world.players.length > 2;
+    if ((mode === 'teams' || alone) && !film && deadFor > 1.8 && (!world.comesBack || world.outOf(0)))
+      // What you pressed before there was anyone to watch doesn't count.
+      mate = toWatch(world, watched, watched < 0 ? 0 : turn);
+    // Your choice cuts straight there. When they go down, the camera travels to the next.
+    if (mate && turn && watched >= 0 && mate.id !== watched) rig.snap();
     watched = mate?.id ?? -1;
     if (!film && !mate && drowned) rig.watch(men[0].joints[2], dt);
     else if (!film)
@@ -1269,12 +1285,14 @@ function tick(real: number) {
         world.boxes,
         dt,
       );
-    if (mate && world.phase === 'live' && world.time > news)
-      hud.banner(' ', fill(S.watching, { name: cast[mate.id].name }), 0.4);
     if (world.comesBack && world.phase === 'live' && !world.outOf(0))
       hud.note(fill(S.backIn, { n: Math.max(1, Math.ceil(world.backIn(0))) }));
     men[0].setOpacity(1);
   }
+  hud.watch(
+    mate ? cast[mate.id] : null,
+    mate && watchable(world).length > 1 ? [keyOf('aim'), keyOf('fire')] : null,
+  );
   peer(dt);
   world.players.forEach(
     (p, i) =>
@@ -1294,8 +1312,8 @@ function tick(real: number) {
   controls.zoom = rig.zoom * (me.ads ? saved.aimSensitivity : 1);
   let blocked: { x: number; y: number } | null = null;
   if (mode !== 'menu' && me.alive) blocked = updateAim(cam);
-  const turn = me.alive && world.phase === 'live' && !paused ? controls.planning() : null,
-    plan = turn === null ? null : world.planWall(me, { aim, wallAimed: true, wallTurn: turn });
+  const eighths = me.alive && world.phase === 'live' && !paused ? controls.planning() : null,
+    plan = eighths === null ? null : world.planWall(me, { aim, wallAimed: true, wallTurn: eighths });
   stage.plan(plan);
   hud.plan = !plan
     ? ''
@@ -1536,8 +1554,6 @@ function updateAim(cam: THREE.PerspectiveCamera) {
 
 /** Who you are watching while you are out. */
 let watched = -1;
-/** Until when the banner has something better to say than who you are watching. */
-let news = 0;
 /** You went into the melt. */
 let drowned = false;
 

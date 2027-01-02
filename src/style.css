@@ -1886,6 +1886,68 @@ input[role='switch']:checked {
 .prompt.show {
   opacity: 1;
 }
+.watch {
+  position: absolute;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%);
+  display: grid;
+  /* The name keeps its place whatever the keys are called. */
+  grid-template-columns: 1fr 200px 1fr;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 14px;
+  border-radius: 5px;
+  background: rgb(var(--paper-rgb) / 0.85);
+  font-size: 15px;
+  white-space: nowrap;
+}
+.watch[hidden],
+.watch p[hidden] {
+  display: none;
+}
+/* Your own lead and guns say nothing about whoever you are watching. */
+.watch:not([hidden]) ~ :is(.vitals, .slots) {
+  visibility: hidden;
+}
+.watch div {
+  grid-column: 2;
+  display: grid;
+  text-align: center;
+  line-height: 1.25;
+}
+.watch div span {
+  color: var(--soft);
+}
+.watch div b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 21px;
+  font-weight: 600;
+  color: var(--c);
+}
+.watch p {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.watch p:last-child {
+  justify-content: flex-end;
+}
+.watch em {
+  font-style: normal;
+}
+.watch kbd {
+  min-width: 26px;
+  padding: 2px 7px;
+  border-radius: 3px;
+  background: var(--ink);
+  color: var(--paper);
+  font: inherit;
+  font-weight: 600;
+  text-align: center;
+}
 /* Nothing can be pressed before you have control. */
 .grab.show ~ .prompt {
   opacity: 0;

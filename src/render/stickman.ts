@@ -1001,12 +1001,31 @@ export class Stickman {
 
   // ---------------------------------------------------------------- ragdoll
 
+  /**
+   * One frame, up or down. `back`: they were out of sight until now, so where the body was means nothing. Whoever is dead
+   * never stands, even when nobody saw them fall or word of it is still on its way.
+   */
+  show(p: Player, pos: Vec, boxes: Box[], dt: number, back: boolean) {
+    if (back || (this.dead && p.alive)) this.reset();
+    if (!p.alive && !this.dead) {
+      this.update(p, pos, 1 / 60);
+      this.die(this.joints[J.pelvis], new THREE.Vector3(), 0, 1 / 60);
+    }
+    if (this.dead) this.updateRagdoll(boxes, dt);
+    else this.update(p, pos, dt);
+  }
+
   /** Hand the current pose, and its momentum, to a point-mass body. */
   die(hit: Vec, dir: Vec, force: number, dt: number) {
     const step = 1 / 60,
-      k = step / Math.max(dt, 1 / 240);
+      // Already on the way down: the blow comes on top of that.
+      was = this.rag,
+      k = was ? 1 : step / Math.max(dt, 1 / 240);
     const old = this.joints.map((q, i) => {
-      const v = q.clone().sub(this.last[i]).multiplyScalar(k);
+      const v = q
+        .clone()
+        .sub((was?.old ?? this.last)[i])
+        .multiplyScalar(k);
       v.clampLength(0, 0.16);
       const near = Math.exp(-q.distanceToSquared(hit) * 5);
       v.addScaledVector(dir, force * step * (0.35 + near)).addScaledVector(
@@ -1015,11 +1034,13 @@ export class Stickman {
       );
       return q.clone().sub(v);
     });
-    const links = [...BONES, ...BRACES].map(([a, b]): [number, number, number] => [
-      a,
-      b,
-      this.joints[a].distanceTo(this.joints[b]),
-    ]);
+    const links =
+      was?.links ??
+      [...BONES, ...BRACES].map(([a, b]): [number, number, number] => [
+        a,
+        b,
+        this.joints[a].distanceTo(this.joints[b]),
+      ]);
     this.rag = { old, links, acc: 0 };
     for (const g of Object.values(this.guns)) g.group.visible = false;
     this.orb.visible = this.trail.mesh.visible = false;

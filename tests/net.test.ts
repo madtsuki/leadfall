@@ -429,6 +429,30 @@ describe('cheating', () => {
     expect(h.cover()).toContain(w.boxes.find(b => b.wallId === 777) ?? w.walls.at(-1)!.box);
   });
 
+  test('with the whole team out, everyone left is sent; with a teammate still in it, not', () => {
+    const lab = new Lab({
+      rules: { players: 6, teams: 3, arena: generate(4, { players: 6, teams: 3 }) },
+      people: [0],
+      weather: near,
+      // Nobody fights: only who is told what matters here.
+      drive: () => emptyInput(),
+    });
+    const w = lab.host.world,
+      c = lab.seats[0].client.world,
+      up = () => c.players.filter(p => p.alive && p.team !== c.players[0].team);
+    (lab.host as unknown as { mightSee: () => boolean }).mightSee = () => false;
+    while (w.phase === 'countdown') lab.run(0.1);
+    for (const p of w.players) p.safe = 999;
+    lab.run(2);
+    w.players[0].alive = false;
+    lab.run(1);
+    expect(up().some(p => p.hidden)).toBe(true);
+    for (const p of w.players) if (p.team === w.players[0].team) p.alive = false;
+    lab.run(1);
+    expect(up().length).toBe(4);
+    expect(up().every(p => !p.hidden)).toBe(true);
+  });
+
   test('players out of sight are not sent, and never go missing in plain view', () => {
     let open = 0;
     for (const [players, teams, weather, fog] of [

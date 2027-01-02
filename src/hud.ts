@@ -80,6 +80,7 @@ export class Hud {
       <div class="banner" role="status"><b></b><span></span></div>
       <div class="lack" role="status"><b></b><span></span><i></i></div>
       <div class="prompt"><b></b><span></span></div>
+      <div class="watch" role="status" hidden><p><kbd></kbd><em>${S.watchBack}</em></p><div><span>${S.watching}</span><b></b></div><p><em>${S.watchNext}</em><kbd></kbd></p></div>
       <div class="corner"><div class="voices" aria-hidden="true"></div><div class="chat"></div></div>
       <div class="lesson" hidden><small></small><b></b><p></p><div><i></i></div><p class="pass"></p></div>
       <div class="vitals">
@@ -114,6 +115,7 @@ export class Hud {
       'grab',
       'banner',
       'prompt',
+      'watch',
       'lack',
       'leadrow',
       'emotes',
@@ -427,6 +429,23 @@ export class Hud {
     cap.textContent = key;
     cap.hidden = says.hidden = !key;
     this.cues.clear();
+  }
+
+  private watching = '';
+  /** Who you are watching while you are out, and the keys for the one before and the next when there are others. */
+  watch(who: Cast | null, keys: string[] | null) {
+    const now = who ? [who.name, who.color, ...(keys ?? [])].join('|') : '';
+    if (now === this.watching) return;
+    this.watching = now;
+    const e = this.el.watch;
+    e.hidden = !who;
+    if (!who) return;
+    e.style.setProperty('--c', who.color);
+    $(e, 'b').textContent = who.name;
+    e.querySelectorAll('p').forEach((p, i) => {
+      p.hidden = !keys?.[i];
+      $(p, 'kbd').textContent = keys?.[i] ?? '';
+    });
   }
 
   private talkers = '';

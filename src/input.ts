@@ -37,6 +37,8 @@ export class Controls {
   private lastMove = 0;
   /** Guns to move along by, from the wheel or its keys. Whoever samples the input takes it. */
   swap = 0;
+  /** Players to move along by while you are out and watching. Fire goes on, aim goes back, and so do the gun keys. */
+  watch = 0;
   private wheel = 0;
   private wheelAt = 0;
   /** A wall being aimed: when its key went down, and how far it has been turned. A quick tap skips all that. */
@@ -254,6 +256,8 @@ export class Controls {
     if (a === 'wall') this.wall = { at: performance.now(), turn: 0 };
     this.taps.add(a);
     if (a === 'melee') this.blowUntil = performance.now() + BLOW;
+    if (a === 'fire' || a === 'nextGun') this.watch++;
+    if (a === 'aim' || a === 'lastGun') this.watch--;
     if (a === 'nextGun') this.swap++;
     if (a === 'lastGun') this.swap--;
     if (a in this.toggles && this.toggles[a as Toggle]) {
@@ -268,7 +272,7 @@ export class Controls {
     this.down.clear();
     this.taps.clear();
     this.on.clear();
-    this.swap = 0;
+    this.swap = this.watch = 0;
     this.wall = this.built = this.ring = null;
     this.chosen.emote = this.padHeld = this.meltAt = this.blowUntil = 0;
   }

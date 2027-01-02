@@ -551,11 +551,11 @@ export class Host {
     const w = this.world,
       ps = w.players,
       me = ps[link.id];
+    // With nobody left on your side to play or to watch, you see everyone.
+    const over = w.teamOut(me.team);
     let bits = 0;
     for (const q of ps) {
       const id = q.id;
-      // Out for the round, with nobody on your side to watch: you see everyone.
-      const over = !me.alive && w.solo && !w.comesBack;
       if (
         over ||
         q.team === me.team ||
