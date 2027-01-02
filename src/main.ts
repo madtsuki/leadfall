@@ -483,6 +483,7 @@ function enter(next: Mode, w: World, seats: Seated[]) {
   mySight.plain = world.players.map((_, i) => (i ? 0 : 1));
   seated(seats);
   paused = ended = false;
+  sound.matchOver(false);
   acc = deadFor = 0;
   freshRound();
   hud.reset();
@@ -1667,6 +1668,7 @@ const score = () =>
 
 function finish(winner: number) {
   ended = true;
+  sound.matchOver(true);
   typing.close();
   controls.active = false;
   controls.release();

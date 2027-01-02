@@ -66,6 +66,9 @@ export class Sound {
   private master!: GainNode;
   private world!: GainNode;
   private ui!: GainNode;
+  /** Everything out in the arena, echo included, on its way to the mix. */
+  private field!: GainNode;
+  private over = false;
   /** Where people's voices go in. They have their own limiter, so they can't push the game down or blare. */
   voicesIn!: GainNode;
   private voiceVolume = 1;
@@ -162,7 +165,9 @@ export class Sound {
     this.world = c.createGain();
     this.ui = c.createGain();
     this.world.gain.value = 1.4;
-    this.world.connect(glue).connect(this.master);
+    this.field = c.createGain();
+    this.field.gain.value = this.over ? 0 : 1;
+    this.world.connect(glue).connect(this.field).connect(this.master);
     this.ui.connect(this.master);
     this.voicesIn = c.createGain();
     this.voicesIn.gain.value = this.voiceVolume * 1.6;
@@ -213,6 +218,16 @@ export class Sound {
     this.hidden = on;
     this.level();
     if (!on) this.start();
+  }
+  /** The match is over: the arena fades out, leaving the interface and people's voices. Or a new one begins. */
+  matchOver(on: boolean) {
+    if (on === this.over) return;
+    this.over = on;
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    this.field.gain.cancelScheduledValues(t);
+    // Slow enough going out for the last shot to ring.
+    this.field.gain.setTargetAtTime(on ? 0 : 1, t, on ? 0.25 : 0.03);
   }
   private level() {
     if (this.ctx) this.master.gain.setTargetAtTime(this.hidden ? 0 : this.volume, this.ctx.currentTime, 0.03);
