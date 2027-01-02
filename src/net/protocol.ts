@@ -169,7 +169,15 @@ export type Problem =
   | 'restarted';
 
 export type ToServer =
-  | { t: 'hello'; v: number; name: string; look: Look; token?: string; rtc: boolean }
+  | {
+      t: 'hello';
+      v: number;
+      name: string;
+      look: Look;
+      token?: string;
+      rtc: boolean;
+      trace?: Record<string, string>;
+    }
   | { t: 'quick'; mode: MatchMode }
   | { t: 'create'; options: MatchOptions }
   | { t: 'join'; code: string }
