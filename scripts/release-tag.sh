@@ -1,7 +1,7 @@
 #!/bin/sh
 # Tag the current commit with the version from package.json (v1.2.3) and push it.
 # The release workflow builds and publishes the game from that tag. Run by the "version" workflow
-# after a "Release" PR merges, or by hand after `npm run release:version` on main.
+# after a "Release" PR merges, or by hand after `pnpm run release:version` on main.
 #
 # A tag pushed with the default GITHUB_TOKEN starts no other workflow, so when the version workflow
 # has no RELEASE_TOKEN it sets DISPATCH_RELEASE=1 and this starts release.yml on the tag directly

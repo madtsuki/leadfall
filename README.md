@@ -6,12 +6,12 @@ first run on it. Plays with mouse and keyboard or a controller.
 Teams play to survive rounds, for kills (with or without limited lives), to hold a point that moves, or to capture each other's flags. Guns: pistol, SMG, shotgun and sniper.
 
 ```bash
-npm install
-npm run dev     # http://localhost:5173
-npm run server  # match server for online play, on ws://localhost:8787
-npm test        # movement, lead economy, full matches, and online play over bad connections
-npm run build
-npm run simulate -- ffa crucible normal  # bot matches without a screen, and how they played
+pnpm install
+pnpm run dev     # http://localhost:5173
+pnpm run server  # match server for online play, on ws://localhost:8787
+pnpm test        # movement, lead economy, full matches, and online play over bad connections
+pnpm run build
+pnpm run simulate ffa crucible normal  # bot matches without a screen, and how they played
 ```
 
 Press F3 in a match for frame rate, input delay, processor and graphics time, and what is limiting it.
@@ -20,19 +20,19 @@ Refresh the page after changing code; hot reload is off so a save never interrup
 
 ## Putting it online
 
-`npm run release` builds the game and packs it as `release/leadfall-web.zip`, with `index.html` at the top. It is all
+`pnpm run release` builds the game and packs it as `release/leadfall-web.zip`, with `index.html` at the top. It is all
 static files with relative paths, so it works at the top of a site, in a folder, or inside a game portal's frame.
 
 - **itch.io:** upload the zip, tick "This file will be played in the browser", and turn on the fullscreen button.
 - **Any static host:** serve the contents of `dist/`.
-- **Link previews:** set the final address when building, such as `SITE_URL=https://example.com/leadfall/ npm run build`
-  (PowerShell: `$env:SITE_URL='https://example.com/leadfall/'; npm run build`). Without it, shared links have no picture.
+- **Link previews:** set the final address when building, such as `SITE_URL=https://example.com/leadfall/ pnpm run build`
+  (PowerShell: `$env:SITE_URL='https://example.com/leadfall/'; pnpm run build`). Without it, shared links have no picture.
 
 ### Releases
 
 Releases use [changesets](https://github.com/changesets/changesets) ([.changeset/README.md](.changeset/README.md)):
 
-1. Every change a player would notice adds a changeset: `npm run changeset`. Pull requests are checked for one.
+1. Every change a player would notice adds a changeset: `pnpm run changeset`. Pull requests are checked for one.
 2. On main, the `version` workflow keeps a **Release** pull request open that bumps `package.json` and writes
    `CHANGELOG.md`.
 3. Merging it tags `vX.Y.Z`, and the `release` workflow builds the game, checks that it serves, and creates the GitHub
@@ -45,11 +45,12 @@ separate steps.
 ### The match server
 
 Sites like itch.io only host files, so online play needs one Node server running somewhere else:
-`npm ci`, `npm run build`, `npm run build:server`, then `npm start`. It also serves the game itself from `dist/`.
+`pnpm install --frozen-lockfile`, `pnpm run build`, `pnpm run build:server`, then `pnpm start`. It also serves the game
+itself from `dist/`.
 
 All of its settings are environment variables, read and checked once in `server/config.ts`. Each is optional. One that
 makes no sense stops the server from starting, and the log names every such setting. On your own machine, copy
-`.env.example` to `.env` for `npm run server`; `npm start` only reads the real environment.
+`.env.example` to `.env` for `pnpm run server`; `pnpm start` only reads the real environment.
 
 | Setting            | Where              | What it does                                                                                               |
 | ------------------ | ------------------ | ---------------------------------------------------------------------------------------------------------- |
@@ -148,7 +149,7 @@ leave out `melt`. Mark a thin wall `plug` and bots will shoot their way through 
 Everything else, and the Random choice, gets a generated map. `tests/maps.test.ts` checks that each is symmetric, open
 enough, and that every start and pile of lead can be walked to.
 
-`npm run simulate` is how the numbers were tuned. `--set=WEAPONS.sniper.forge=90` tries a change without editing,
+`pnpm run simulate` is how the numbers were tuned. `--set=WEAPONS.sniper.forge=90` tries a change without editing,
 `--fog` plays them in the fog of war and `--nightfall` into the night,
 `--save=a.json` and `--with=a.json` compare two runs. It shows how bots play, which isn't always how people do.
 

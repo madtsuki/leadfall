@@ -1,10 +1,10 @@
 /**
  * Plays thousands of bot matches without a screen and says how each mode and map plays.
- *   npm run simulate                  every mode, map and skill
- *   npm run simulate -- ffa crucible  only rows whose name contains all of these words
- *   npm run simulate -- --n=40        matches for each row (24)
- *   npm run simulate -- --set=WEAPONS.sniper.forge=90,STYLES.rusher.range=7   tries other numbers
- *   npm run simulate -- --save=a.json keep the numbers; --with=a.json shows them beside the new ones
+ *   pnpm run simulate               every mode, map and skill
+ *   pnpm run simulate ffa crucible  only rows whose name contains all of these words
+ *   pnpm run simulate --n=40        matches for each row (24)
+ *   pnpm run simulate --set=WEAPONS.sniper.forge=90,STYLES.rusher.range=7   tries other numbers
+ *   pnpm run simulate --save=a.json keep the numbers; --with=a.json shows them beside the new ones
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
