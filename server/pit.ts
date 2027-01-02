@@ -5,6 +5,7 @@ import type { Arena } from '../src/sim/arena';
 import { type MapId, MAPS } from '../src/sim/maps';
 import { DT } from '../src/sim/config';
 import type { Stats } from '../src/sim/stats';
+import { LAST_WORDS, Whereabouts } from '../src/net/voice';
 import type { WorldOptions } from '../src/sim/world';
 
 const STEP_MS = DT * 1000;
@@ -21,7 +22,7 @@ export type ToPit =
       /** A hand-made map by name, or a new one with its `grid`. */
       arena: Arena | MapId;
       grid: NavGrid | null;
-      /** Where everyone is, kept up to date for voice chat: x, y, z and alive, for each seat. */
+      /** Whereabouts, kept up to date for voice chat. */
       where: Float32Array;
     }
   | { t: 'join'; id: number; seat: number; who: number; back: boolean }
@@ -43,8 +44,10 @@ export type Snap = [id: number, who: number, n: number, b: Uint8Array];
 interface Match {
   host: Host;
   due: number;
-  where: Float32Array;
+  where: Whereabouts;
   who: number[];
+  /** Who brought each seat down last, and when by the match's clock. */
+  fell: ({ by: number; at: number } | undefined)[];
 }
 
 /** Plays any number of matches, and knows nothing of rooms or sockets. Runs on a thread of its own, or in place for tests. */
@@ -73,11 +76,16 @@ export class Pit {
           seed: m.seed,
           rules: { ...m.rules, arena },
           skill: m.skill,
+          onKill: (p, by, at) => {
+            const g = this.matches.get(id);
+            if (g) g.fell[p] = { by, at };
+          },
           onEnd: (winner, stats) => this.say({ t: 'end', id, winner, stats }),
         }),
         due: now,
-        where: m.where,
+        where: new Whereabouts(m.where),
         who: [],
+        fell: [],
       });
       return;
     }
@@ -111,6 +119,8 @@ export class Pit {
     if (g.host.over) return;
     g.host.leave(seat);
     g.who[seat] = who;
+    // Somebody new in this body had no part in what it did before.
+    if (!back) g.fell = g.fell.map((f, i) => (i === seat || f?.by === seat ? undefined : f));
     // What was meant for them before no longer makes sense.
     this.snaps = this.snaps.filter(s => s[0] !== id || s[1] !== who);
     const link: Link = g.host.join(
@@ -165,6 +175,13 @@ export class Pit {
     return next;
   }
   private note(g: Match) {
-    g.host.world.players.forEach((p, i) => g.where.set([p.pos.x, p.pos.y, p.pos.z, p.alive ? 1 : 0], i * 4));
+    const w = g.host.world;
+    // Between rounds everyone hears everyone, and a new one starts with nothing left over.
+    if (w.phase !== 'live') g.fell.length = 0;
+    w.players.forEach((p, i) => {
+      const f = g.fell[i];
+      g.where.put(i, { ...p.pos, alive: p.alive, by: f && w.time - f.at < LAST_WORDS ? f.by : -1 });
+    });
+    g.where.fighting = w.phase === 'live';
   }
 }

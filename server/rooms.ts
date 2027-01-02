@@ -21,7 +21,7 @@ import {
   type ToServer,
   VERSION,
 } from '../src/net/protocol';
-import { EARSHOT, MAX_PIECE, packVoice, VOICE } from '../src/net/voice';
+import { hears, MAX_PIECE, packSpeech, VOICE, Whereabouts } from '../src/net/voice';
 import type { Stats } from '../src/sim/stats';
 import { load } from '../src/settings';
 import type { Arena } from '../src/sim/arena';
@@ -118,7 +118,7 @@ interface Playing {
   ring: Ring;
   over: boolean;
   seats: number;
-  where: Float32Array;
+  where: Whereabouts;
 }
 
 class Room {
@@ -251,7 +251,7 @@ class Room {
       if (!this.members.length) return;
       if (this.all.closing) return this.goodbye();
       this.number = (this.number + 1) % 15;
-      const where = new Float32Array(new SharedArrayBuffer(players * 16)),
+      const where = Whereabouts.of(players),
         id = this.all.register(this);
       ring.send({
         t: 'open',
@@ -262,7 +262,7 @@ class Room {
         skill: this.options.skill,
         arena: made ?? plan!.arena,
         grid: plan?.grid ?? null,
-        where,
+        where: where.data,
       });
       this.match = { id, ring, over: false, seats: players, where };
       this.endAt = 0;
@@ -365,24 +365,27 @@ class Room {
     else if (this.match && this.phase === 'playing') this.seat(m, now);
   }
 
-  /** Passes speech on to whoever is near enough. Only the living are heard, and only by those who want it. */
+  /**
+   * Passes speech on to those who want it. In a fight that is whoever is near enough to someone living, and the two
+   * sides of a kill. In the lobby, between rounds and after the match it is everyone in the room.
+   */
   voice(m: Member, b: Uint8Array, now: number) {
     const g = this.match;
-    if (!g || !m.link || !m.voice || b.length < 5 || b.length > MAX_PIECE) return;
+    if (!m.voice || b.length < 5 || b.length > MAX_PIECE) return;
     m.breath = Math.min(25, m.breath + ((now - m.breathAt) / 1000) * 55);
     m.breathAt = now;
     if (m.breath < 1) return;
     m.breath--;
-    const at = (q: Member) => g.where.subarray(q.seat * 4, q.seat * 4 + 4),
-      from = at(m);
-    if (!from[3]) return;
-    g.ring.send({ t: 'loud', id: g.id, seat: m.seat });
-    const out = packVoice(b[1] | (b[2] << 8), b.subarray(3), m.seat);
+    const fight = g && !g.over && g.where.fighting ? g : null;
+    if (fight) {
+      if (!m.link) return;
+      if (fight.where.at(m.seat).alive) fight.ring.send({ t: 'loud', id: fight.id, seat: m.seat });
+    }
+    const pack = (direct: boolean) => packSpeech(m.id, direct, b[1] | (b[2] << 8), b.subarray(3));
     for (const q of this.members) {
-      if (q === m || !q.conn || !q.link || !q.voice || q.mute.has(m.id)) continue;
-      const to = at(q);
-      if (Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2]) < EARSHOT)
-        q.conn.lanes.loose(out, now);
+      if (q === m || !q.conn || !q.voice || q.mute.has(m.id)) continue;
+      const how = !fight ? 'direct' : q.link && hears(fight.where, m.seat, q.seat);
+      if (how) q.conn.lanes.loose(pack(how === 'direct'), now);
     }
   }
 

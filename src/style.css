@@ -2620,8 +2620,39 @@ p.waiting.work {
   stroke-width: 1.6;
   stroke-linecap: round;
 }
+/* The one who got you can be talking to you while you watch how. */
 #hud.filming .voices {
-  display: none;
+  visibility: visible;
+}
+.talk {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 22px;
+  margin: 0;
+  font-size: 15px;
+  color: var(--soft);
+}
+.talk span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.talk svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+.talk.live {
+  font-weight: 600;
+  color: var(--ink);
+}
+.talk.warn {
+  color: var(--bad);
 }
 
 /* ---- kill feed details and badges */

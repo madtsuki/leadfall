@@ -1,5 +1,5 @@
 import type { Sound } from './audio';
-import { EARSHOT, Leveler, Order, packVoice, PIECE, RATE, readVoice } from './net/voice';
+import { EARSHOT, Leveler, Order, packVoice, PIECE, RATE, readSpeech } from './net/voice';
 import type { V3 } from './sim/math';
 
 /** Runs on the audio thread. `mic` hands over what it hears; `mouth` plays what it is given, evenly. */
@@ -75,12 +75,19 @@ interface Speaker {
   node: AudioWorkletNode;
   air: BiquadFilterNode;
   pan: PannerNode;
+  /** The way in when they are heard from where they stand, and the way in when they aren't. */
+  placed: GainNode;
+  straight: GainNode;
+  direct: boolean;
   heardAt: number;
   clock: number;
 }
 export type MicState = 'off' | 'asking' | 'on' | 'blocked' | 'none';
 
-/** Talking to whoever is near you. Voices come from where people stand and fade out with distance. */
+/**
+ * Talking to whoever the server lets you hear. In a fight voices come from where people stand and fade out with
+ * distance. Everyone goes by their number in the room, which stays the same from the lobby to the results.
+ */
 export class Voice {
   mic: MicState = 'off';
   /** Called with each piece of your own speech. */
@@ -218,22 +225,27 @@ export class Voice {
 
   // ---------------------------------------------------------------- everyone else
 
-  /** Speech from the server. `who` turns its seat into yours, or -1 for someone not to be heard. */
-  hear(b: Uint8Array, who: (seat: number) => number) {
-    const m = readVoice(b),
+  /** Speech from the server. */
+  hear(b: Uint8Array, wanted: (id: number) => boolean) {
+    const m = readSpeech(b),
       c = this.sound.context;
     if (!m || !c || !canTalk()) return;
-    const id = who(m.seat);
-    if (id < 0) return;
+    const { id } = m;
+    if (!wanted(id)) return;
     let s = this.speakers.get(id);
     if (s && s.ctx !== c) {
       this.hush(id);
       s = undefined;
     }
-    if (!s) return void this.open(id, c);
+    if (!s) return void this.open(id, c, m.direct);
     const now = performance.now();
     s.order.add(m.n, m.sound, now);
     s.heardAt = now;
+    if (m.direct !== s.direct) {
+      s.direct = m.direct;
+      s.straight.gain.setTargetAtTime(m.direct ? 1 : 0, c.currentTime, 0.03);
+      s.placed.gain.setTargetAtTime(m.direct ? 0 : 1, c.currentTime, 0.03);
+    }
     this.feed(s, now);
   }
   private feed(s: Speaker, now: number) {
@@ -242,7 +254,7 @@ export class Voice {
       s.decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: (s.clock += 20_000), data }));
     }
   }
-  private async open(id: number, c: AudioContext) {
+  private async open(id: number, c: AudioContext, direct: boolean) {
     if (this.opening.has(id)) return;
     this.opening.add(id);
     try {
@@ -256,8 +268,11 @@ export class Voice {
           distanceModel: 'linear',
           refDistance: 3,
           maxDistance: EARSHOT,
-        });
-      node.connect(air).connect(pan).connect(this.sound.voicesIn);
+        }),
+        placed = new GainNode(c, { gain: direct ? 0 : 1 }),
+        straight = new GainNode(c, { gain: direct ? 1 : 0 });
+      node.connect(air).connect(placed).connect(pan).connect(this.sound.voicesIn);
+      node.connect(straight).connect(this.sound.voicesIn);
       const decoder = new AudioDecoder({
         output: d => {
           const x = new Float32Array(d.numberOfFrames);
@@ -271,7 +286,20 @@ export class Voice {
       });
       decoder.configure(CODEC);
       const order = new Order();
-      this.speakers.set(id, { order, level, decoder, ctx: c, node, air, pan, heardAt: 0, clock: 0 });
+      this.speakers.set(id, {
+        order,
+        level,
+        decoder,
+        ctx: c,
+        node,
+        air,
+        pan,
+        placed,
+        straight,
+        direct,
+        heardAt: 0,
+        clock: 0,
+      });
     } catch {
       /* this one stays silent */
     } finally {
@@ -286,6 +314,7 @@ export class Voice {
       if (s.decoder.state !== 'closed') s.decoder.close();
       s.node.port.postMessage(0);
       s.pan.disconnect();
+      s.straight.disconnect();
     }
     if (id === undefined) this.opening.clear();
   }
@@ -298,7 +327,7 @@ export class Voice {
         this.hush(id);
         continue;
       }
-      if (now - s.heardAt > 500) continue;
+      if (s.direct || now - s.heardAt > 500) continue;
       const p = at(id);
       if (!p || ![p.x, p.y, p.z].every(Number.isFinite)) continue;
       s.pan.positionX.value = p.x;
@@ -309,7 +338,7 @@ export class Voice {
         s.air.frequency.setTargetAtTime(to, s.ctx.currentTime, 0.08);
     }
   }
-  /** Who is speaking right now. */
+  /** Who is speaking right now, by their number in the room. */
   get heard() {
     const now = performance.now();
     return [...this.speakers].filter(([, s]) => now - s.heardAt < 250).map(([id]) => id);

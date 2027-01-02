@@ -430,7 +430,7 @@ export class Hud {
   }
 
   private talkers = '';
-  /** Who is speaking near you, and whether you are. */
+  /** Who you hear speaking, and whether you are. */
   voices(you: boolean, ids: number[], news = '') {
     const key = `${you}|${ids}|${news}`;
     if (key === this.talkers) return;

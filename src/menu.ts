@@ -56,7 +56,7 @@ interface Hooks {
   career: () => Career;
   voice: {
     state: () => MicState;
-    /** Real people in the match besides you, or null outside one. */
+    /** Real people in the match or the room besides you, or null outside both. */
     people: () => { id: number; name: string; color: string; muted: boolean }[] | null;
     mute: (id: number, on: boolean) => void;
   };
@@ -581,7 +581,7 @@ export class Menus {
       sides = r.options.mode === 'teams',
       busy = r.phase === 'building',
       // Named and colored as they will be for you in the match, where your own team always comes first.
-      as = (t: number) => (t === me.team ? 0 : t === 0 ? me.team : t);
+      as = (t: number) => this.sideOf(r, t);
     const line = (p: RoomState['players'][0]) =>
       `<li class="${p.id === r.you ? 'you' : ''} ${p.here ? '' : 'away'}"><span>${p.name}</span>${
         p.here ? (p.id === r.host && !r.open ? `<small>${S.host}</small>` : '') : `<small>${S.away}</small>`
@@ -604,6 +604,7 @@ export class Menus {
       ${r.open ? '' : `<button class="btn" id="copy" type="button" aria-live="polite">${this.framed ? S.copyCode : S.copyLink}</button>`}
       <div class="who">${list}<p>${left > 1 ? fill(S.botsFill.many, { n: left }) : left ? S.botsFill.one : S.botsFill.none}</p></div>
       <div class="stack">
+        <p class="talk"></p>
         <p class="problem" role="alert"></p>
         <div class="${mine && !r.open ? '' : 'told'}">${
           mine && !r.open && r.phase === 'lobby'
@@ -665,6 +666,58 @@ export class Menus {
   leftRoom() {
     this.inRoom = null;
   }
+  /** Named for you: your own team always comes first. */
+  private sideOf(r: RoomState, team: number) {
+    const mine = r.players.find(p => p.id === r.you)?.team ?? 0;
+    return team === mine ? 0 : team === 0 ? mine : team;
+  }
+  /** The others in the room, or null outside one. */
+  roomPeople() {
+    const r = this.inRoom;
+    return (
+      r?.players
+        .filter(p => p.id !== r.you)
+        .map(({ id, name, team }) => ({
+          id,
+          name,
+          color: r.options.mode === 'teams' ? `var(--team${this.sideOf(r, team)})` : 'var(--soft)',
+        })) ?? null
+    );
+  }
+
+  private talked = '';
+  /** Every frame in a room: who is speaking, or how to. The line is always there, so nothing moves. */
+  talk(you: boolean, ids: number[], mic: MicState, key: string) {
+    const line = this.side?.querySelector<HTMLElement>('.talk');
+    if (!line) return;
+    const names =
+        this.on.voice
+          .people()
+          ?.filter(p => ids.includes(p.id))
+          .map(p => p.name) ?? [],
+      live = this.saved.voice && (you || names.length > 0),
+      warn = this.saved.voice && !live && (mic === 'blocked' || mic === 'none'),
+      says = !this.saved.voice
+        ? S.voiceOff
+        : live
+          ? [...(you ? [S.you] : []), ...names].join(', ')
+          : warn
+            ? mic === 'blocked'
+              ? S.talkBlocked
+              : S.micNone
+            : mic === 'asking'
+              ? S.micState.asking
+              : this.saved.mic === 'always'
+                ? S.talkOpen
+                : fill(S.talkHold, { key });
+    const now = `${live}|${warn}|${says}`;
+    if (now === this.talked && line.childElementCount) return;
+    this.talked = now;
+    line.classList.toggle('live', live);
+    line.classList.toggle('warn', warn);
+    line.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="1" width="5" height="9" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5V15" fill="none"/></svg><span></span>`;
+    line.querySelector('span')!.textContent = says;
+  }
 
   private strip: HTMLElement | null = null;
   /** A line over the match, for news that needs nothing from you. */
@@ -721,7 +774,7 @@ export class Menus {
     const left = () => Math.max(0, Math.ceil((this.nextAt - performance.now()) / 1000));
     const side = this.show(
       `<div class="side" role="dialog" aria-modal="true" aria-label="${r.title}">${this.report(r)}
-        <div class="stack">${
+        <div class="stack"><p class="talk"></p>${
           after.next
             ? `<p class="waiting" role="timer">${fill(S.nextIn, { n: left() })}</p>`
             : `<button class="btn main" id="go">${S.backToRoom}</button>`

@@ -144,6 +144,8 @@ export interface HostOptions {
   seed: number;
   rules: WorldOptions;
   skill: keyof typeof SKILLS;
+  /** Somebody was brought down by somebody else, at this time by the match's clock. */
+  onKill?: (p: number, by: number, at: number) => void;
   onEnd?: (winner: number, stats: Stats[]) => void;
 }
 
@@ -468,6 +470,10 @@ export class Host {
         }
         case 'wallGone':
           this.walls.delete(e.id);
+          this.add(e as Omit<Entry, 'tick'>);
+          break;
+        case 'death':
+          if (e.by >= 0 && e.by !== e.p) this.o.onKill?.(e.p, e.by, w.time);
           this.add(e as Omit<Entry, 'tick'>);
           break;
         case 'phase':

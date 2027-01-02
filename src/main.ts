@@ -85,15 +85,15 @@ const menus = new Menus(overlay, saved, {
   voice: {
     state: () => voice.mic,
     people: () =>
-      net && !ended
+      net
         ? people.flatMap((id, i) =>
             i && id >= 0 ? [{ id, name: cast[i].name, color: cast[i].color, muted: muted.has(id) }] : [],
           )
-        : null,
+        : (menus.roomPeople()?.map(p => ({ ...p, muted: muted.has(p.id) })) ?? null),
     mute: (id, on) => {
       if (on) muted.add(id);
       else muted.delete(id);
-      if (on) voice.hush(people.indexOf(id));
+      if (on) voice.hush(id);
       chat();
     },
   },
@@ -188,6 +188,8 @@ controls.onPad = (code, down) => {
     else voiceKey(code, down);
     return;
   }
+  // Free in menus, and released there too if it was held when one came up.
+  if (controls.actionOf(code) === 'talk') return voiceKey(code, down);
   if (!down) return;
   menus.stir();
   sound.start();
@@ -1344,12 +1346,11 @@ function tick(real: number) {
   else ears.copy(cam.position);
   sound.listen(ears, cam.getWorldDirection(project));
   sound.check(performance.now());
-  voice.update(id => (net ? world.players[id].pos : null));
-  hud.voices(
-    voice.talking,
-    net && !film ? voice.heard : [],
-    performance.now() < voiceSaid.until ? voiceSaid.text : '',
-  );
+  voice.update(id => (net && world.players[people.indexOf(id)]?.pos) || null);
+  const speaking = voice.heard,
+    notice = performance.now() < voiceSaid.until ? voiceSaid.text : '';
+  hud.voices(voice.talking, net ? speaking.map(id => people.indexOf(id)).filter(i => i > 0) : [], notice);
+  if (online.room) menus.talk(voice.talking, speaking, voice.mic, keyOf('talk') || S.aKey);
   if (mode !== 'menu' && world.phase === 'countdown' && !paused) {
     const n = Math.ceil(world.phaseT);
     if (n < lastTick) {
@@ -1680,7 +1681,9 @@ function tellVoice(text: string) {
   voiceSaid.text = text;
   voiceSaid.until = performance.now() + 2500;
 }
-voice.send = b => net && online.speak(b);
+/** With others, in the room or in a match. */
+const together = () => !!net || !!online.room;
+voice.send = b => together() && online.speak(b);
 voice.changed = () => {
   menus.voiceNews();
   if (voice.mic === 'blocked') tellVoice(S.micBlocked);
@@ -1690,20 +1693,23 @@ voice.changed = () => {
 function chat() {
   online.voice(saved.voice, [...muted]);
   if (!saved.voice) voice.hush();
-  if (!saved.voice || !net) return voice.release();
+  if (!saved.voice || !together()) return voice.release();
   voice.talk(talkKey, saved.mic === 'always');
 }
 function talk(on: boolean) {
   if (on === talkKey) return;
   talkKey = on;
   // After a refusal, pressing the key asks again.
-  if (on && net && saved.voice && (voice.mic === 'blocked' || voice.mic === 'none')) void voice.listen();
+  if (on && together() && saved.voice && (voice.mic === 'blocked' || voice.mic === 'none'))
+    void voice.listen();
   chat();
 }
 function voiceKey(code: string, down: boolean) {
   const a = controls.actionOf(code);
-  if (a === 'talk') talk(down && controls.active && !!net);
-  if (a !== 'hush' || !down || !net || !controls.active) return;
+  // In a match while playing, and in the room and over the results, where there is nothing else to press it for.
+  const can = together() && (controls.active || !net || ended);
+  if (a === 'talk') talk(down && can);
+  if (a !== 'hush' || !down || !can) return;
   saved.voice = !saved.voice;
   tellVoice(saved.voice ? S.voiceOn : S.voiceOff);
   save();
@@ -1722,6 +1728,8 @@ let ending: { winner: number; next: number; at: number } | null = null,
   overSeen = false;
 const online = new Online({
   room(r) {
+    chat();
+    menus.voiceNews();
     if (!r) return;
     // During a match the room is out of sight. Results stay until you leave them or the next match starts.
     if (net) return;
@@ -1746,21 +1754,15 @@ const online = new Online({
       seats.map((_, i) => seats[c.remote(i)]),
     );
     people = seats.map((_, i) => seats[c.remote(i)].id);
-    voice.hush();
     chat();
     if (again && was) pause();
   },
   voice(b) {
-    if (!net || !saved.voice) return;
-    voice.hear(b, seat => {
-      const id = seat < people.length ? net!.local(seat) : -1;
-      return id > 0 && people[id] >= 0 && !muted.has(people[id]) ? id : -1;
-    });
+    if (together() && saved.voice) voice.hear(b, id => !muted.has(id));
   },
   seats(list) {
     if (!net) return;
     const mine = list.map((_, i) => list[net!.remote(i)]);
-    people.forEach((id, i) => id !== mine[i].id && voice.hush(i));
     people = mine.map(s => s.id);
     seated(mine);
     menus.voiceNews();
