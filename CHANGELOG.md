@@ -1,5 +1,36 @@
 # leadfall
 
+## 0.5.0
+
+### Minor Changes
+
+- [#13](https://github.com/madtsuki/leadfall/pull/13) [`905f9f1`](https://github.com/madtsuki/leadfall/commit/905f9f184f8278a6eff0b1971012b818c14ec9ab) Thanks [@dillonstreator](https://github.com/dillonstreator)! - Names and markers no longer get in the way of the people behind them. They are smaller, sit higher, and fade when they would cover someone or your crosshair.
+  
+  Alloys are paced for every kind of match. Kills pay less where there are lots of them and more where there are few, and nobody can buy everything any more.
+  
+  Capture the flag is harder to spawn camp. Every flag map has new cover along the back walls and more places to come back at, and you can't be hurt for the first 2.5 seconds back, or until you attack.
+
+- [#11](https://github.com/madtsuki/leadfall/pull/11) [`8d0ecc8`](https://github.com/madtsuki/leadfall/commit/8d0ecc84c6162600ddb700260ccbb25b10fb44df) Thanks [@dillonstreator](https://github.com/dillonstreator)! - The performance readout has a condensed view: one line with your frame rate, frame time and, online, your ping. F3 goes from condensed to expanded to off, and Settings has all three. Both now sit at the bottom right, above your guns, and let a little more of the match show through.
+
+- [#15](https://github.com/madtsuki/leadfall/pull/15) [`0d971aa`](https://github.com/madtsuki/leadfall/commit/0d971aa0115cc065c39b5a7aad1c42db7e948140) Thanks [@dillonstreator](https://github.com/dillonstreator)! - Match stats now open on a Recap. Everyone gets a title for how they played, with the reason for it, and people also see whether they finished stronger, faded, held steady or went up and down.
+
+- [#15](https://github.com/madtsuki/leadfall/pull/15) [`0d971aa`](https://github.com/madtsuki/leadfall/commit/0d971aa0115cc065c39b5a7aad1c42db7e948140) Thanks [@dillonstreator](https://github.com/dillonstreator)! - Every match now ends with the play of the game: its best few seconds, seen over the shoulder of whoever made them. Kills count, and so do headshots, badges, flags, points and winning a fight alone against several. After that, the results have a button for the play of the game and one beside everyone who had a moment worth seeing. All replays show names over heads, so you can tell who is who. There are now 20 seconds between public matches instead of 12, to leave time to watch.
+
+### Patch Changes
+
+- [#14](https://github.com/madtsuki/leadfall/pull/14) [`3ece11c`](https://github.com/madtsuki/leadfall/commit/3ece11c078cb69c79a1cc80ae1c37930d76b43b4) Thanks [@dillonstreator](https://github.com/dillonstreator)! - Every mode and rule now agrees with the rest of the game:
+  
+  - Replays no longer offer Alloys in matches without them, and show gear, lead, points and darkness as they were at the time. The prompt to spend ore goes away once a match is over.
+  - In fog and at night online, you now see whoever a teammate sees, as the rules say.
+  - With limited lives, a team that is out can no longer win on the clock, night falls as lives run out, and joining midway gives you a body that is still in it.
+  - Matches with Alloys say so as they start, and your own helmet shows online. The rules list only what earns ore in the game you picked.
+  - In a party you can switch to a smaller game and then change its size. Duels there no longer say you play a bot.
+  - If a friend joins your party while you are in a public duel, you go back to the party after it, and both of you are told so.
+  - Joining a match midway no longer announces round 1. Hold the point shows everyone's time on the point in the match stats, and the controller list includes Alloys and melee.
+  - Damage dealt and damage taken both count shields, and the match stats no longer slide sideways on phones.
+  - Bots forget where you were once you have gone down, drop an alloy to fight back, and go for a flag carrier they can see in the fog.
+  - Bots take more care on their last life, hide behind walls they can shoot through, and start afresh with whoever takes over a player's place.
+
 ## 0.4.0
 
 ### Minor Changes
