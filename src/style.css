@@ -2768,6 +2768,16 @@ p.waiting.work {
     left: 16px;
   }
 }
+/* In a replay these are the health and lead of whoever got you, right above their name. */
+#hud.filming .vitals {
+  visibility: visible;
+  left: 28px;
+  bottom: calc(clamp(36px, 7vh, 64px) + 18px);
+}
+#hud.filming .gain,
+#hud.leadless .leadrow {
+  display: none;
+}
 #hud.filming .chat {
   visibility: visible;
 }

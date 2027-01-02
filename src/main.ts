@@ -964,7 +964,8 @@ function startFilm() {
   fx.clear();
   rig.snap();
   for (const m of ghosts) m.reset();
-  hud.film(cast[by], keyOf('skip'));
+  // Online nobody is told how much lead the others have.
+  hud.film(cast[by], keyOf('skip'), !net);
   filmBy = by;
   filmSight = new Sight();
 }
@@ -1392,7 +1393,7 @@ function tick(real: number) {
   // Where the picture faces, which isn't where you aimed once you are down and the camera circles.
   cam.getWorldDirection(project);
   const facing = me.alive ? controls.yaw : Math.atan2(-project.x, -project.z);
-  if (mode !== 'menu') hud.update(world, facing, blocked, focal, rig.scoped, dt);
+  if (mode !== 'menu') hud.update(world, facing, blocked, focal, rig.scoped, dt, film && eye);
   if (mode !== 'menu') {
     hud.tags(world, film ? [] : tagged(cam));
     hud.spots(film || world.phase !== 'live' ? [] : world.zone ? spots(cam) : flagSpots(cam));

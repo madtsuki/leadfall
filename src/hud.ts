@@ -8,7 +8,7 @@ import { emoteWheel } from './emotesUi';
 import { EMOTES } from './sim/emotes';
 import { Cues } from './cues';
 import { clamp, damp } from './sim/math';
-import type { World } from './sim/world';
+import type { Player, World } from './sim/world';
 
 /** Who is who this match. Index is the player id; 0 is you. */
 export interface Cast {
@@ -45,6 +45,7 @@ export class Hud {
   private slots: HTMLElement[];
   private shownLead = 0;
   private hpGhost = 100;
+  private whose = 0;
   private markAge = 9;
   private markSize = 1;
   private markTilt = 0;
@@ -418,9 +419,13 @@ export class Hud {
     this.bannerT = secs;
   }
 
-  /** Bars across the top and bottom say this is a replay, and whose eyes it is through. */
-  film(by: Cast | null, key = '') {
+  /**
+   * Bars across the top and bottom say this is a replay, and whose eyes it is through. Their health shows above the
+   * caption, and their lead where it is known.
+   */
+  film(by: Cast | null, key = '', lead = true) {
     this.root.classList.toggle('filming', !!by);
+    this.root.classList.toggle('leadless', !!by && !lead);
     if (!by) return;
     const [b, note] = this.root.querySelectorAll<HTMLElement>('.film b, .film span');
     b.textContent = S.replay;
@@ -512,14 +517,23 @@ export class Hud {
     focal: number,
     scoped: number,
     dt: number,
+    /** Whose eyes a replay is through: the health and lead shown are theirs. */
+    seen: Player | null = null,
   ) {
     const me = w.players[0],
+      who = seen ?? me,
       e = this.el;
+    // Going over to somebody else's, or back to yours, is not a loss to play out.
+    if (who.id !== this.whose) {
+      this.whose = who.id;
+      this.shownLead = who.lead;
+      this.hpGhost = Math.max(0, who.hp);
+    }
     this.shownLead =
-      Math.abs(me.lead - this.shownLead) < 0.6 ? me.lead : damp(this.shownLead, me.lead, 16, dt);
-    e.leadnum.textContent = me.infiniteLead
+      Math.abs(who.lead - this.shownLead) < 0.6 ? who.lead : damp(this.shownLead, who.lead, 16, dt);
+    e.leadnum.textContent = who.infiniteLead
       ? '∞'
-      : String(me.lead < 1 ? 0 : Math.floor(this.shownLead + 1e-3));
+      : String(who.lead < 1 ? 0 : Math.floor(this.shownLead + 1e-3));
     this.bump = Math.max(0, this.bump - dt * 6);
     this.deny = Math.max(0, this.deny - dt * 3);
     e.leadnum.style.transform = `translateX(${Math.sin(this.deny * 28) * this.deny * 7}px) scale(${1 + this.bump * 0.1})`;
@@ -529,14 +543,14 @@ export class Hud {
     // The ingot melts away with the last hundred, down to an empty mold.
     e.leadrow.style.setProperty(
       '--full',
-      me.infiniteLead ? '1' : clamp(this.shownLead / 100, 0, 1).toFixed(2),
+      who.infiniteLead ? '1' : clamp(this.shownLead / 100, 0, 1).toFixed(2),
     );
-    e.leadrow.classList.toggle('out', me.lead < 1);
+    e.leadrow.classList.toggle('out', who.lead < 1);
     this.gainT -= dt;
     e.gain.textContent = `+${Math.round(this.gained)}`;
     e.gain.style.opacity = me.infiniteLead || this.gained < 0.5 ? '0' : String(clamp(this.gainT * 2.5, 0, 1));
 
-    const hp = Math.max(0, me.hp);
+    const hp = Math.max(0, who.hp);
     this.hpGhost = this.hpGhost > hp ? damp(this.hpGhost, hp, 4, dt) : hp;
     e.fill.style.transform = `scaleX(${hp / 100})`;
     e.ghost.style.transform = `scaleX(${this.hpGhost / 100})`;
@@ -611,7 +625,9 @@ export class Hud {
     e.dmg.style.transform = `scale(${1 + Math.max(0, 1 - this.dmgAge / 0.09) * 0.35})`;
     this.cues.update(viewYaw, me.pos, dt);
     this.vig = Math.max(0, this.vig - dt * 1.6);
-    e.vig.style.opacity = String(Math.max(this.vig * 0.75, me.alive ? clamp((32 - hp) / 32, 0, 1) * 0.5 : 0));
+    e.vig.style.opacity = String(
+      Math.max(this.vig * 0.75, me.alive ? clamp((32 - me.hp) / 32, 0, 1) * 0.5 : 0),
+    );
 
     this.bannerT -= dt;
     e.banner.style.opacity = String(clamp(this.bannerT * 4, 0, 1));
