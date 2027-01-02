@@ -126,6 +126,7 @@ export class Sound {
     const c = (this.ctx = new AudioContext({ latencyHint: 'interactive' }));
     this.voices = [];
     this.loops = {};
+    this.chainAt = -1;
     this.seen = { clock: -1, at: performance.now() };
     this.master = c.createGain();
     this.master.gain.value = this.hidden ? 0 : this.volume;
@@ -579,7 +580,7 @@ export class Sound {
     this.hiss(o, { filter: 'highpass', from: this.vary(4200, 0.12), time: 0.01, gain: 0.34 });
     this.tone(o, { type: 'triangle', from: 760 * f, to: 470 * f, time: 0.04, gain: 0.5 });
     this.strike(o, 'wood', 420 * f, 0.34, 0.05);
-    if (head) this.strike(o, 'bell', note(this.deal('head', [24, 26, 28])), 0.24, 0.16, 0.01);
+    if (head) this.strike(o, 'bell', note(this.deal('head', [24, 26, 28])), 0.17, 0.14, 0.01);
   }
   hurt() {
     const o = this.open('hurt', 3, 0.16, null, 0.6),
@@ -590,7 +591,7 @@ export class Sound {
   }
   /** The body drops, then the lead it carried spills and settles. */
   death(p: V3 | null) {
-    const o = this.open('death', 4, 0.8, p, 0.85);
+    const o = this.open('death', 4, 0.8, p, 0.5);
     this.tone(o, { from: this.vary(125, 0.1), to: 38, time: 0.22, gain: 0.8 });
     this.hiss(o, { filter: 'lowpass', from: 900, to: 160, time: 0.14, gain: 0.5 });
     let t = 0.1;
@@ -751,7 +752,10 @@ export class Sound {
         delay: 0.08 + i * 0.06 + Math.random() * 0.03,
       });
   }
-  /** Consecutive beads climb a scale, so a good dig plays a run. At the top it wanders instead of sticking. */
+  /**
+   * A bit of lead dropped in with the rest: a dull clack with no note to it. You hear up to fourteen a second, so it
+   * sits under your footsteps, a run of them settles quieter still, and ones that land together count as one.
+   */
   bead(p: V3 | null, mine: boolean) {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
@@ -759,32 +763,32 @@ export class Sound {
       this.strike(this.open('bead', 4, 0.1, p, 0.4), 'lead', this.vary(900, 0.15), 0.25, 0.05);
       return;
     }
-    this.chain = now - this.chainAt < 0.5 ? this.chain + 1 : 0;
+    const gap = now - this.chainAt;
+    if (gap < 0.05) return;
+    this.chain = gap < 0.5 ? this.chain + 1 : 0;
     this.chainAt = now;
-    const at = this.chain < 12 ? this.chain : 7 + this.deal('bead', [0, 1, 2, 3, 4, 5, 6]),
-      o = this.open('bead', 6, 0.15, null, 0.6);
-    this.strike(o, 'bell', note(7 + step(at)), 0.22, 0.09);
-    this.strike(o, 'lead', this.vary(1500, 0.1), 0.1, 0.02);
+    const o = this.open('bead', 4, 0.06, null, 0.5 * Math.max(0.55, 1 - this.chain * 0.09)),
+      v = this.vary(this.deal('bead', [0.86, 0.95, 1.04, 1.15]), 0.04);
+    this.strike(o, 'lead', 470 * v, 0.24, 0.028);
+    this.hiss(o, { filter: 'bandpass', from: 1500 * v, q: 1.2, time: 0.012, gain: 0.22 });
   }
+  /** A whole pile: a heavier clunk, and the rest of it settling after. */
   pickup(value: number) {
-    if (!this.ctx) return;
     if (value < 20) {
       this.bead(null, true);
       return;
     }
-    const o = this.open('pickup', 3, 0.4, null, 0.42),
-      [a, b] = this.deal('pickup', [
-        [12, 19],
-        [14, 21],
-        [16, 24],
-      ]);
-    this.strike(o, 'lead', 420, 0.3, 0.05);
-    this.strike(o, 'bell', note(a), 0.22, 0.14);
-    this.strike(o, 'bell', note(b), 0.22, 0.24, 0.07);
+    const o = this.open('pickup', 3, 0.25, null, 0.3),
+      v = this.vary(this.deal('pickup', [0.92, 1, 1.09]), 0.03);
+    this.tone(o, { from: 170 * v, to: 85, time: 0.05, gain: 0.3 });
+    this.strike(o, 'lead', 330 * v, 0.28, 0.05);
+    this.hiss(o, { filter: 'lowpass', from: 1600 * v, to: 400, time: 0.03, gain: 0.25 });
+    this.strike(o, 'lead', 470 * v, 0.16, 0.035, this.vary(0.07, 0.15));
+    this.strike(o, 'lead', 560 * v, 0.1, 0.03, this.vary(0.125, 0.15));
   }
   /** Lead pours up, then sets with a heavy thud. */
   wall(p: V3 | null) {
-    const o = this.open('wall', 3, 0.65, p, 0.42),
+    const o = this.open('wall', 3, 0.65, p, 0.28),
       v = this.vary(this.deal('wall', [0.92, 1, 1.08]), 0.02);
     this.hiss(o, {
       filter: 'bandpass',
@@ -801,7 +805,7 @@ export class Sound {
     this.strike(o, 'steel', 523 * v, 0.07, 0.3, 0.145);
   }
   wallGone(p: V3, mined: boolean) {
-    const o = this.open('wall', 4, 0.55, p, 0.75);
+    const o = this.open('wall', 4, 0.55, p, 0.48);
     this.tone(o, { from: this.vary(140, 0.1), to: 46, time: 0.15, gain: 0.7 });
     this.hiss(o, { filter: 'lowpass', from: 1500, to: 200, time: 0.13, gain: 0.45 });
     let t = 0.02;
@@ -812,7 +816,7 @@ export class Sound {
   }
   /** A piece of floor gives way: a crack, then rubble. */
   tile(p: V3) {
-    const o = this.open('tile', 5, 0.5, p, 0.7);
+    const o = this.open('tile', 5, 0.5, p, 0.46);
     this.tone(o, { from: this.vary(120, 0.15), to: 40, time: 0.16, gain: 0.75 });
     this.hiss(o, { filter: 'lowpass', from: this.vary(2200, 0.2), to: 260, time: 0.2, gain: 0.6 });
     let t = 0.03;
@@ -823,7 +827,7 @@ export class Sound {
   }
   /** Into the melt. */
   quench(p: V3 | null) {
-    const o = this.open('quench', 3, 0.9, p, 0.8);
+    const o = this.open('quench', 3, 0.9, p, 0.5);
     this.hiss(o, { filter: 'bandpass', from: 3200, to: 500, q: 0.8, time: 0.8, gain: 0.7, attack: 0.01 });
     this.tone(o, { from: 90, to: 34, time: 0.3, gain: 0.7 });
   }
