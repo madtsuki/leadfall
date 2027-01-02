@@ -1,4 +1,5 @@
 import { WEAPONS, type WeaponId } from './sim/config';
+import type { Recap } from './sim/recap';
 import { type Career, shotsOf, type Stats } from './sim/stats';
 import { badgeRow } from './badges';
 import { fill, S } from './strings';
@@ -8,6 +9,8 @@ export interface Entry {
   color: string;
   you: boolean;
   stats: Stats;
+  /** Only once the match is over. */
+  recap?: Recap;
 }
 
 const T = S.stat;

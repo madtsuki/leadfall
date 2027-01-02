@@ -65,7 +65,7 @@ function place() {
       return all;
     },
     end: () => {
-      for (const id of [...live]) pool.hear({ t: 'end', id, winner: 0, stats: [] });
+      for (const id of [...live]) pool.hear({ t: 'end', id, winner: 0, stats: [], recap: [] });
     },
     /** Until the next public match has begun. */
     next: async () => {

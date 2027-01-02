@@ -1,16 +1,19 @@
 import { lerp, wrapAngle } from './sim/math';
-import type { Ev, Flag, Player, Wall, World } from './sim/world';
+import type { Ev, Flag, Player, Post, Wall, World, Zone } from './sim/world';
 
 /** Seconds kept, and how often a picture of everyone is taken. */
 const KEEP = 4.5,
   RATE = 1 / 60;
 
-interface Still {
+export interface Still {
   t: number;
   players: Player[];
   walls: Wall[];
   tiles: World['tiles'];
   flags: Flag[];
+  /** Only where the match may have moved on since. */
+  zone?: Zone | null;
+  posts?: Post[];
 }
 export interface Mark {
   t: number;
@@ -85,6 +88,12 @@ export class Film {
   }
   get flags() {
     return this.stills[this.i].flags;
+  }
+  get zone() {
+    return this.stills[this.i].zone;
+  }
+  get posts() {
+    return this.stills[this.i].posts;
   }
   /** Moves on, and returns what happened in between. */
   play(dt: number): Ev[] {

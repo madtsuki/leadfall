@@ -4,7 +4,9 @@ import { Host, type Link, type Start } from '../src/net/host';
 import type { Arena } from '../src/sim/arena';
 import { type MapId, MAPS } from '../src/sim/maps';
 import { DT } from '../src/sim/config';
+import type { Recap } from '../src/sim/recap';
 import type { Stats } from '../src/sim/stats';
+import type { About, Clip } from '../src/net/reel';
 import { LAST_WORDS, Whereabouts } from '../src/net/voice';
 import type { WorldOptions } from '../src/sim/world';
 
@@ -30,12 +32,15 @@ export type ToPit =
   | { t: 'play'; id: number; seat: number; who: number; b: Uint8Array }
   | { t: 'loud'; id: number; seat: number }
   | { t: 'stats'; id: number; who: number }
+  | { t: 'moment'; id: number; seat: number }
   | { t: 'close'; id: number };
 export type FromPit =
   | { t: 'start'; id: number; who: number; start: Start }
   | { t: 'snaps'; list: Snap[] }
   | { t: 'stats'; id: number; who: number; stats: Stats[] }
-  | { t: 'end'; id: number; winner: number; stats: Stats[] }
+  | { t: 'end'; id: number; winner: number; stats: Stats[]; recap: Recap[] }
+  | { t: 'plays'; id: number; best: Clip | null; all: About[] }
+  | { t: 'moment'; id: number; clip: Clip }
   | { t: 'broke'; id: number; error: Error }
   | { t: 'load'; load: number };
 /** Match, player, snapshot number, and the snapshot. */
@@ -80,7 +85,8 @@ export class Pit {
             const g = this.matches.get(id);
             if (g) g.fell[p] = { by, at };
           },
-          onEnd: (winner, stats) => this.say({ t: 'end', id, winner, stats }),
+          onEnd: (winner, stats, recap) => this.say({ t: 'end', id, winner, stats, recap }),
+          onPlays: (best, all) => this.say({ t: 'plays', id, best, all }),
         }),
         due: now,
         where: new Whereabouts(m.where),
@@ -111,6 +117,11 @@ export class Pit {
         return g.host.loud(m.seat, 60);
       case 'stats':
         return this.say({ t: 'stats', id: m.id, who: m.who, stats: g.host.world.stats });
+      case 'moment': {
+        const clip = g.host.moment(m.seat);
+        if (clip) this.say({ t: 'moment', id: m.id, clip });
+        return;
+      }
       case 'close':
         this.matches.delete(m.id);
     }
@@ -145,11 +156,11 @@ export class Pit {
         // Too far behind to make up: let that time go instead of falling further back.
         if (now - g.due > 250) g.due = now - STEP_MS;
         const from = g.due;
-        while (g.due <= now && !g.host.over) {
+        while (g.due <= now && !g.host.done) {
           g.host.step(now);
           g.due += STEP_MS;
         }
-        if (g.host.over) continue;
+        if (g.host.done) continue;
         if (g.due !== from) this.note(g);
         g.host.seats.forEach(({ link }, seat) => {
           if (link && g.host.adrift(link)) this.join(id, g, seat, g.who[seat], now, true);

@@ -25,6 +25,7 @@ import {
   VERSION,
 } from '../src/net/protocol';
 import { hears, MAX_PIECE, packSpeech, VOICE, Whereabouts } from '../src/net/voice';
+import type { Recap } from '../src/sim/recap';
 import type { Stats } from '../src/sim/stats';
 import { gameOf } from '../src/games';
 import { type Game, GAMES, load, readGames, readTwists, type Twist, TWISTS } from '../src/settings';
@@ -184,7 +185,14 @@ class Room {
   emptyAt = 0;
   private byeAt = 0;
   /** How the last match ended, until the next one starts: for whoever was cut off when it was said. */
-  ended: { winner: number; stats: Stats[]; at: number } | null = null;
+  ended: { winner: number; stats: Stats[]; recap: Recap[]; at: number } | null = null;
+  /** The best moments of it that somebody wanted to see, or who is waiting for them. By seat. */
+  private moments = new Map<number, Extract<ToClient, { t: 'moment' }> | Set<Member>>();
+  /** The match that is over, kept until the next one starts because best moments are still to be made from it. */
+  private past: Playing | null = null;
+  /** How many each player has asked for. */
+  private asked = new Map<Member, number>();
+  private plays: Extract<ToClient, { t: 'plays' }> | null = null;
   constructor(
     readonly code: string,
     readonly open: boolean,
@@ -448,9 +456,12 @@ class Room {
         grid: plan?.grid ?? null,
         where: where.data,
       });
+      this.letGo();
       this.match = { id, ring, over: false, at: this.all.clock(), seats: players, where };
       this.endAt = 0;
-      this.ended = null;
+      this.ended = this.plays = null;
+      this.moments.clear();
+      this.asked.clear();
       this.phase = 'playing';
       this.seatless();
       for (const m of this.members) if (m.conn) this.seat(m, now, true);
@@ -478,6 +489,12 @@ class Room {
     this.match = null;
     this.endAt = 0;
     this.seatless();
+    this.letGo();
+  }
+  /** Nobody can ask for anything from the last match any more. */
+  private letGo() {
+    if (this.past) this.all.unregister(this.past);
+    this.past = null;
   }
   /** Gives someone a body: their own again if they had one, else one a bot was using, in their team. */
   private seat(m: Member, _now: number, quiet = false) {
@@ -499,18 +516,35 @@ class Room {
   }
   /** Something about this room's match, from wherever it is played. */
   hear(m: Exclude<FromPit, { t: 'snaps' | 'load' }>, now: number) {
+    if (m.t === 'broke' && m.id === this.past?.id) return this.letGo();
     if (m.t === 'broke') {
       count('match.broke', this.facts);
       this.all.log.error('match broke', { match: m.id, error: m.error });
       return this.broke(now);
     }
     if (m.t === 'end') {
+      if (m.id !== this.match?.id) return;
       this.match!.over = true;
       count('match.ended', this.facts);
       took('match.length', now - this.match!.at, this.facts);
       this.endAt = now + 1500;
-      this.ended = { winner: m.winner, stats: m.stats, at: now };
+      this.ended = { winner: m.winner, stats: m.stats, recap: m.recap, at: now };
       for (const q of this.members) this.tellEnd(q, now);
+      return;
+    }
+    if (m.t === 'plays') {
+      const { best, all } = m;
+      if (best) this.moments.set(best.by, { t: 'moment', clip: best });
+      // One message for everyone, so it is only packed once.
+      this.plays = { t: 'plays', best, all };
+      return this.tellAll(this.plays);
+    }
+    if (m.t === 'moment') {
+      const { clip } = m,
+        waiting = this.moments.get(clip.by),
+        say = { t: 'moment' as const, clip };
+      this.moments.set(clip.by, say);
+      if (waiting instanceof Set) for (const q of waiting) q.conn?.say(say);
       return;
     }
     const to = this.members.find(q => q.id === m.who);
@@ -523,10 +557,30 @@ class Room {
   }
   private tellEnd(m: Member, now: number) {
     if (!this.ended) return;
-    const { winner, stats, at } = this.ended,
+    const { winner, stats, recap, at } = this.ended,
       // None left isn't the same as none coming, which is what 0 means.
       next = this.open && !this.all.closing ? Math.max(1, Math.round(BREAK - (now - at) / 1000)) : 0;
-    m.conn?.say({ t: 'end', winner, stats, next });
+    m.conn?.say({ t: 'end', winner, stats, recap, next });
+    if (this.plays) m.conn?.say(this.plays);
+  }
+  /**
+   * Sends somebody's best moment. It is made when the first person asks, and kept for the rest. Whoever gets one keeps
+   * it too, so nobody needs to ask for many.
+   */
+  moment(m: Member, seat: number) {
+    const all = this.plays?.all ?? [],
+      n = this.asked.get(m) ?? 0,
+      made = this.moments.get(seat);
+    if (n >= all.length * 2 || !all.some(p => p.by === seat)) return;
+    this.asked.set(m, n + 1);
+    if (made instanceof Set) made.add(m);
+    else if (made) m.conn?.say(made);
+    else {
+      const g = this.past ?? this.match;
+      if (!g) return;
+      this.moments.set(seat, new Set([m]));
+      g.ring.send({ t: 'moment', id: g.id, seat });
+    }
   }
   snap(who: number, n: number, b: Uint8Array, now: number) {
     const m = this.members.find(q => q.id === who);
@@ -591,7 +645,10 @@ class Room {
   /** Moves on once the end of a match has been seen. */
   wind(now: number) {
     if (!this.endAt || now < this.endAt) return;
+    const done = this.match;
+    this.match = null;
     this.shut();
+    this.past = done;
     this.phase = this.open && !this.all.closing ? 'results' : 'lobby';
     this.nextAt = this.phase === 'results' ? now + (BREAK - 1.5) * 1000 : 0;
     // Long enough to read the results.
@@ -665,7 +722,7 @@ export class Rooms {
   }
   /** Matches being played. */
   get live() {
-    return this.playing.size;
+    return [...this.rooms.values()].filter(r => r.match).length;
   }
 
   private builds = new Tally();
@@ -884,6 +941,8 @@ export class Rooms {
       case 'stats':
         if (room?.match && !tooSoon()) room.match.ring.send({ t: 'stats', id: room.match.id, who: me.id });
         return;
+      case 'moment':
+        return room?.moment(me, m.seat);
       case 'voice':
         me.voice = m.on === true;
         me.mute = new Set(Array.isArray(m.mute) ? m.mute.filter(Number.isInteger).slice(0, 100) : []);

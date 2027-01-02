@@ -550,9 +550,9 @@ export class World {
     return this.teams === this.kills.length;
   }
   /** Where the point is `ahead` moves from now. */
-  zoneAt(ahead = 0): V3 {
+  zoneAt(ahead = 0, zone = this.zone!): V3 {
     const list = this.arena.points ?? [this.arena.centre];
-    return list[(this.zone!.i + ahead) % list.length];
+    return list[(zone.i + ahead) % list.length];
   }
   inZone(p: Player, r = ZONE.radius) {
     return this.within(p, this.zoneAt(), r);

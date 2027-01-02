@@ -156,6 +156,18 @@ setInterval(() => {
   for (const say of beats.values()) say();
 }, 3000);
 
+/** What goes to a whole room is packed once. */
+const packed = new WeakMap<ToClient, string | Buffer>();
+/** At once, not in the background, so nothing said later can overtake it. */
+function pack(m: ToClient) {
+  let out = packed.get(m);
+  if (out) return out;
+  const text = JSON.stringify(m);
+  out = text.length < 4000 ? text : Buffer.concat([Buffer.from([PACKED]), deflateRawSync(text)]);
+  packed.set(m, out);
+  return out;
+}
+
 function player(ws: WebSocket, place: string) {
   const lanes = new Lanes(),
     talk = meter(20),
@@ -169,10 +181,8 @@ function player(ws: WebSocket, place: string) {
     close: () => ws.close(),
     say: (m: ToClient) => {
       if (ws.readyState !== WebSocket.OPEN) return;
-      const text = JSON.stringify(m);
-      if (text.length < 4000 || m.t !== 'start') return ws.send(text);
-      // At once, not in the background, so nothing said later can overtake it.
-      ws.send(Buffer.concat([Buffer.from([PACKED]), deflateRawSync(text)]));
+      if (m.t !== 'start' && m.t !== 'plays' && m.t !== 'moment') return ws.send(JSON.stringify(m));
+      ws.send(pack(m));
     },
   };
   const me = rooms.connect(conn),

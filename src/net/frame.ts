@@ -245,7 +245,8 @@ export const has = (p: Pose, f: keyof typeof FLAG) => (p.flags & FLAG[f]) !== 0;
 export const whenOf = (f: Frame, id: number) => f.n * STEP + f.poses[id * POSE + WHEN];
 export const lifeOf = (f: Frame, id: number) => f.poses[id * POSE + LIFE];
 
-function unpack(f: Frame, id: number, half: number): Pose {
+/** A player exactly as they are in one snapshot. */
+export function unpack(f: Frame, id: number, half: number): Pose {
   const o = id * POSE,
     q = f.poses,
     s = (2 * span(half)) / 65535,
