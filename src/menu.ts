@@ -322,6 +322,11 @@ export class Menus {
     this.side = null;
   }
 
+  /** The open panel leads back into the match, and no sheet is over it. */
+  get canResume() {
+    return !this.sheet && !!this.side?.querySelector('#go');
+  }
+
   /** Width the side panel covers, so the view behind it can centre in what is left. */
   get covers() {
     const w = this.side?.offsetWidth ?? 0;

@@ -1850,9 +1850,11 @@ perf.network = () =>
       })
     : undefined;
 
+let pausedAt = 0;
 function pause() {
   if (mode === 'menu' || paused || ended) return;
   paused = true;
+  pausedAt = performance.now();
   talk(false);
   if (net) online.say({ t: 'stats' });
   controls.active = false;
@@ -1872,7 +1874,11 @@ function capture() {
   controls.active = true;
   controls.release();
   (document.activeElement as HTMLElement | null)?.blur();
-  // Raw mouse input where supported; browsers refuse a re-lock for about a second after Esc, so a click retries.
+  holdMouse();
+}
+/** Browsers refuse this from Esc itself and for about a second after it, so the next key or click tries again. */
+function holdMouse() {
+  // Raw mouse input where supported.
   const lock = canvas.requestPointerLock as (o?: object) => Promise<void> | undefined;
   const raw = lock.call(canvas, { unadjustedMovement: true });
   controls.raw = false;
@@ -1888,7 +1894,10 @@ canvas.addEventListener('mousedown', () => {
   if (controls.active && !controls.locked) capture();
 });
 document.addEventListener('pointerlockchange', () => {
-  if (!document.pointerLockElement && controls.active) pause();
+  if (!document.pointerLockElement) {
+    if (controls.active) pause();
+    // Granted only after the menu was opened again.
+  } else if (!controls.active) document.exitPointerLock();
 });
 addEventListener('keydown', e => {
   if (e.code === 'F3') {
@@ -1897,9 +1906,27 @@ addEventListener('keydown', e => {
     save();
   }
   if (!e.repeat && controls.actionOf(e.code) === 'skip') skipFilm();
-  if (e.code !== 'Escape' || mode === 'menu' || ended) return;
-  if (!paused) pause();
+  if (mode === 'menu' || ended) return;
+  if (paused) return pausedKey(e);
+  if (e.code === 'Escape' || (plainTab(e) && !controls.actionOf('Tab'))) {
+    e.preventDefault();
+    if (!e.repeat) pause();
+  } else if (!e.repeat && controls.active && !controls.locked) holdMouse();
 });
+const plainTab = (e: KeyboardEvent) => e.code === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey;
+/** The keys that opened the menu close it. The arrows move through it, since Tab no longer does. */
+function pausedKey(e: KeyboardEvent) {
+  if (!menus.canResume) return;
+  const way = { ArrowUp: 'Pad12', ArrowDown: 'Pad13', ArrowLeft: 'Pad14', ArrowRight: 'Pad15' }[e.code];
+  if (way) {
+    e.preventDefault();
+    return padMenu(overlay, way);
+  }
+  if (e.code !== 'Escape' && (!plainTab(e) || e.shiftKey || controls.actionOf('Tab'))) return;
+  e.preventDefault();
+  // Some browsers also report the Esc that let go of the mouse, which has just opened the menu.
+  if (!e.repeat && performance.now() - pausedAt > 150) resume();
+}
 document.addEventListener('visibilitychange', () => {
   sound.mute(document.hidden);
   if (document.hidden) pause();
