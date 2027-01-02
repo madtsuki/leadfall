@@ -2341,19 +2341,52 @@ b.post::before {
   top: 12px;
   padding: 2px 14px;
 }
+/* Just above the slots, in line with them. */
 .perf {
   position: fixed;
-  right: 16px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 292px;
-  padding: 12px 14px;
+  right: 32px;
+  bottom: 106px;
   border-radius: 5px;
-  background: #14161aee;
+  background: rgb(20 22 26 / 0.8);
   color: var(--bone);
   font-size: 14px;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
+}
+/* An open sheet goes over the readout, which would otherwise hide the setting for itself. */
+#overlay:has(.sheet) {
+  z-index: 1;
+}
+.perf[data-view='small'] .readings,
+.perf[data-view='full'] .one-line {
+  display: none;
+}
+/* Picking an alloy needs the room, and the two can't be read through each other. */
+body:has(#hud.trading) .perf[data-view='full'] {
+  visibility: hidden;
+}
+.perf .readings {
+  width: 292px;
+  padding: 12px 14px;
+}
+.perf .one-line {
+  display: flex;
+  gap: 12px;
+  margin: 0;
+  padding: 5px 10px;
+  white-space: nowrap;
+}
+/* Room for the digits it may grow to, so the line keeps still. */
+.perf .one-line b {
+  min-width: 6ch;
+  font-weight: 600;
+}
+.perf .one-line span {
+  min-width: 6ch;
+  color: #b5ac9d;
+}
+.perf .one-line span:empty {
+  display: none;
 }
 .perf canvas {
   display: block;
@@ -2404,7 +2437,8 @@ b.post::before {
     width: 190px;
     left: 16px;
   }
-  .slots {
+  .slots,
+  .perf {
     right: 16px;
   }
 }

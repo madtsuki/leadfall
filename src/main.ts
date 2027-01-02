@@ -16,7 +16,7 @@ import { type Action, nameFor, readLayout } from './binds';
 import { Menus, type Report } from './menu';
 import { Voice } from './voice';
 import { cardOf, Perf } from './perf';
-import { load, type MatchMode } from './settings';
+import { load, type MatchMode, PERF_VIEWS } from './settings';
 import { tier } from './render/surface';
 import { type Arena, type Box, FOUNDRY, isDeep, raycast } from './sim/arena';
 import { DT, HEAT, NIGHT, ROUND, type WeaponId, WEAPONS, ZONE } from './sim/config';
@@ -2122,6 +2122,7 @@ const menuReport = () => {
   if (net) r.sub = S.onlineMenuNote;
   return r;
 };
+perf.ping = () => net?.net.ping;
 perf.network = () =>
   net
     ? fill(S.netRow, {
@@ -2186,8 +2187,11 @@ document.addEventListener('pointerlockchange', () => {
 addEventListener('keydown', e => {
   if (e.code === 'F3') {
     e.preventDefault();
-    saved.perf = !saved.perf;
-    save();
+    if (!e.repeat) {
+      saved.perf = PERF_VIEWS[(PERF_VIEWS.indexOf(saved.perf) + 1) % PERF_VIEWS.length];
+      save();
+      menus.perfNews();
+    }
   }
   if (!e.repeat && controls.actionOf(e.code) === 'skip') skipFilm();
   if (mode === 'menu' || ended) return;

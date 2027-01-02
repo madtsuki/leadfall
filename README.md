@@ -14,7 +14,8 @@ pnpm run build
 pnpm run simulate ffa crucible normal  # bot matches without a screen, and how they played
 ```
 
-Press F3 in a match for frame rate, input delay, processor and graphics time, and what is limiting it.
+Press F3 for the frame rate on one line, again for input delay, processor and graphics time and what is
+limiting it, and once more to hide it.
 
 Refresh the page after changing code; hot reload is off so a save never interrupts a match.
 
