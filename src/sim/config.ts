@@ -231,9 +231,10 @@ export const ZONE = { radius: 4.2, first: 8, stay: 45, ahead: 10 };
 export const POST = { score: 300, take: 6, more: 0.5, most: 2 };
 /**
  * Capture the flag: reach another team's flag to take it, bring it to your own stand to score. A dropped one goes back
- * after `back` seconds, or as soon as its own team touches it.
+ * after `back` seconds, or as soon as its own team touches it. Everyone comes back near their own stand, where the
+ * other side knows to wait, so there they can't be hurt for longer: `safe` seconds, or until they attack.
  */
-export const FLAG = { score: 5, reach: 1.3, back: 20 };
+export const FLAG = { score: 5, reach: 1.3, back: 20, safe: 2.5 };
 export const FFA = { kills: 10, time: 600, respawn: 5, safe: 1.2, leftovers: 30 };
 /** Map generation. Targets are read off the hand-made duel arena, then tuned by watching bot matches. */
 export const MAP = {

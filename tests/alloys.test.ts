@@ -4,11 +4,16 @@ import {
   type Alloy,
   ALLOY,
   ALLOYS,
+  killPay,
+  killsIn,
+  type Lobby,
   ORE,
   showing,
   spentOn,
+  taper,
   tierOf,
   tiersIn,
+  TREE,
   withTier,
 } from '../src/sim/alloys';
 import { FOUNDRY, mk } from '../src/sim/arena';
@@ -69,9 +74,9 @@ describe('ore', () => {
   it('comes from damage and kills, and only where there are alloys', () => {
     const w = match();
     hurt(w, 1, 40);
-    expect(w.ore[0]).toBeCloseTo(40 * ORE.damage);
+    expect(w.ore[0]).toBeCloseTo(40 * ORE.damage * w.killPay);
     hurt(w, 1, 90);
-    expect(w.ore[0]).toBeGreaterThanOrEqual(100 * ORE.damage + ORE.kill);
+    expect(w.ore[0]).toBeGreaterThan((100 * ORE.damage + ORE.kill) * w.killPay * 0.9);
     const plain = match(10, { alloys: false });
     hurt(plain, 1, 200);
     expect(plain.ore[0]).toBe(0);
@@ -82,7 +87,45 @@ describe('ore', () => {
     rich.builds[1] = withTier(withTier(0, 'mason', 2), 'furnace', 1);
     hurt(even, 1, 200);
     hurt(rich, 1, 200);
-    expect(rich.ore[0] - even.ore[0]).toBe(3 * ORE.bounty);
+    expect(rich.ore[0] - even.ore[0]).toBeGreaterThan(3 * ORE.bounty * 0.8);
+    expect(rich.ore[0] - even.ore[0]).toBeLessThanOrEqual(3 * ORE.bounty);
+  });
+  it('pays less for each kill the more of them a match leads to', () => {
+    const m: Lobby = {
+        rules: 'ffa',
+        players: 6,
+        teams: 6,
+        rounds: 4,
+        target: 10,
+        time: 600,
+        lives: Infinity,
+      },
+      ffa = (o: Partial<Lobby>) => killPay({ ...m, ...o });
+    expect(ffa({ target: 30 })).toBeLessThan(ffa({ target: 10 }) / 2);
+    expect(ffa({ target: 5 })).toBeGreaterThan(ffa({ target: 10 }));
+    // Few get to 30 kills when there are only five minutes for it.
+    expect(ffa({ target: 30, time: 300 })).toBeGreaterThan(ffa({ target: 30 }));
+    const teams = { rules: 'kills', players: 10, teams: 2, target: 50 };
+    expect(ffa({ ...teams, players: 4 })).toBeLessThan(ffa(teams));
+    expect(ffa({ ...teams, lives: 1 })).toBe(ORE.payMost);
+    for (const rules of ['ffa', 'kills', 'point', 'domination', 'flag', 'rounds'])
+      for (const time of [300, Infinity])
+        for (const target of [1, 75, 500]) {
+          const pay = ffa({ rules, time, target, teams: 2 });
+          expect(pay).toBeGreaterThanOrEqual(ORE.payLeast);
+          expect(pay).toBeLessThanOrEqual(ORE.payMost);
+        }
+    expect(killsIn({ ...m, rules: 'rounds', teams: 2, players: 2 })).toBeLessThan(4);
+  });
+  it('never buys everything, however long it goes on', () => {
+    const w = match(10, { rules: 'ffa', players: 2, target: 1e9, time: 0 });
+    for (let i = 0; i < 500; i++) {
+      Object.assign(w.players[1], { alive: true, hp: 100, safe: 0 });
+      hurt(w, 1, 200);
+    }
+    expect(w.ore[0]).toBeLessThan(TREE);
+    expect(taper(100, 0)).toBe(100);
+    expect(taper(100, TREE * 2)).toBe(0);
   });
   it('comes from taking a point and standing on it in domination', () => {
     const w = new World(1, { alloys: true, rules: 'domination', players: 4, teams: 2, arena: MAPS.causeway });
@@ -97,7 +140,7 @@ describe('ore', () => {
       };
     stand(POST.take + 0.2);
     expect(w.posts[0].team).toBe(me.team);
-    expect(w.ore[0]).toBeGreaterThanOrEqual(ORE.take);
+    expect(w.ore[0]).toBeGreaterThanOrEqual(ORE.take * 0.98);
     const had = w.ore[0];
     stand(2);
     expect(w.ore[0] - had).toBeCloseTo(2 * ORE.hold, 0);

@@ -2,6 +2,7 @@
  * Plays thousands of bot matches without a screen and says how each mode and map plays.
  *   pnpm run simulate               every mode, map and skill
  *   pnpm run simulate ffa crucible  only rows whose name contains all of these words
+ *   pnpm run simulate "duel|ffa6" normal   either of these, and normal
  *   pnpm run simulate --n=40        matches for each row (24)
  *   pnpm run simulate --set=WEAPONS.sniper.forge=90,STYLES.rusher.range=7   tries other numbers
  *   pnpm run simulate --save=a.json keep the numbers; --with=a.json shows them beside the new ones
@@ -26,7 +27,7 @@ import {
   WEAPONS,
   ZONE,
 } from '../src/sim/config';
-import { ALLOY, ORE } from '../src/sim/alloys';
+import { ALLOY, ORE, PACE, spentOn, TREE } from '../src/sim/alloys';
 import { isFree, raycast } from '../src/sim/arena';
 import { generate, measure } from '../src/sim/mapgen';
 import { madeFor, type MapId, MAPS } from '../src/sim/maps';
@@ -156,6 +157,7 @@ function play(r: Row, seed: number): Sums {
         plus(`sd_${styleOf(e.p)}`);
         if (e.head) plus('heads');
         if (w.time - born[e.p] < 3) plus('quick');
+        if (w.time - born[e.p] < 6) plus('soon');
         plus('life', w.time - born[e.p]);
         plus('ended', w.players[e.by].lead);
         if (w.players[e.by].hp < 50) plus('close');
@@ -235,6 +237,14 @@ function play(r: Row, seed: number): Sums {
       plus(`hits_${g}`, q.guns[g].hits);
     }
   }
+  if (w.alloys) {
+    // All the ore each of them ever had, and the share of every alloy there is that it would buy.
+    const got = w.ore.map((n, i) => (n + spentOn(w.builds[i])) / TREE).sort((a, b) => a - b);
+    plus('tree', got.reduce((a, b) => a + b, 0) / n);
+    plus('treeTop', got[n - 1]);
+    plus('treeLow', got[0]);
+    plus('treeFull', +(got[n - 1] >= 1));
+  }
   // Floor nobody uses: a square seen less than a tenth as much as the usual one.
   let floor = 0,
     dead = 0;
@@ -266,6 +276,7 @@ function read(s: Sums, teams: number) {
     range: per(s.range, kills),
     life: per(s.life, kills),
     quick: per(s.quick, kills),
+    soon: per(s.soon, kills),
     seen: per(s.spawnSeen, s.spawns),
     close: per(s.close, kills),
     margin: per(s.margin, m),
@@ -298,6 +309,7 @@ function read(s: Sums, teams: number) {
     // How much more the best team's place scores than an even share.
     out.best = Math.max(...[0, 1, 2, 3].map(k => per(s[`ft_${k}`], s.f_scored))) - 1 / teams;
   }
+  if (s.tree) for (const k of ['tree', 'treeTop', 'treeLow', 'treeFull']) out[k] = per(s[k], m);
   if (s.swaps) out.swaps = per(s.swaps, m);
   for (const g of WEAPON_ORDER) {
     out[`k_${g}`] = per(s[`kill_${g}`], kills);
@@ -319,6 +331,7 @@ const SHOWN = [
   'range',
   'life',
   'quick',
+  'soon',
   'seen',
   'close',
   'margin',
@@ -342,6 +355,10 @@ const SHOWN = [
   'stuck',
   'best',
   'swaps',
+  'tree',
+  'treeTop',
+  'treeLow',
+  'treeFull',
   'k_pistol',
   'k_smg',
   'k_shotgun',
@@ -357,6 +374,7 @@ const SHOWN = [
 const SHARE = new Set([
   'timeout',
   'quick',
+  'soon',
   'seen',
   'close',
   'margin',
@@ -372,6 +390,10 @@ const SHARE = new Set([
   'zEmpty',
   'stuck',
   'best',
+  'tree',
+  'treeTop',
+  'treeLow',
+  'treeFull',
   'k_pistol',
   'k_smg',
   'k_shotgun',
@@ -395,7 +417,7 @@ async function main() {
     flag = (k: string) => args.find(a => a.startsWith(`--${k}=`))?.slice(k.length + 3),
     words = args.filter(a => !a.startsWith('--')),
     n = Number(flag('n')) || 24,
-    todo = rows.filter(r => words.every(w => r.name.includes(w)));
+    todo = rows.filter(r => words.every(w => w.split('|').some(q => r.name.includes(q))));
   if (args.includes('--maps')) {
     for (const [id, a] of Object.entries(MAPS)) {
       const m = measure(a);
@@ -467,6 +489,7 @@ function change(list: string) {
     WEAPONS,
     ALLOY,
     ORE,
+    PACE,
     FOG,
     NIGHT,
     MELEE,
