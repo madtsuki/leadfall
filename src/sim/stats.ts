@@ -11,7 +11,7 @@ const COUNTS = [
   'kills',
   'deaths',
   'headshots', // pulls that hit a head
-  'damage', // health actually taken: overkill doesn't count
+  'damage', // health and shield actually taken: overkill doesn't count
   'taken',
   'healed', // costs one lead a point
   'picked',

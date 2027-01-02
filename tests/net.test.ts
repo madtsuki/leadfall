@@ -319,7 +319,11 @@ describe('flags over a network', () => {
     });
     expect(carried).toBeGreaterThan(20);
     expect(lying).toBeGreaterThan(0);
-    expect(w.points.reduce((a, b) => a + b)).toBeGreaterThan(0);
+    // Not every match has somebody score within the minute: this one goes on until they do.
+    const scored = () => w.points.some(n => n > 0);
+    for (let t = 0; t < 24 && !scored(); t++) lab.run(10);
+    lab.run(1);
+    expect(scored()).toBe(true);
     for (const s of lab.seats) expect(s.events.flag).toBeGreaterThan(3);
     agree(lab);
   }, 60_000);
@@ -508,6 +512,25 @@ describe('cheating', () => {
     agree(lab);
   }, 60000);
 
+  test('your own helmet shows on your side, and is gone once it breaks', () => {
+    const lab = new Lab({
+      rules: { rules: 'ffa', players: 2, target: 999, time: 0, respawn: 2, alloys: true },
+      people: [0],
+      weather: near,
+      drive: () => emptyInput(),
+    });
+    lab.run(1);
+    const mine = () => lab.seats[0].client.world.players[0].helm,
+      p = lab.host.world.players[lab.seats[0].id];
+    expect(mine()).toBe(false);
+    p.helm = true;
+    lab.run(0.5);
+    expect(mine()).toBe(true);
+    p.helm = false;
+    lab.run(0.5);
+    expect(mine()).toBe(false);
+  });
+
   test('with the whole team out, everyone left is sent; with a teammate still in it, not', () => {
     const lab = new Lab({
       rules: { players: 6, teams: 3, arena: generate(4, { players: 6, teams: 3 }) },
@@ -530,6 +553,33 @@ describe('cheating', () => {
     lab.run(1);
     expect(up().length).toBe(4);
     expect(up().every(p => !p.hidden)).toBe(true);
+  });
+
+  test('in the fog a teammate sees for you, but only what nothing hides from you', () => {
+    const arena = { ...generate(3, { players: 4, teams: 2 }), boxes: [] };
+    for (const [fog, blocked, hidden] of [
+      [true, false, false],
+      [true, true, true],
+    ]) {
+      const lab = new Lab({
+        rules: { rules: 'kills', players: 4, teams: 2, arena, fog, target: 99, time: 0 },
+        people: [0],
+        weather: near,
+        drive: () => emptyInput(),
+      });
+      const host = lab.host as unknown as {
+          mightSee: (a: { id: number }, b: { id: number }) => boolean;
+          clear: () => boolean;
+        },
+        c = lab.seats[0].client.world;
+      // Only your teammate is near them.
+      host.mightSee = a => a.id === 1;
+      host.clear = () => !blocked;
+      while (lab.host.world.phase === 'countdown') lab.run(0.1);
+      for (const p of lab.host.world.players) p.safe = 999;
+      lab.run(3);
+      expect(c.players[2].hidden).toBe(hidden);
+    }
   });
 
   test('players out of sight are not sent, and never go missing in plain view', () => {

@@ -428,16 +428,22 @@ export class Bot {
       [b, 2],
       [c, 2],
     ] as const)
-      if (q && w.tier(me, q) < n) return w.offer(me.id, q).no ? 0 : ALLOYS.indexOf(q) + 1;
+      if (q && w.tier(me, q) < n) {
+        const { no } = w.offer(me.id, q);
+        if (!no) return ALLOYS.indexOf(q) + 1;
+        // Worth saving up for, unless it can never be had: whoever sat here before may have mastered another.
+        if (no === 'ore') return 0;
+      }
     return 0;
   }
   /** Buys between lives, or in a fight's quiet moments. Caught at it, it drops that and shoots. */
   private trade(w: World, me: Player, inp: Input, dt: number, d = 0) {
-    if (!w.alloys || (this.shopT -= dt) > 0) return;
+    if (!w.alloys) return;
     if (me.smelt) {
       if (this.sees && d < 30) inp.alloy = me.smelt;
       return;
     }
+    if ((this.shopT -= dt) > 0) return;
     const quiet =
       this.unseen > 2.5 && this.wary <= 0 && !this.run && !me.forge && !this.cutting && this.mode !== 'heal';
     if (!w.instant(me) && !quiet) return;
@@ -450,6 +456,7 @@ export class Bot {
       me = w.players[this.id];
     this.intel = sideFor(w, me.team);
     this.intel.mourn(me.id);
+    this.intel.bury();
     if (!me.alive) {
       this.trade(w, me, inp, dt);
       return inp;
@@ -476,7 +483,7 @@ export class Bot {
       this.lookedAt = foe.id;
       this.inView =
         foe.alive &&
-        w.reaches(me, foe) &&
+        this.makesOut(w, me, foe) &&
         this.faces(me, foe, this.sees ? 0.35 : 0) &&
         (this.los(w, eye, headOf(foe)) || this.los(w, eye, chestOf(foe)));
       const side = Math.min(1, this.offside(me, foe) / this.skill.view);
@@ -704,7 +711,7 @@ export class Bot {
         b => b && b !== this && b.target === q.id && w.players[b.id].alive,
       ).length;
       const seen =
-        w.reaches(me, q) &&
+        this.makesOut(w, me, q) &&
         this.faces(me, q) &&
         (this.los(w, eye, headOf(q)) || this.los(w, eye, chestOf(q)));
       // It takes in the rest of them too, no quicker than it would the one it is after.
@@ -785,6 +792,10 @@ export class Bot {
     if (this.tiles && this.rand() < 0.85 * (1 - this.skill.tech)) this.plan = 'shotgun';
   }
 
+  /** Near enough to make out. Whoever has a flag is shown to everyone, at any distance. */
+  private makesOut(w: World, me: Player, q: Player) {
+    return w.carried(q.id) >= 0 || w.reaches(me, q);
+  }
   private los(w: World, a: V3, b: V3) {
     const d = dist(a, b);
     // Nobody is hidden by a wall they can shoot through.
@@ -793,6 +804,14 @@ export class Bot {
         ? w.boxes.filter(q => !w.walls.some(k => k.owner === this.id && k.id === q.wallId))
         : w.boxes;
     return !raycast(boxes, a, norm(sub(b, a)), d);
+  }
+  /** Whether somebody else there could hit this place. Walls it can shoot through itself still keep them out. */
+  private bare(w: World, from: V3, at: V3) {
+    return !raycast(w.boxes, from, norm(sub(at, from)), dist(from, at));
+  }
+  /** On the last of its lives, which is worth more care than the ones before. */
+  private lastLife(w: World) {
+    return w.livesLeft[this.id] === 0;
   }
 
   /** Where it has to stand for its side to score, if anywhere. A quiet point of their own needs nobody on it. */
@@ -910,7 +929,7 @@ export class Bot {
       if (this.noWay.some(q => q.until > w.time && dist(q.at, n) < 1)) continue;
       if (openness(w, n) > 0.4) continue;
       const k = this.known;
-      if (k && this.los(w, v3(k.x, k.y + 1.62, k.z), v3(n.x, n.y + 1.3, n.z))) continue;
+      if (k && this.bare(w, v3(k.x, k.y + 1.62, k.z), v3(n.x, n.y + 1.3, n.z))) continue;
       low = cost;
       best = v3(n.x, n.y, n.z);
     }
@@ -944,6 +963,7 @@ export class Bot {
       low =
         me.hp <
         this.style.heal +
+          (this.lastLife(w) ? 15 * this.skill.wits : 0) +
           (sees && !this.tiles && this.odds(w, me, foe.pos, foe.hp) < 0.3 ? 20 * this.skill.wits : 0),
       canHeal = me.lead >= 15,
       job = w.flags.length ? this.errand(w, me, order) : null,
@@ -960,7 +980,7 @@ export class Bot {
     }
     if (low && canHeal && !sees && this.wary > 0 && this.lost <= 0 && this.known) {
       // Nothing between here and there to be shot through: this is as good a place as any.
-      if (this.tiles && !this.los(w, v3(this.known.x, this.known.y + 1.62, this.known.z), chestOf(me))) {
+      if (this.tiles && !this.bare(w, v3(this.known.x, this.known.y + 1.62, this.known.z), chestOf(me))) {
         this.mode = 'heal';
         return;
       }
@@ -1138,15 +1158,17 @@ export class Bot {
       far = dist(me.pos, news.pos),
       again = (k: Play['kind']) => (this.lastPlay === k ? 0.55 : 1),
       luck = () => 1 + (this.rand() - 0.5) * (0.7 - 0.4 * wits),
+      care = this.lastLife(w) ? 0.25 * wits : 0,
       score = {
         // Worth it with the upper hand, or against somebody who is hurt and would only heal.
-        push: (0.35 + 0.65 * odds) * (1.15 - 0.45 * patient) * (1.2 - 0.4 * chases) * luck(),
+        push: (0.35 + 0.65 * odds) * (1.15 - 0.45 * patient) * (1.2 - 0.4 * chases) * (1 - care) * luck(),
         // Against somebody who comes after people, let them.
         hold:
           wits *
           (0.45 + 0.55 * (1 - odds)) *
           (0.6 + 0.7 * patient) *
           (0.55 + 0.9 * chases) *
+          (1 + care) *
           again('hold') *
           luck(),
         // Takes time, so not for somebody close or about to come round the corner.
@@ -1189,7 +1211,7 @@ export class Bot {
           ground.bare(p) * 0.7 -
           dist(p, me.pos) / 20 +
           Math.max(0, p.y - mouth.y) * 0.15 +
-          (this.los(w, v3(p.x, p.y + 0.6, p.z), v3(mouth.x, mouth.y + 1.5, mouth.z)) ? 0 : 0.3) -
+          (this.bare(w, v3(mouth.x, mouth.y + 1.5, mouth.z), v3(p.x, p.y + 0.6, p.z)) ? 0 : 0.3) -
           // By night, lead lights up whoever is beside it.
           (w.dark > 0.3 && w.arena.scrap.some(s => dist(s, p) < 4) ? 0.4 : 0);
       if (gap > 2.5 && score > top) {
@@ -1254,8 +1276,8 @@ export class Bot {
         const eye = v3(p.x, p.y + 1.55, p.z);
         if (!this.los(w, eye, chestOf(foe))) return -1;
         let n = 0.5 * (1 - dist(p, me.pos) / 6) - Math.abs(dist(p, foe.pos) - want) / 12;
-        if (!this.los(w, foeEye, v3(p.x, p.y + 0.6, p.z))) n += 0.5;
-        for (const t of rest) if (!this.los(w, t, v3(p.x, p.y + 1.2, p.z))) n += 0.4;
+        if (!this.bare(w, foeEye, v3(p.x, p.y + 0.6, p.z))) n += 0.5;
+        for (const t of rest) if (!this.bare(w, t, v3(p.x, p.y + 1.2, p.z))) n += 0.4;
         n += clamp(p.y - foe.pos.y, -1, 2) * 0.15;
         if (mates.some(q => dist(q.pos, p) < 2.5)) n -= 0.4;
         if (duty && Math.hypot(p.x - duty.x, p.z - duty.z) > ZONE.radius * 0.9) n -= 2;
@@ -1596,7 +1618,7 @@ export class Bot {
       const n = this.nav.nodes[id];
       const d = dist(n, me.pos);
       if (d > 13 || d < 1.5 || Math.abs(n.y - me.pos.y) > 1) continue;
-      if (this.los(w, eye, v3(n.x, n.y + 1.3, n.z))) continue;
+      if (this.bare(w, eye, v3(n.x, n.y + 1.3, n.z))) continue;
       found.push({ at: v3(n.x, n.y, n.z), score: d - dist(n, foe) * 0.4 });
     }
     found.sort((a, b) => a.score - b.score);

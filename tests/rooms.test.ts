@@ -115,8 +115,35 @@ describe('rooms', () => {
     for (const p of more) p.say({ t: 'join', code: a.room().code });
     expect(more[3].last('problem')!.what).toBe('full');
     a.say({ t: 'options', options: { mode: 'duel' } });
+    // Taken, as the size may be changed next, though it can't be started like that.
+    expect(a.room().options.mode).toBe('duel');
+    a.say({ t: 'begin' });
     expect(a.last('problem')!.what).toBe('tooSmall');
-    expect(a.room().options.mode).toBe('ffa');
+    expect(a.room().phase).toBe('lobby');
+    a.say({ t: 'options', options: { mode: 'teams', goal: 'flag', teams: 2, team: 2 } });
+    expect(a.room().options).toMatchObject({ mode: 'teams', goal: 'flag', team: 2 });
+    expect(a.room().players.filter(p => p.team === 0)).toHaveLength(2);
+  });
+
+  test('whoever joins midway gets a body that is still in it', async () => {
+    const { person, pass, rooms } = place(),
+      a = person('Ada'),
+      b = person('Bo');
+    a.say({
+      t: 'create',
+      options: { ...DEFAULTS, mode: 'teams', goal: 'kills', lives: 1, teams: 2, team: 3 },
+    });
+    a.say({ t: 'begin' });
+    await settle();
+    pass(1, [a]);
+    const room = [...(rooms as unknown as { rooms: Map<string, { match: unknown }> }).rooms.values()][0],
+      { where } = room.match as { where: { at: (i: number) => { alive: boolean } } },
+      at = where.at.bind(where);
+    // The first two bodies of the other team are out for good.
+    where.at = i => ({ ...at(i), alive: i === 5 });
+    b.say({ t: 'join', code: a.room().code });
+    pass(1, [a, b]);
+    expect(b.last('start')!.start.you).toBe(5);
   });
 
   test('someone who drops keeps their place, and a bot stands in meanwhile', async () => {

@@ -157,7 +157,8 @@ describe('bots on their way', () => {
   it('heal with a flag only where there is shelter', { timeout: 60000 }, () => {
     let heals = 0,
       open = 0;
-    watch({ rules: 'flag', players: 6, teams: 2, target: 9, respawn: 3 }, 5, (w, _, id) => {
+    // It happens in fewer than half of all matches, so a few could go by without it.
+    watch({ rules: 'flag', players: 6, teams: 2, target: 9, respawn: 3 }, 12, (w, _, id) => {
       const p = w.players[id];
       if (w.carried(id) < 0 || !p.healing) return;
       heals++;

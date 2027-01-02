@@ -42,7 +42,9 @@ const cells = (list: string[]) => list.map(v => `<td>${v}</td>`).join('');
 
 const everyone = (list: Entry[]) => {
   const flags = list.some(e => e.stats.captures || e.stats.returns),
-    posts = list.some(e => e.stats.seized);
+    posts = list.some(e => e.stats.seized),
+    // Where points are taken, that says more than the time on them.
+    held = !posts && list.some(e => e.stats.held);
   return table(
     [
       S.player,
@@ -50,6 +52,7 @@ const everyone = (list: Entry[]) => {
       S.deaths,
       ...(flags ? [T.captures] : []),
       ...(posts ? [T.seized] : []),
+      ...(held ? [T.held] : []),
       T.accuracy,
       T.headshots,
       T.damage,
@@ -64,6 +67,7 @@ const everyone = (list: Entry[]) => {
           whole(s.deaths),
           ...(flags ? [whole(s.captures)] : []),
           ...(posts ? [whole(s.seized)] : []),
+          ...(held ? [clock(s.held)] : []),
           accuracy(s),
           whole(s.headshots),
           whole(s.damage),
