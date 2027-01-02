@@ -1,9 +1,11 @@
 import { breakfloorFor, madeFor, type MapId } from '../sim/maps';
 import { HAT_COLORS, HAT_WAYS, HATS } from '../hats';
 import { CHOICES, type Game, type MatchMode, type Settings, type Twist } from '../settings';
+import type { Recap } from '../sim/recap';
 import type { Stats } from '../sim/stats';
 import type { WorldOptions } from '../sim/world';
 import type { Start } from './host';
+import type { About, Clip } from './reel';
 
 /** Goes up whenever the game and the server would no longer understand each other. */
 export const VERSION = 19;
@@ -11,8 +13,8 @@ export const VERSION = 19;
 export const PACKED = 0xff;
 /** WebSocket connections each player uses, so a lost packet holds up only some of the traffic. */
 export const LANES = 6;
-/** How long the next public match waits after the last, in seconds. */
-export const BREAK = 12;
+/** How long the next public match waits after the last, in seconds: the play of the game, and time to read the results. */
+export const BREAK = 20;
 /** The most people who can go into a public match together: one side of it. */
 export const PARTY = 4;
 
@@ -223,6 +225,7 @@ export type ToServer =
   | { t: 'team'; team: number }
   | { t: 'begin' }
   | { t: 'stats' }
+  | { t: 'moment'; seat: number } // somebody's best moment in the match just over
   | { t: 'voice'; on: boolean; mute: number[] } // whether to take part, and who not to hear
   | { t: 'chat'; text: string }
   | { t: 'again' } // what I have no longer fits together: send me everything
@@ -233,7 +236,9 @@ export type ToClient =
   | { t: 'start'; start: Start; seats: Seated[]; options: MatchOptions }
   | { t: 'seats'; seats: Seated[] }
   | { t: 'stats'; stats: Stats[] }
-  | { t: 'end'; winner: number; stats: Stats[]; next: number }
+  | { t: 'end'; winner: number; stats: Stats[]; recap?: Recap[]; next: number }
+  | { t: 'plays'; best: Clip | null; all: About[] } // a moment after the end: the best play, and what else can be asked for
+  | { t: 'moment'; clip: Clip }
   | { t: 'problem'; what: Problem }
   | { t: 'chat'; id: number; text: string } // who wrote it, by their number in the room
   | { t: 'slow' } // too much chat at once: the last line wasn't passed on

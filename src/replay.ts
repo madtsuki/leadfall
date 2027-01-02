@@ -9,7 +9,7 @@ const KEEP = 4.5,
 const SET = ['walls', 'tiles', 'flags', 'builds', 'hour', 'slugs', 'pickups', 'posts', 'zone'] as const;
 type Scene = Pick<World, (typeof SET)[number]>;
 export type Taped = Pick<World, 'time' | 'players'> & Scene;
-interface Still extends Scene {
+export interface Still extends Scene {
   t: number;
   players: Player[];
 }

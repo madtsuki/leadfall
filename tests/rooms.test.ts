@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { readConfig } from '../server/config';
 import { makeLog } from '../server/log';
 import { OnePool } from '../server/pool';
@@ -6,7 +6,8 @@ import { type Conn, Rooms } from '../server/rooms';
 import { navGrid } from '../src/ai/nav';
 import { Client } from '../src/net/client';
 import { Lanes } from '../src/net/lanes';
-import { cleanName, readOptions, type ToClient, type ToServer, VERSION } from '../src/net/protocol';
+import { BREAK, cleanName, readOptions, type ToClient, type ToServer, VERSION } from '../src/net/protocol';
+import { develop } from '../src/net/reel';
 import { load } from '../src/settings';
 import { generate } from '../src/sim/mapgen';
 import { emptyInput } from '../src/sim/world';
@@ -208,9 +209,11 @@ describe('rooms', () => {
       1,
     );
     pass(3, [a, b]);
-    expect(a.last('end')).toMatchObject({ winner: 1, next: 12 });
+    expect(a.last('end')).toMatchObject({ winner: 1, next: BREAK });
     expect(a.room().phase).toBe('results');
-    pass(12, [a, b]);
+    // Nobody did anything worth showing, and that is said too.
+    expect(a.last('plays')).toEqual({ t: 'plays', best: null, all: [] });
+    pass(BREAK, [a, b]);
     await settle();
     pass(1, [a, b]);
     expect(a.last('start')!.start.match).not.toBe(number);
@@ -238,12 +241,12 @@ describe('rooms', () => {
     const back = person('B', b.token());
     expect(back.last('hi')!.back).toBe(true);
     expect(back.last('end')!.winner).toBe(1);
-    expect(back.last('end')!.next).toBeLessThan(12);
+    expect(back.last('end')!.next).toBeLessThan(BREAK);
     expect(back.last('end')!.next).toBeGreaterThan(0);
     expect(back.room().phase).toBe('results');
     // Gone again while the next map is being built, or as it starts.
     back.drop();
-    pass(8, [a]);
+    pass(BREAK - 4, [a]);
     await settle();
     pass(1, [a]);
     const last = person('B', b.token());
@@ -252,6 +255,61 @@ describe('rooms', () => {
     expect(last.last('start')!.start.match).not.toBe(number);
     expect(last.client!.net.snaps).toBeGreaterThan(5);
   });
+
+  test(
+    'everyone is sent the play of the game, and any best moment they ask for',
+    { timeout: 60_000 },
+    async () => {
+      const { person, pass, pool } = place(),
+        a = person('A'),
+        b = person('B');
+      a.say({ t: 'create', options: { ...DEFAULTS, mode: 'ffa', ffa: 4, field: 'made', skill: 'hard' } });
+      b.say({ t: 'join', code: a.room().code });
+      a.say({ t: 'begin' });
+      await settle();
+      const { world } = [...pool.pit.matches.values()][0].host,
+        kills = () => world.stats.filter(s => s.kills > 0).length;
+      for (let s = 0; s < 120 && kills() < 2; s++) pass(1, [a, b]);
+      expect(a.last('plays')).toBeUndefined();
+      (world as unknown as { setPhase: (p: string, t: number, w: number) => void }).setPhase(
+        'matchOver',
+        0,
+        1,
+      );
+      pass(3, [a, b]);
+      // Everyone hears how it went for everyone, though only people have a course.
+      const { recap } = a.last('end')!;
+      expect(recap!.map(r => r.titles.length > 0)).toEqual([true, true, true, true]);
+      expect(recap!.filter(r => r.course).length).toBe(2);
+      expect(b.last('end')!.recap).toEqual(recap);
+      const { best, all } = a.last('plays')!;
+      expect(all.length).toBeGreaterThan(1);
+      expect(best!.by).toBe(all[0].by);
+      expect(b.last('plays')).toEqual(a.last('plays'));
+      // Both see the same player in it, whatever number they have there.
+      for (const p of [a, b]) {
+        const c = p.client!,
+          film = develop(best!, c.world, { local: i => c.local(i), team: t => c.team(t) });
+        film.play(1);
+        const star = film.players()[c.local(best!.by)];
+        expect(star.id).toBe(c.local(best!.by));
+        expect(star.alive).toBe(true);
+      }
+      // Nobody else's is made before somebody wants it, and then only once.
+      const { host } = [...pool.pit.matches.values()][0],
+        made = vi.spyOn(host, 'moment');
+      b.say({ t: 'moment', seat: all[1].by });
+      expect(b.last('moment')!.clip.by).toBe(all[1].by);
+      expect(a.last('moment')).toBeUndefined();
+      b.say({ t: 'moment', seat: 99 });
+      // Nobody gets to have them sent over and over.
+      for (let i = 0; i < 50; i++) b.say({ t: 'moment', seat: all[1].by });
+      expect(b.got.filter(m => m.t === 'moment').length).toBe(all.length * 2);
+      a.say({ t: 'moment', seat: all[1].by });
+      expect(a.last('moment')).toEqual(b.last('moment'));
+      expect(made).toHaveBeenCalledTimes(1);
+    },
+  );
 
   test('nothing typed by a player can carry markup or nonsense settings', () => {
     expect(cleanName('  <img src=x onerror=alert(1)>  ')).toBe('img srcx onerror');
@@ -315,11 +373,12 @@ describe('rooms', () => {
     );
     pass(3, [a]);
     expect(a.last('end')!.winner).toBe(0);
+    // Nothing to wait for, though its best moments can still be watched.
     expect(rooms.live).toBe(0);
-    expect(pool.pit.matches.size).toBe(0);
     expect(a.shut).toBe(false);
     pass(16, [a]);
     expect(a.last('problem')!.what).toBe('restarted');
+    expect(pool.pit.matches.size).toBe(0);
   });
 
   test('an old version is told to reload', () => {

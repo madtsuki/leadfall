@@ -326,6 +326,16 @@ Crouching cuts everyone's spread by 30% (`CROUCH_SPREAD`), and the crosshair sho
 - Hats are in Settings, under Hat. They are only for looks, and can be worn facing any of four ways. Seasonal ones show up by date: party (New Year), clover (St. Patrick's Day), bunny (Easter), pumpkin (Halloween) and Santa (December). `src/hats.ts` has the list and dates, `src/render/hats.ts` the shapes.
 - Hold B (or d-pad down) and point to pick an emote. Tap it to repeat the last one. Moving, shooting or getting hit ends it. `src/sim/emotes.ts` has the list, `src/render/dances.ts` the moves. Twerking and push-ups lower the body that bullets hit.
 - When you die, the last few seconds play back over your killer's shoulder until you respawn or press R (it can be changed in Settings). `src/replay.ts` keeps the recording.
+- After every match comes the play of the game, then the results, where everyone's own best moment can be played back.
+  `src/sim/plays.ts` scores what each player does (kills, headshots, badges, damage, flags, points, winning while
+  outnumbered) and keeps their best 7 seconds; `WORTH` says what counts for how much. `src/net/reel.ts` keeps the last
+  seconds of poses and cuts the clips from them. Online the server does this, as no one else has seen everybody. It sends
+  the play of the game about a second after the match ends, and only makes any other when somebody asks for it. Recording takes
+  a little over 1% of the time a match step does, and a clip is 8 to 16 kB.
+- The Recap tab of the match stats gives everyone a title with its reason, people before bots and nobody the same one, and
+  says whether people got better or worse as the match went on. `src/sim/recap.ts` has the rules. It compares damage,
+  flags and points against damage taken and deaths, first half against second.
+- Replays show names over the heads of everyone the camera can see, never through walls.
 - Out for the round, you watch a teammate, or anyone still in it once your whole team is out. Fire goes to the next player and
   aim to the one before, and so do the keys that change guns. See `src/render/onlooker.ts`.
 - On a controller, hold both sticks in to melt the gun in hand.

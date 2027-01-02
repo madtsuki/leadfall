@@ -120,10 +120,11 @@ export class Hud {
         <div class="shield" aria-label="${S.shield}" hidden><i></i></div>
         <div class="hp" aria-label="${S.health}"><i class="ghost"></i><i class="fill"></i><b></b></div>
       </div>
-      <div class="film"><p><b></b><span></span><span class="kit"></span></p><p class="buy" hidden><kbd></kbd><em>${S.alloysOut}</em></p><p><kbd></kbd><em>${S.replaySkip}</em></p></div>
+      <div class="film"><p><b></b><span></span><span class="kit"></span></p><p class="buy" hidden><kbd></kbd><em>${S.alloysOut}</em></p><p class="skip"><kbd></kbd><em>${S.replaySkip}</em></p><div class="title" role="status"><small></small><strong></strong><span></span></div></div>
       <div class="slots">${WEAPON_ORDER.map(() => `<div class="slot"><b></b><span></span><em></em><i></i></div>`).join('')}</div>
       ${emoteWheel()}`;
     root.append(this.shop.root);
+    $(root, '.film .skip').addEventListener('click', () => this.onSkip());
     for (const q of [
       'vig',
       'scope',
@@ -189,6 +190,8 @@ export class Hud {
     this.el.earned.replaceChildren();
   }
 
+  /** The way out of a replay was clicked, which only works while the mouse is free. */
+  onSkip = () => {};
   /** Said while you aim a wall. */
   plan = '';
 
@@ -372,8 +375,11 @@ export class Hud {
   grab(on: boolean) {
     this.el.grab.classList.toggle('show', on);
   }
-  /** Names over the players worth naming: your side always, an enemy while you aim at them. */
-  tags(w: World, list: Tag[]) {
+  /**
+   * Names over the players worth naming: your side always, an enemy while you aim at them. In a replay, everyone in
+   * view, and `people` is how they were then.
+   */
+  tags(w: World, list: Tag[], people = w.players) {
     const kids = this.el.tags.children as HTMLCollectionOf<HTMLElement>;
     for (let i = 0; i < kids.length; i++) {
       const t = list.find(q => q.id === i);
@@ -381,7 +387,7 @@ export class Hud {
       if (!t) continue;
       kids[i].style.transform =
         `translate(${t.x.toFixed(1)}px, ${t.y.toFixed(1)}px) translate(-50%, -100%) scale(${t.scale.toFixed(2)})`;
-      (kids[i].children[2] as HTMLElement).style.transform = `scaleX(${w.players[i].hp / 100})`;
+      (kids[i].children[2] as HTMLElement).style.transform = `scaleX(${people[i].hp / 100})`;
       const kit = kids[i].children[1] as HTMLElement,
         b = String(w.builds[i] ?? 0);
       if (kit.dataset.b === b) continue;
@@ -573,17 +579,23 @@ export class Hud {
 
   /**
    * Bars across the top and bottom say this is a replay, and whose eyes it is through. Their health shows above the
-   * caption, and their lead where it is known.
+   * caption, and their lead where it is known. `play` is for one that is shown for its own sake: it opens with a title.
    */
-  film(by: Cast | null, key = '', lead = true, build = 0) {
+  film(by: Cast | null, key = '', lead = true, build = 0, play?: { title: string; note: string }) {
     this.root.classList.toggle('filming', !!by);
     this.root.classList.toggle('leadless', !!by && !lead);
     if (!by) return;
     const [b, note] = this.root.querySelectorAll<HTMLElement>('.film b, .film span');
-    b.textContent = S.replay;
-    note.textContent = fill(S.replayBy, { name: by.name });
+    b.textContent = play?.title ?? S.replay;
+    note.textContent = play ? by.name : fill(S.replayBy, { name: by.name });
+    this.root.classList.toggle('playing', !!play);
+    if (play) {
+      const t = $(this.root, '.film .title');
+      t.style.setProperty('--c', by.color);
+      [play.title, by.name, play.note].forEach((s, i) => (t.children[i].textContent = s));
+    }
     $(this.root, '.film .kit').innerHTML = buildIcons(build);
-    const [cap, says] = this.root.querySelectorAll<HTMLElement>('.film p:last-child > *');
+    const [cap, says] = this.root.querySelectorAll<HTMLElement>('.film .skip > *');
     cap.textContent = key;
     cap.hidden = says.hidden = !key;
     this.cues.clear();

@@ -23,17 +23,21 @@ import { type Arena, type Box, FOUNDRY, isDeep, raycast } from './sim/arena';
 import { DT, HEAT, HZ, NIGHT, ROUND, type WeaponId, WEAPONS, ZONE } from './sim/config';
 import { addMatch, loadCareer, newStats } from './sim/stats';
 import { MAPS } from './sim/maps';
+import { PLAY } from './sim/plays';
+import { Pace, type Recap } from './sim/recap';
 import { generateSteps } from './sim/mapgen';
 import { add, clamp, dirFrom, dist, lerp, norm, sub, type V3, v3 } from './sim/math';
 import { ALLOY } from './sim/alloys';
 import { worn } from './hats';
 import { hatPictures } from './render/hats';
 import type { Client } from './net/client';
+import { type About, type Clip, develop, Reel } from './net/reel';
 import { Online } from './net/online';
 import { cleanCode, type MatchOptions, matchOptions, mapOf, matchRules, type Seated } from './net/protocol';
 import { gameOf, lobbyKey } from './games';
 import { Lesson, STEPS } from './lesson';
 import { padMenu, padName } from './pad';
+import { sayPlay } from './playsUi';
 import { reportCrashes } from './report';
 import { type Film, Tape } from './replay';
 import { cycle, ranDry } from './swap';
@@ -132,6 +136,7 @@ const menus = new Menus(overlay, saved, {
   },
   career: () => loadCareer(read('leadfall-stats')),
   state: () => gameState(),
+  watch: id => watchPlay(id),
   hats: (list, size) => hatPictures(renderer, list, saved.hatColor, size, saved.hatWay),
   dress: () => dress(),
   sound: () => {
@@ -186,6 +191,21 @@ let film: Film | null = null;
 const claims = new Map<number, number>();
 let fell: { by: number; at: number } | null = null; // a death not yet replayed
 
+/** Offline, what the server does online: finds the best moments while the match is played. */
+let reel: Reel | null = null;
+let pace: Pace | null = null;
+/** What the match said about everyone, once it is over. */
+let recap: Recap[] | null = null;
+/** Who had a best moment, once the match is over, and those watched so far. By the server's numbers, as in the clips. */
+let plays: { all: About[]; clips: Map<number, Clip>; best: number; from: Reel | null } | null = null;
+/** The film on now is one of those, not how you died. */
+let show = false;
+/** The results, held back for the play of the game until this time at the latest. */
+let held: { report: () => Report; until: number } | null = null,
+  concluded: (() => Report) | null = null;
+/** The best moment asked for, which has yet to arrive, and when to stop waiting for it. */
+let wanted: { seat: number; until: number } | null = null;
+
 let cast: Cast[] = [];
 
 const save = () => {
@@ -226,6 +246,7 @@ controls.onPad = (code, down) => {
     else voiceKey(code, down);
     return;
   }
+  if (down && show && (code === 'Pad3' || code === 'Pad1')) return skipFilm();
   // Free in menus, and released there too if it was held when one came up.
   if (controls.actionOf(code) === 'talk') return voiceKey(code, down);
   if (!down) return;
@@ -517,6 +538,10 @@ function enter(next: Mode, w: World, seats: Seated[]) {
           return m;
         });
   film = null;
+  show = false;
+  held = plays = wanted = concluded = recap = null;
+  pace = ghosts.length && !net ? new Pace(world) : null;
+  reel = ghosts.length && !net ? new Reel(world) : null;
   hud.film(null);
   mySight = new Sight();
   told = false;
@@ -1020,6 +1045,7 @@ function splash(at: V3) {
 
 /** The match goes on behind a replay. Only what must not be missed gets through. */
 function unseen(e: Ev) {
+  if (show) return;
   if (e.t === 'zone') {
     if (e.did === 'held') present(e);
   } else if (e.t === 'flag' || e.t === 'post') present(e);
@@ -1073,18 +1099,89 @@ function endFilm() {
   rig.snap();
   for (const m of ghosts) m.setOpacity(0);
   hud.film(null);
+  if (!show) return;
+  show = false;
+  sound.matchOver(true);
+  if (concluded) results(concluded());
+}
+
+// ---- the play of the game, and everyone's best moments
+
+const seatOf = (id: number) => net?.remote(id) ?? id,
+  idOf = (seat: number) => net?.local(seat) ?? seat;
+/** The match is over. Its best play comes first, then the results. */
+function conclude(r: () => Report) {
+  concluded = r;
+  held = { report: r, until: performance.now() + 2600 };
+  const { title, sub } = r();
+  hud.banner(title, sub, 9);
+}
+function gotPlays(best: Clip | null, all: About[], from: Reel | null = null) {
+  plays = { all, clips: new Map(best ? [[best.by, best]] : []), best: best?.by ?? -1, from };
+  if (held) {
+    held = null;
+    if (!best || !startPlay(best)) results(concluded!());
+  } else if (concluded && !show) results(concluded());
+}
+/** Each frame: whether something waited for has come, or never will. */
+function awaitPlays() {
+  const now = performance.now();
+  if (wanted && now > wanted.until) {
+    wanted = null;
+    menus.watching(-1);
+  }
+  if (!held || now < held.until) return;
+  held = null;
+  results(concluded!());
+}
+function watchPlay(id: number) {
+  const seat = seatOf(id),
+    clip = plays?.clips.get(seat) ?? plays?.from?.clip(seat);
+  if (clip) {
+    plays!.clips.set(seat, clip);
+    return void startPlay(clip);
+  }
+  if (!online.say({ t: 'moment', seat })) return;
+  wanted = { seat, until: performance.now() + 5000 };
+  menus.watching(id);
+}
+/** Plays somebody's best moment through their eyes. False if it can't be. */
+function startPlay(clip: Clip) {
+  try {
+    film = develop(clip, world, net ? { local: idOf, team: t => net!.team(t) } : undefined);
+  } catch (e) {
+    console.error(e);
+    return false;
+  }
+  wanted = null;
+  show = true;
+  filmBy = idOf(clip.by);
+  filmSight = new Sight();
+  menus.close();
+  fx.clear();
+  rig.snap();
+  for (const m of ghosts) m.reset();
+  hud.banner('', '', 0);
+  sound.matchOver(false);
+  hud.film(cast[filmBy], keyOf('skip'), false, film.builds[filmBy], {
+    title: clip.by === plays?.best ? S.playOfGame : S.bestMoment,
+    note: sayPlay(clip),
+  });
+  return true;
 }
 
 /** One frame of the replay, seen over the killer's shoulder. */
 function showFilm(dt: number) {
   const f = film!;
   const events = f.play(dt),
+    // The match has moved on since, and so may have what stands in the way.
+    boxes = show ? boxesThen(f) : world.boxes,
     cast = f.players(),
     eye = cast[filmBy];
   cast.forEach((p, i) => {
     const g = ghosts[i];
     if (g.dead && p.alive) g.reset();
-    if (g.dead) g.updateRagdoll(world.boxes, dt);
+    if (g.dead) g.updateRagdoll(boxes, dt);
     else g.update(p, vec(p.pos), dt);
   });
   if (world.dim) {
@@ -1147,7 +1244,7 @@ function showFilm(dt: number) {
       sound.wall(e.pos);
     }
   }
-  rig.follow(eye, vec(eye.pos), eye.yaw, eye.pitch, world.boxes, dt);
+  rig.follow(eye, vec(eye.pos), eye.yaw, eye.pitch, boxes, dt);
   if (eye.alive) ghosts[filmBy].setOpacity(rig.clearance, own(eye));
   if (f.done) endFilm();
   return eye;
@@ -1343,6 +1440,11 @@ function tick(real: number) {
           events.some(e => e.t === 'dry' && e.p === 0),
         );
     if (ghosts.length && !net) tape.record(world, events);
+    if (reel) {
+      reel.saw(events);
+      reel.step();
+      if (!ended) pace?.step();
+    }
     if (net) said.push(...events);
     for (const e of events) film ? unseen(e) : present(e);
     if (mode !== 'menu' && !ended) running(lead, events, me.heal);
@@ -1353,6 +1455,13 @@ function tick(real: number) {
   }
   if (lesson) tellLesson();
   if (net) follow(net, real);
+  if (reel && ended && (overFor += dt) >= PLAY.after) {
+    const all = reel.finish(),
+      from = reel;
+    reel = null;
+    gotPlays(all.length ? from.clip(all[0].by) : null, all, from);
+  }
+  awaitPlays();
 
   simMs = performance.now() - t0;
   const alpha = acc / DT,
@@ -1403,7 +1512,7 @@ function tick(real: number) {
   } else {
     // Watch your own fall, then somebody who is still in it.
     deadFor += dt;
-    if (fell && deadFor > 0.45) startFilm();
+    if (fell && deadFor > 0.45 && !ended) startFilm();
     const alone = world.solo && world.players.length > 2;
     if ((mode === 'teams' || alone) && !film && deadFor > 1.8 && (!world.comesBack || world.outOf(0)))
       // What you pressed before there was anyone to watch doesn't count.
@@ -1441,7 +1550,7 @@ function tick(real: number) {
         !p.alive ? 1 : mode === 'menu' || p.team === looker.team ? own(p) : world.glimpse(looker, p),
       ),
   );
-  const reel = film,
+  const shot = film,
     eye = film ? showFilm(dt) : null;
   if (film) for (const m of men) m.setOpacity(0);
 
@@ -1462,7 +1571,7 @@ function tick(real: number) {
         : S.wallNoRoom;
 
   // What is drawn: the match as it is, or as it was at this point of the replay.
-  const scene = film && reel ? reel.scene(world, world.boxes) : world;
+  const scene = film && shot ? shot.scene(world, world.boxes) : world;
   stage.update(scene, cam.position, dt);
   fx.night = mode === 'menu' ? 0 : scene.dark;
   for (const list of [men, ghosts]) for (const m of list) m.night = fx.night;
@@ -1495,7 +1604,7 @@ function tick(real: number) {
               : undefined,
         })),
   );
-  const actors = film && reel && world.flags.length ? reel.players() : null;
+  const actors = film && shot && world.flags.length ? shot.players() : null;
   stage.flags(
     scene.flags.map((f, team) => {
       const by = f.by < 0 ? null : (actors ?? world.players)[f.by];
@@ -1536,8 +1645,9 @@ function tick(real: number) {
   if (mode !== 'menu') hud.update(world, facing, blocked, focal, rig.scoped, dt, film && eye);
   if (mode !== 'menu') {
     hud.trade(world, controls.shop, controls.pad ? controls.mark : -1);
-    const seen = film ? [] : bodies(cam);
-    hud.tags(world, film ? [] : tagged(cam, seen));
+    const seen = film ? [] : bodies(cam),
+      then = film?.players();
+    hud.tags(scene, then ? named(cam, film!, then) : tagged(cam, seen), then);
     const marks =
       film || world.phase !== 'live'
         ? []
@@ -1753,6 +1863,38 @@ function tagged(cam: THREE.PerspectiveCamera, seen: Patch[]): Tag[] {
   return out;
 }
 
+/**
+ * In a replay, everyone the camera can see, so it is clear who is who. Never through walls: you may still have a match
+ * to play against them. Nor in the fog, or made of glass, where whoever it is seen through couldn't tell either.
+ */
+function named(cam: THREE.PerspectiveCamera, f: Film, people: Player[]): Tag[] {
+  const eye = people[filmBy],
+    boxes = show ? boxesThen(f) : world.boxes,
+    from = v3(cam.position.x, cam.position.y, cam.position.z);
+  return people.flatMap(p => {
+    if (!p.alive || p.hidden || (world.dim && !filmSight.shows(p.id)) || world.glimpse(eye, p) < 0.5)
+      return [];
+    // Down a scope their own head is where you are looking from.
+    if (p === eye && rig.scoped > 0.3) return [];
+    const head = headOf(p),
+      clear = [head, v3(p.pos.x, p.pos.y + p.height * 0.5, p.pos.z)].some(
+        at => !raycast(boxes, from, norm(sub(at, from)), dist(at, from)),
+      );
+    if (p !== eye && !clear) return [];
+    project.set(head.x, head.y + 0.38, head.z).project(cam);
+    return project.z > 1
+      ? []
+      : {
+          id: p.id,
+          x: ((project.x + 1) / 2) * canvas.clientWidth,
+          y: ((1 - project.y) / 2) * canvas.clientHeight - 3,
+          scale: tagScale(dist(from, p.pos)),
+          // Names are what a replay is watched with, so none of them fade.
+          alpha: 1,
+        };
+  });
+}
+
 /** What is under the crosshair, and whether something near the body blocks the shot. */
 function updateAim(cam: THREE.PerspectiveCamera) {
   const look = dirFrom(controls.yaw, controls.pitch + rig.pitchKick),
@@ -1871,8 +2013,21 @@ function report(title: string, sub: string): Report {
       ...cast[id],
       you: id === 0,
       stats: statsNow()[id],
+      recap: recap?.[id],
     })),
-    rows: rows.map(id => ({ ...cast[id], kills: world.kills[id], deaths: world.deaths[id], you: id === 0 })),
+    rows: rows.map(id => ({
+      ...cast[id],
+      id,
+      kills: world.kills[id],
+      deaths: world.deaths[id],
+      you: id === 0,
+    })),
+    plays: (plays?.all ?? []).map(p => ({
+      id: idOf(p.by),
+      name: cast[idOf(p.by)].name,
+      best: p.by === plays!.best,
+      note: sayPlay(p),
+    })),
   };
 }
 /** What wins this match, in a few words. */
@@ -1899,8 +2054,13 @@ const score = () =>
         .join(', ')
     : `${S.you} ${world.wins[0]}, ${cast[1].name} ${world.wins[1]}`;
 
+/** Seconds since the match was over. */
+let overFor = 0;
 function finish(winner: number) {
+  endFilm();
   ended = true;
+  recap ??= pace?.finish(world.players.map((_, i) => i === 0)) ?? null;
+  overFor = 0;
   sound.matchOver(true);
   typing.close();
   controls.active = false;
@@ -1911,18 +2071,20 @@ function finish(winner: number) {
   finished({ mode, won, online: !!net });
   if (mode === 'ffa') {
     sound.sting(won, true);
-    const r = report(won ? S.matchWon : fill(S.won, { name: cast[winner].name }), '');
-    const n = r.rows.findIndex(q => q.you);
-    r.sub = fill(S.place, { place: S.places[n], n: r.rows.length });
-    results(r);
+    const title = won ? S.matchWon : fill(S.won, { name: cast[winner].name });
+    conclude(() => {
+      const r = report(title, ''),
+        n = r.rows.findIndex(q => q.you);
+      r.sub = fill(S.place, { place: S.places[n], n: r.rows.length });
+      return r;
+    });
   } else {
     if (world.comesBack) sound.sting(won, true);
-    results(
-      report(
-        won ? S.matchWon : fill(S.won, { name: mode === 'teams' ? S.teamNames[winner] : cast[1].name }),
-        score(),
-      ),
-    );
+    const title = won
+        ? S.matchWon
+        : fill(S.won, { name: mode === 'teams' ? S.teamNames[winner] : cast[1].name }),
+      sub = score();
+    conclude(() => report(title, sub));
   }
 }
 
@@ -1930,7 +2092,7 @@ function finish(winner: number) {
 function results(r: Report) {
   if (!net) return menus.ended(r);
   menus.over(r, {
-    next: ending?.next ?? 0,
+    next: ending?.next ? Math.max(1, Math.round(ending.next - (performance.now() - ending.at) / 1000)) : 0,
     home: !!online.room?.home,
     room: !inPublic,
     go: () => toRoom(),
@@ -2037,7 +2199,10 @@ const online = new Online({
       toMenu(r.options);
     }
     // During a match the room is out of sight. Results stay until you leave them or the next match starts.
-    if (net) return menus.nextIn(r.next, !!r.home);
+    if (net) {
+      if (ending) Object.assign(ending, { next: r.next, at: performance.now() });
+      return menus.nextIn(r.next, !!r.home);
+    }
     menus.room(r);
   },
   start(c, seats, options) {
@@ -2077,12 +2242,13 @@ const online = new Online({
   },
   stats(list) {
     if (!net) return;
-    net.told = net.stats(list);
+    net.told = net.mine(list);
     if (paused && !ended) menus.refresh(menuReport());
   },
-  end(winner, stats, next) {
+  end(winner, stats, next, recaps) {
     if (!net) return;
-    net.told = net.stats(stats);
+    net.told = net.mine(stats);
+    recap = recaps ? net.mine(recaps) : null;
     ending = { winner: net.team(winner), next, at: performance.now() };
     endOnline();
     // The last shot is normally seen first. If word of it never comes, don't wait for it.
@@ -2091,6 +2257,14 @@ const online = new Online({
       overSeen = true;
       endOnline();
     }, 1200);
+  },
+  plays(best, all) {
+    if (net) gotPlays(best, all);
+  },
+  moment(clip) {
+    plays?.clips.set(clip.by, clip);
+    // Something else may have been chosen since.
+    if (wanted?.seat === clip.by && !show) startPlay(clip);
   },
   chat(id, text) {
     const i = people.indexOf(id);
@@ -2215,6 +2389,7 @@ function skipFilm() {
   else skipStep();
 }
 addEventListener('mousedown', e => controls.actionOf(`Mouse${e.button}`) === 'skip' && skipFilm());
+hud.onSkip = skipFilm;
 canvas.addEventListener('mousedown', () => {
   if (controls.active && !controls.locked) capture();
 });
@@ -2235,7 +2410,7 @@ addEventListener('keydown', e => {
       menus.perfNews();
     }
   }
-  if (!e.repeat && controls.actionOf(e.code) === 'skip') skipFilm();
+  if (!e.repeat && (controls.actionOf(e.code) === 'skip' || (show && e.code === 'Escape'))) skipFilm();
   if (mode === 'menu' || ended) return;
   if (paused) return pausedKey(e);
   if (e.code === 'Escape' || (plainTab(e) && !controls.actionOf('Tab'))) {

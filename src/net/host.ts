@@ -6,6 +6,8 @@ import { type MapId, nameOf } from '../sim/maps';
 import { DT } from '../sim/config';
 import { ALLOY } from '../sim/alloys';
 import { dist, rng, type V3, v3 } from '../sim/math';
+import { PLAY } from '../sim/plays';
+import { Pace, type Recap } from '../sim/recap';
 import { newStats, type Stats } from '../sim/stats';
 import { emptyInput, type Ev, type Input, type Player, World, type WorldOptions } from '../sim/world';
 import { Reader, Writer } from './bits';
@@ -24,6 +26,7 @@ import {
   writeSelf,
 } from './frame';
 import { codec, type Entry, SMALL } from './journal';
+import { type About, type Clip, Reel } from './reel';
 
 /** Snapshots kept to compare against and to look back in: about two seconds. */
 const KEEP = 128;
@@ -150,7 +153,12 @@ export interface HostOptions {
   skill: keyof typeof SKILLS;
   /** Somebody was brought down by somebody else, at this time by the match's clock. */
   onKill?: (p: number, by: number, at: number) => void;
-  onEnd?: (winner: number, stats: Stats[]) => void;
+  onEnd?: (winner: number, stats: Stats[], recap: Recap[]) => void;
+  /**
+   * The best moment of all, and who else had one, the best first. Said once, a moment after the end so that the last
+   * shot is in it.
+   */
+  onPlays?: (best: Clip | null, all: About[]) => void;
 }
 
 /** Runs one match and decides everything in it. Knows nothing about sockets, so tests can run it at any speed. */
@@ -159,6 +167,11 @@ export class Host {
   tick = 0;
   seats: Seat[];
   over = false;
+  /** The last shot has rung out too, and there is nothing left to play. */
+  done = false;
+  private overAt = 0;
+  private reel: Reel;
+  private pace: Pace;
   /** Shots fired by people, and how far back they had to look, for measuring. */
   lookedBack = 0;
   private luck: number;
@@ -184,6 +197,8 @@ export class Host {
 
   constructor(private o: HostOptions) {
     this.world = new World(o.seed, o.rules);
+    this.reel = new Reel(this.world);
+    this.pace = new Pace(this.world);
     this.luck = (o.seed * 7919 + 13) >>> 0;
     const n = this.world.players.length;
     this.styles = dealStyles(n, o.seed);
@@ -218,6 +233,8 @@ export class Host {
     if (!back) {
       this.world.stats[i] = newStats();
       this.world.afresh(i);
+      this.reel.forget(i);
+      this.pace.forget(i);
     }
     const was = back ? this.learned[i] : undefined;
     swapStudies(this.world, i, was?.studies);
@@ -403,6 +420,16 @@ export class Host {
     w.close();
     this.flush();
     if (this.tick % STEP === 0) this.snapshot(now);
+    this.reel.step(this.tick);
+    if (!this.over) this.pace.step();
+    if (!this.over || this.done || this.tick - this.overAt < PLAY.after / DT) return;
+    this.done = true;
+    const all = this.reel.finish();
+    this.o.onPlays?.(all.length ? this.reel.clip(all[0].by) : null, all);
+  }
+  /** Somebody's best moment, once the match is over. */
+  moment(seat: number) {
+    return this.done ? this.reel.clip(seat) : null;
   }
   private flush() {
     const w = this.world;
@@ -422,6 +449,7 @@ export class Host {
   }
   private note(events: Ev[], seq: number) {
     const w = this.world;
+    this.reel.saw(events);
     let marks: Extract<Ev, { t: 'impact' }>[] = [];
     for (const e of events) {
       switch (e.t) {
@@ -505,7 +533,8 @@ export class Host {
           this.add(e as Omit<Entry, 'tick'>);
           if (e.phase === 'matchOver') {
             this.over = true;
-            this.o.onEnd?.(e.winner, w.stats);
+            this.overAt = this.tick;
+            this.o.onEnd?.(e.winner, w.stats, this.pace.finish(this.seats.map(s => !!s.link)));
           }
           break;
         // Only the player themselves would notice, and their own machine has already shown it.

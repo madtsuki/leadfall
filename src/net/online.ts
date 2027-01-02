@@ -1,3 +1,4 @@
+import type { Recap } from '../sim/recap';
 import type { Stats } from '../sim/stats';
 import { Client } from './client';
 import { type Lane, Lanes } from './lanes';
@@ -16,6 +17,7 @@ import {
   type ToServer,
   VERSION,
 } from './protocol';
+import type { About, Clip } from './reel';
 import { VOICE } from './voice';
 
 /** Where the match server is. Set VITE_SERVER_URL when building for a site that doesn't run it itself. */
@@ -31,7 +33,10 @@ interface Hooks {
   start: (c: Client, seats: Seated[], options: MatchOptions) => void;
   seats: (seats: Seated[]) => void;
   stats: (list: Stats[]) => void;
-  end: (winner: number, stats: Stats[], next: number) => void;
+  end: (winner: number, stats: Stats[], next: number, recap?: Recap[]) => void;
+  /** The best play of the match, and whose best moments can be asked for. */
+  plays: (best: Clip | null, all: About[]) => void;
+  moment: (clip: Clip) => void;
   /** True while a dropped connection is being brought back. */
   lost: (now: boolean) => void;
   /** The server stops once this match is over. */
@@ -278,7 +283,11 @@ export class Online {
         return;
       case 'end':
         this.over = true;
-        return this.on.end(m.winner, m.stats, m.next);
+        return this.on.end(m.winner, m.stats, m.next, m.recap);
+      case 'plays':
+        return this.on.plays(m.best, m.all);
+      case 'moment':
+        return this.on.moment(m.clip);
       case 'closing':
         return this.on.closing();
       case 'problem':

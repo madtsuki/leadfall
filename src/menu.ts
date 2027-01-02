@@ -22,6 +22,8 @@ import {
 import type { Hat } from './hats';
 import { hatsUi } from './hatsUi';
 import { feedbackUi } from './feedbackUi';
+import { recapPage } from './recapUi';
+import { playCard, watchButton } from './playsUi';
 import { telling } from './telemetry';
 import {
   breaks,
@@ -39,6 +41,7 @@ import type { Trouble } from './net/online';
 import { fill, S } from './strings';
 
 export interface Standing {
+  id: number;
   name: string;
   color: string;
   kills: number;
@@ -51,8 +54,12 @@ export interface Report {
   rows: Standing[];
   /** Everyone in the match, best first. Only you on the practice range. */
   stats: Entry[];
+  /** Everyone's best moment once the match is over, the best first. */
+  plays: { id: number; name: string; best: boolean; note: string }[];
 }
 interface Hooks {
+  /** Plays back this player's best moment. */
+  watch: (id: number) => void;
   save: () => void;
   /** Plays this kind of match behind the menu. */
   preview: (o: MatchOptions) => void;
@@ -725,6 +732,8 @@ export class Menus {
 
   private inRoom: RoomState | null = null;
   private nextAt = 0;
+  /** The party comes next, not another match. */
+  private nextHome = false;
   private clock = 0;
   /** Who is here and what will be played. Called again on every change, it only redraws what is inside. */
   room(r: RoomState, trouble?: Trouble) {
@@ -990,12 +999,29 @@ export class Menus {
     const rows = r.rows
       .map(
         q =>
-          `<tr ${q.you ? 'class="you"' : ''}><td><i style="background:${q.color}"></i>${q.name}</td><td>${q.kills}</td><td>${q.deaths}</td></tr>`,
+          `<tr ${q.you ? 'class="you"' : ''}><td><i style="background:${q.color}"></i>${q.name}</td><td>${q.kills}</td><td>${q.deaths}</td>${r.plays.length ? `<td>${watchButton(r.plays.find(p => p.id === q.id))}</td>` : ''}</tr>`,
       )
       .join('');
+    // With only two there is no table, so both are listed.
+    const shown = r.rows.length ? r.plays.filter(p => p.best) : r.plays;
     return `<header><h2>${r.title}</h2><p>${r.sub}</p></header>
-      ${r.rows.length ? `<div class="roll"><table><thead><tr><th>${S.player}</th><th>${S.kills}</th><th>${S.deaths}</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
+      ${shown.length ? `<div class="moments">${shown.map(playCard).join('')}</div>` : ''}
+      ${r.rows.length ? `<div class="roll"><table><thead><tr><th>${S.player}</th><th>${S.kills}</th><th>${S.deaths}</th>${r.plays.length ? `<th><span class="unseen">${S.bestMoment}</span></th>` : ''}</tr></thead><tbody>${rows}</tbody></table></div>` : ''}
       ${headline(r.stats.find(e => e.you)!.stats)}<div class="got">${badgeRow(r.stats.find(e => e.you)!.stats.badges)}</div>`;
+  }
+  /** Makes the buttons that play back best moments work. */
+  private watchable(s: HTMLElement) {
+    for (const b of s.querySelectorAll<HTMLElement>('[data-watch]'))
+      b.addEventListener('click', () => {
+        this.on.sound();
+        this.on.watch(Number(b.dataset.watch));
+      });
+    return s;
+  }
+  /** Whose best moment is on its way, or -1. */
+  watching(id: number) {
+    for (const b of this.side?.querySelectorAll<HTMLElement>('[data-watch]') ?? [])
+      b.classList.toggle('wait', b.dataset.watch === String(id));
   }
   /** Newer numbers for the open menu, without moving anything or taking the keyboard. */
   refresh(r: Report) {
@@ -1027,22 +1053,24 @@ export class Menus {
   }
   /** Online, the next match or the room comes after. */
   over(r: Report, after: After) {
-    this.show(
-      `<div class="side" role="dialog" aria-modal="true" aria-label="${r.title}">${this.report(r)}
+    this.watchable(
+      this.show(
+        `<div class="side" role="dialog" aria-modal="true" aria-label="${r.title}">${this.report(r)}
         <div class="stack"><p class="talk"></p>${
           after.next
             ? `<p class="waiting" role="timer">${fill(after.home ? S.homeIn : S.nextIn, { n: after.next })}</p>`
             : after.room
               ? `<button class="btn main" id="go">${S.backToRoom}</button>`
               : ''
-        }<div class="pair"><button class="btn" id="stats">${S.matchStats}</button>${this.wayOut()}</div></div></div>`,
-      null,
-      {
-        '#go': after.go,
-        '#back': this.on.room.back,
-        '#stats': () => this.openStats(r.stats),
-        '#leave': this.on.leave,
-      },
+        }<div class="pair"><button class="btn" id="stats">${r.stats[0].recap ? S.recapStats : S.matchStats}</button>${this.wayOut()}</div></div></div>`,
+        null,
+        {
+          '#go': after.go,
+          '#back': this.on.room.back,
+          '#stats': () => this.openStats(r.stats),
+          '#leave': this.on.leave,
+        },
+      ),
     );
     if (after.next) this.count(after.next, after.home);
   }
@@ -1050,28 +1078,38 @@ export class Menus {
   private count(next: number, home: boolean) {
     clearInterval(this.clock);
     this.nextAt = performance.now() + next * 1000;
-    const p = this.side!.querySelector('.waiting')!,
-      left = () => Math.max(0, Math.ceil((this.nextAt - performance.now()) / 1000));
+    this.nextHome = home;
+    const p = this.side!.querySelector('.waiting')!;
     this.clock = window.setInterval(() => {
       if (!p.isConnected) return clearInterval(this.clock);
-      p.textContent = left()
-        ? fill(home ? S.homeIn : S.nextIn, { n: left() })
-        : home
-          ? S.homeNow
-          : S.building;
-      p.classList.toggle('work', !left());
+      this.tellNext();
     }, 200);
+  }
+  /** In the panel, and in the stats over it. */
+  private tellNext() {
+    const left = Math.max(0, Math.ceil((this.nextAt - performance.now()) / 1000)),
+      p = this.side!.querySelector('.waiting')!,
+      over = this.sheet?.querySelector('.soon');
+    p.textContent = left
+      ? fill(this.nextHome ? S.homeIn : S.nextIn, { n: left })
+      : this.nextHome
+        ? S.homeNow
+        : S.building;
+    p.classList.toggle('work', !left);
+    if (over) over.textContent = p.textContent;
   }
   /** The server's word on when that is, which changes when the room goes into another. */
   nextIn(next: number, home: boolean) {
     if (next && this.side?.querySelector('[role=timer]')) this.count(next, home);
   }
   ended(r: Report) {
-    this.show(
-      `<div class="side" role="dialog" aria-modal="true" aria-label="${r.title}">${this.report(r)}
-        <form class="stack"><button class="btn main play" type="submit"><i></i><span>${S.rematch}</span></button><div class="pair"><button class="btn" type="button" id="stats">${S.matchStats}</button><button class="btn" type="button" id="leave">${S.menu}</button></div><p class="problem" role="alert"></p></form></div>`,
-      null,
-      { '#stats': () => this.openStats(r.stats), '#leave': this.on.leave },
+    this.watchable(
+      this.show(
+        `<div class="side" role="dialog" aria-modal="true" aria-label="${r.title}">${this.report(r)}
+        <form class="stack"><button class="btn main play" type="submit"><i></i><span>${S.rematch}</span></button><div class="pair"><button class="btn" type="button" id="stats">${r.stats[0].recap ? S.recapStats : S.matchStats}</button><button class="btn" type="button" id="leave">${S.menu}</button></div><p class="problem" role="alert"></p></form></div>`,
+        null,
+        { '#stats': () => this.openStats(r.stats), '#leave': this.on.leave },
+      ),
     )
       .querySelector('.play')!
       .addEventListener('click', e => {
@@ -1103,15 +1141,23 @@ export class Menus {
   // ---------------------------------------------------------------- sheets over the panel
 
   openStats(match?: Entry[]) {
-    const tabs = match
-      ? [
-          ['match', S.tabMatch],
-          ['career', S.tabCareer],
-        ]
-      : [['career', S.tabCareer]];
+    const recap = match?.every(e => e.recap),
+      tabs = [
+        ...(recap ? [['recap', S.tabRecap]] : []),
+        ...(match ? [['match', S.tabMatch]] : []),
+        ['career', S.tabCareer],
+      ];
     this.openSheet(S.stats, tabs, tabs[0][0], id =>
-      el(id === 'match' ? matchPage(match!) : careerPage(this.on.career())),
+      id === 'recap'
+        ? recapPage(match!, this.on.sound)
+        : el(id === 'match' ? matchPage(match!) : careerPage(this.on.career())),
     );
+    // The countdown in the panel is out of sight now.
+    if (!this.side?.querySelector('[role=timer]')) return;
+    const head = this.sheet!.querySelector('header')!;
+    head.classList.add('timed');
+    head.querySelector('.done')!.before(el('<span class="soon"></span>'));
+    this.tellNext();
   }
 
   /** Everything about a room's match at once: what is played on the left, its rules on the right. */
