@@ -122,7 +122,7 @@ export class Client {
       cover: () => w.boxes,
     };
     for (const q of start.walls) {
-      const wall = this.wall(q.id, q.owner, q, q.yaw);
+      const wall = this.wall(q.id, q.owner, q, q.yaw, q.full);
       wall.hp = q.hp;
       wall.mined = q.mined;
       w.sink(wall);
@@ -203,6 +203,7 @@ export class Client {
         i.melt ||
         !!i.select ||
         !!i.emote ||
+        !!i.alloy ||
         (i.fire && !last?.fire) ||
         (i.melee && !last?.melee) ||
         (i.jump && !last?.jump) ||
@@ -326,6 +327,10 @@ export class Client {
     if (this.wallsMoved || redo) this.setWalls();
     unpackSelf(p, self);
     p.infiniteLead = false;
+    // What you have bought goes with it, and both are as new as can be.
+    const mine = this.latest!.players[this.me];
+    w.ore[0] = mine.ore;
+    w.builds[0] = mine.build;
     const said = w.events;
     w.events = [];
     for (const { c } of this.pending) this.predict(c);
@@ -355,10 +360,10 @@ export class Client {
     w.rebuild();
     this.wallsMoved = false;
   }
-  private wall(id: number, owner: number, at: V3, yaw: number): Wall {
+  private wall(id: number, owner: number, at: V3, yaw: number, full: number): Wall {
     const box = turned(at.x, at.y, at.z, 1.2, LEAD.wallHeight, 0.16, yaw);
     box.wallId = id;
-    return { id, owner: this.local(owner), box, hp: LEAD.wallHp, yaw, born: this.world.time, mined: 0 };
+    return { id, owner: this.local(owner), box, hp: full, full, yaw, born: this.world.time, mined: 0 };
   }
 
   // ---------------------------------------------------------------- things that happen once
@@ -372,7 +377,7 @@ export class Client {
       case 'wall': {
         const known = this.hoped.get(e.id);
         this.hoped.delete(e.id);
-        this.solid.set(e.id, known?.wall ?? this.wall(e.id, e.p, e.pos, e.yaw));
+        this.solid.set(e.id, known?.wall ?? this.wall(e.id, e.p, e.pos, e.yaw, e.full));
         this.wallsMoved = true;
         if (!known) say({ t: 'wall', p: this.local(e.p), id: e.id, pos: e.pos });
         return;
@@ -439,7 +444,7 @@ export class Client {
       default:
         if (e.p === this.me) {
           // Your own moves were shown when you made them.
-          if (e.t === 'spawn' || e.t === 'dig' || e.t === 'pickup') this.show(e);
+          if (e.t === 'spawn' || e.t === 'dig' || e.t === 'pickup' || e.t === 'alloy') this.show(e);
           return;
         }
         due = this.dueOf(e.tick, e.p);
@@ -503,7 +508,7 @@ export class Client {
             return;
           }
         }
-        say({ t: 'hit', from, to, dmg: e.dmg, head: e.head, pos: e.pos, dir: e.dir });
+        say({ t: 'hit', from, to, dmg: e.dmg, head: e.head, pos: e.pos, dir: e.dir, clang: e.clang });
         return;
       }
       case 'death': {
@@ -657,6 +662,9 @@ export class Client {
       w.deaths[i] = q.deaths;
       w.livesLeft[i] = q.lives;
       w.back[i] = Math.max(0, (q.back - at) * DT);
+      if (!i) return;
+      w.ore[i] = q.ore;
+      w.builds[i] = q.build;
     });
     s.flags.forEach((q, team) => {
       const f = w.flags[this.team(team)];
@@ -681,6 +689,7 @@ export class Client {
     if (p.hidden) {
       p.vel = v3();
       p.forge = p.mantle = null;
+      p.smelt = 0;
       this.climbs.delete(p.id);
       p.healing = p.emote = 0;
       p.sliding = p.digging = p.sprinting = false;
@@ -697,6 +706,13 @@ export class Client {
     p.heat = q.heat;
     p.weapon = q.weapon;
     p.emote = q.emote;
+    p.veil = q.veil;
+    p.shield = q.shield;
+    p.helm = q.helm;
+    p.smeltT = q.smelt && p.smelt ? p.smeltT + dt : 0;
+    p.smelt = +q.smelt;
+    p.rush = +q.rush;
+    p.stoke = +q.stoke;
     for (const k of ['grounded', 'sprinting', 'crouching', 'ads', 'sliding', 'digging'] as const)
       p[k] = has(q, k);
     p.safe = has(q, 'safe') ? 1 : 0;

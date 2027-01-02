@@ -1540,7 +1540,7 @@ input[role='switch']:checked {
 .filming .film {
   display: block;
 }
-.filming > :not(.film, .scope) {
+.filming > :not(.film, .scope, .shop) {
   visibility: hidden;
 }
 .vitals {
@@ -1945,7 +1945,7 @@ input[role='switch']:checked {
 }
 .board li {
   display: grid;
-  grid-template-columns: 10px minmax(0, 1fr) auto;
+  grid-template-columns: 10px minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 9px;
   padding: 3px 7px;
@@ -2271,6 +2271,380 @@ input[role='switch']:checked {
   }
   .slots {
     right: 16px;
+  }
+}
+
+/* ---- alloys: what you have to spend, what you wear, and the panel to pick from */
+svg.alloy,
+svg.ore {
+  width: 1em;
+  height: 1em;
+  fill: currentColor;
+  flex: none;
+}
+svg.ore {
+  width: 1.12em;
+  stroke: rgb(var(--paper-rgb) / 0.8);
+  stroke-width: 1;
+  stroke-linejoin: round;
+}
+.orerow,
+.shop header p,
+.shop .cost {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.orerow[hidden],
+.shield[hidden],
+.film .buy[hidden] {
+  display: none;
+}
+.orerow {
+  min-height: 26px;
+  font-size: 18px;
+  text-shadow: 0 0 10px rgb(var(--paper-rgb) / 0.7);
+}
+.orerow kbd,
+.shop kbd {
+  min-width: 24px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: rgb(var(--ink-rgb) / 0.16);
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: center;
+  text-shadow: none;
+  white-space: nowrap;
+}
+.orerow kbd:empty,
+.shop kbd:empty {
+  display: none;
+}
+.orerow.ready kbd {
+  background: var(--hot);
+  color: var(--night);
+}
+.orerow > b {
+  font-variant-numeric: tabular-nums;
+}
+.oregain {
+  font-size: 15px;
+  font-weight: 600;
+  opacity: 0;
+}
+.orerow .kit {
+  margin-left: auto;
+}
+/* Alloys in short: the picture, and a dot for each tier. */
+.kit {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-style: normal;
+}
+.kit:empty {
+  display: none;
+}
+.kit .has {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  font-size: 17px;
+  line-height: 1;
+}
+.kit .has i {
+  display: flex;
+  gap: 2px;
+  width: auto;
+  height: 3px;
+  background: none;
+  outline: none;
+}
+.kit .has u {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.board li b {
+  grid-column: 4;
+}
+.board .kit,
+.tags .kit {
+  gap: 4px;
+}
+.board .kit .has,
+.tags .kit .has {
+  overflow: visible;
+  padding: 0;
+  font-size: 12px;
+  gap: 1px;
+}
+.tags div {
+  white-space: nowrap;
+}
+.tags .kit {
+  margin-left: 6px;
+  vertical-align: -2px;
+}
+.film .kit {
+  color: var(--bone);
+}
+.film p.buy {
+  left: 50%;
+  right: auto;
+  translate: -50% 0;
+}
+.film p.buy kbd {
+  background: var(--hot);
+}
+.shield {
+  position: relative;
+  height: 10px;
+  margin-bottom: -5px;
+  border-radius: 3px;
+  background: rgb(var(--ink-rgb) / 0.2);
+  box-shadow: inset 0 0 0 1px rgb(var(--ink-rgb) / 0.35);
+  overflow: hidden;
+}
+.shield i {
+  position: absolute;
+  inset: 0;
+  background: #7f8b9b;
+  transform-origin: 0 50%;
+}
+.prompt {
+  overflow: hidden;
+}
+.prompt i {
+  position: absolute;
+  inset: auto 0 0;
+  height: 3px;
+  background: var(--hot);
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+}
+.earned .forged svg {
+  width: 30px;
+  height: 46px;
+  color: var(--ink);
+}
+
+.shop {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  bottom: 172px;
+  width: min(1180px, calc(100vw - 32px));
+  padding: 10px;
+  border-radius: 7px;
+  background: rgb(var(--paper-rgb) / 0.95);
+  translate: -50% 10px;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 0.1s,
+    translate 0.14s ease-out,
+    visibility 0s 0.1s;
+}
+.shop.show {
+  translate: -50% 0;
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+.trading :is(.prompt, .lack, .banner, .grab),
+.trading:has(.shop:not(.brief)) .cross {
+  visibility: hidden;
+}
+/* The numbers mean something else for now. */
+.trading .slots {
+  opacity: 0.3;
+}
+.shop header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 0 4px 9px;
+  font-size: 15px;
+  color: var(--soft);
+}
+.shop header > b {
+  font-size: 20px;
+  color: var(--ink);
+}
+.shop header p {
+  margin: 0;
+  font-size: 20px;
+  color: var(--ink);
+}
+.shop header em {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-left: auto;
+  font-style: normal;
+}
+.shop ol,
+.shop ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.shop ol {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+}
+.shop ol > li {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px 0;
+  border-radius: 5px;
+  background: var(--tile);
+  overflow: hidden;
+}
+.shop h4 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.shop ul {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  font-size: 14px;
+  line-height: 1.22;
+  color: var(--soft);
+}
+.shop ul li {
+  display: grid;
+  grid-template-columns: 9px 1fr;
+  gap: 7px;
+}
+.shop ul i {
+  width: 9px;
+  height: 9px;
+  margin-top: 4px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 2px var(--off);
+}
+.shop ul .on,
+.shop ul .next {
+  color: var(--ink);
+}
+.shop ul .on i {
+  background: var(--ink);
+  box-shadow: none;
+}
+.shop .can .next i {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.shop .can .next {
+  font-weight: 600;
+}
+.shop small {
+  margin-top: auto;
+  padding-top: 7px;
+  border-top: 1px solid rgb(var(--ink-rgb) / 0.13);
+  font-size: 13px;
+  line-height: 1.2;
+  color: var(--soft);
+}
+.shop .cost {
+  min-height: 32px;
+  margin: auto -11px 0;
+  padding: 0 11px;
+  background: rgb(var(--ink-rgb) / 0.07);
+  font-size: 15px;
+  white-space: nowrap;
+  color: var(--soft);
+}
+.shop small + .cost {
+  margin-top: 0;
+}
+.shop.brief .cost {
+  margin-top: auto;
+}
+.shop .can .cost {
+  background: var(--burnt);
+  color: #fff;
+  font-weight: 600;
+}
+.shop .can svg.ore {
+  stroke: var(--burnt);
+}
+.shop .can h4 kbd {
+  background: var(--burnt);
+  color: #fff;
+}
+.shop .maxed .cost {
+  background: var(--ink);
+  color: var(--paper);
+}
+.shop .poor .cost span {
+  margin-left: auto;
+}
+.shop .shut .cost {
+  font-size: 13px;
+}
+.shop .under {
+  outline: 3px solid var(--accent);
+}
+.shop.pad h4 kbd {
+  display: none;
+}
+/* Mid-fight only what comes next matters, and the fight has to stay in view. */
+.shop.brief small,
+.shop.brief ul li:not(.next) {
+  display: none;
+}
+@media (max-width: 1100px) {
+  .shop h4 {
+    font-size: 15px;
+    gap: 5px;
+  }
+  .shop ol > li {
+    padding-inline: 8px;
+  }
+  .shop .cost {
+    margin-inline: -8px;
+    padding-inline: 8px;
+    font-size: 14px;
+  }
+  .shop ul {
+    font-size: 13px;
+  }
+}
+@media (max-width: 960px) {
+  .shop ol {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .shop small,
+  .shop ul li:not(.next) {
+    display: none;
+  }
+  .shop header > span {
+    display: none;
+  }
+}
+@media (max-height: 640px) {
+  .shop small {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .shop {
+    translate: -50% 0;
+    transition: none;
   }
 }
 

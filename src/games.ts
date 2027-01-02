@@ -45,12 +45,12 @@ export function placeOf(s: MatchOptions): Place {
 
 /** The rules you can change for this game. What can't matter is left out. */
 export function dials(s: MatchOptions): (keyof MatchOptions & keyof typeof CHOICES)[] {
-  if (s.mode === 'duel') return ['rounds', 'fog', 'nightfall'];
-  if (breaks(s)) return ['teamRounds', 'fog', 'nightfall'];
-  if (s.mode === 'ffa') return ['kills', 'minutes', 'respawn', 'fog', 'nightfall'];
+  if (s.mode === 'duel') return ['rounds', 'fog', 'nightfall', 'alloys'];
+  if (breaks(s)) return ['teamRounds', 'fog', 'nightfall', 'alloys'];
+  if (s.mode === 'ffa') return ['kills', 'minutes', 'respawn', 'fog', 'nightfall', 'alloys'];
   switch (s.goal) {
     case 'rounds':
-      return ['teamRounds', 'fog', 'nightfall'];
+      return ['teamRounds', 'fog', 'nightfall', 'alloys'];
     // With one life nobody comes back. Last, so its leaving moves nothing.
     case 'kills':
       return [
@@ -58,13 +58,14 @@ export function dials(s: MatchOptions): (keyof MatchOptions & keyof typeof CHOIC
         'teamMinutes',
         'fog',
         'nightfall',
+        'alloys',
         'lives',
         ...(s.lives === 1 ? [] : (['teamRespawn'] as const)),
       ];
     case 'point':
-      return ['teamPoints', 'stay', 'teamMinutes', 'teamRespawn', 'fog', 'nightfall'];
+      return ['teamPoints', 'stay', 'teamMinutes', 'teamRespawn', 'fog', 'nightfall', 'alloys'];
     case 'flag':
-      return ['teamFlags', 'teamMinutes', 'teamRespawn', 'fog', 'nightfall'];
+      return ['teamFlags', 'teamMinutes', 'teamRespawn', 'fog', 'nightfall', 'alloys'];
   }
 }
 
@@ -80,6 +81,7 @@ export function always(s: MatchOptions): string[] {
   if (g === 'flag') out.push('flagHome', 'flagBack', 'flagSeen');
   if (s.fog === 'on') out.push('fogScope', ...(s.mode === 'teams' ? ['fogTeam'] : []));
   if (s.nightfall === 'on') out.push('nightClock', 'nightLight');
+  if (s.alloys === 'on') out.push('alloysOre', 'alloysKeep', 'alloysOne');
   return out;
 }
 

@@ -622,9 +622,9 @@ export class Sound {
     }
   }
   /** Heel, then toe. Faster feet land closer together and throw more grit. */
-  step(p: V3 | null, speed: number, left: boolean) {
+  step(p: V3 | null, speed: number, left: boolean, loud = 1) {
     const k = clamp(speed / 7, 0.3, 1.2),
-      o = this.open('step', p ? 8 : 3, 0.07, p, (p ? 1.05 : 0.36) * k),
+      o = this.open('step', p ? 8 : 3, 0.07, p, (p ? 1.05 * loud : 0.36) * k),
       [body, grit, gap] = this.deal(left ? 'left' : 'right', FEET),
       v = this.vary(left ? 0.95 : 1.05, 0.05);
     this.tone(o, { from: 130 * v * body, to: 62, time: 0.04, gain: 0.6 });
@@ -738,6 +738,27 @@ export class Sound {
     this.strike(o, 'bell', note(12), 0.2, 0.25);
     this.strike(o, 'bell', note(19), 0.17, 0.35, 0.08);
     this.hiss(o, { filter: 'bandpass', from: 2700, q: 4, time: 0.025, gain: 0.7, delay: 0.1 });
+  }
+  /** A shield taking a hit: dull steel, no flesh in it. */
+  clang(p: V3 | null | 'ui') {
+    const o = this.open('clang', 4, 0.2, p, 0.5),
+      f = note(this.deal('clang', [12, 14, 17]));
+    this.strike(o, 'steel', f, 0.3, 0.12);
+    this.hiss(o, { filter: 'highpass', from: 4800, time: 0.03, gain: 0.25 });
+  }
+  /** Ore going in: a low roar that climbs for as long as it takes. */
+  smelt(p: V3 | null) {
+    const o = this.open('smelt', 3, 1.7, p, 0.5);
+    this.hiss(o, { filter: 'bandpass', from: 260, to: 1500, q: 1.2, time: 1.5, gain: 0.5, attack: 0.5 });
+    [0.5, 1, 1.35].forEach((t, i) => this.strike(o, 'steel', note(9 + step(i)), 0.12, 0.16, t));
+  }
+  /** The alloy is yours. A higher tier rings higher, and longer. */
+  alloy(p: V3 | null, tier: number) {
+    const o = this.open('alloy', 3, 1, p, 0.45);
+    this.hiss(o, { filter: 'bandpass', from: 5200, to: 1800, q: 0.7, time: 0.25, gain: 0.35, attack: 0.01 });
+    for (let i = 0; i <= tier; i++)
+      this.strike(o, 'bell', note(12 + step(i * 2)), 0.17, 0.28 + tier * 0.1, i * 0.08);
+    this.strike(o, 'steel', note(5), 0.18, 0.2);
   }
   melt(p: V3 | null) {
     const o = this.open('melt', 3, 0.5, p, 0.4),

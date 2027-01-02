@@ -117,6 +117,7 @@
     "nextGun": "Next gun",
     "lastGun": "Previous gun",
     "emote": "Emotes",
+    "alloys": "Alloys",
     "skip": "Skip replay",
     "talk": "Talk",
     "hush": "Voice chat on or off"
@@ -346,6 +347,84 @@
   "ruleNightfall": ", nightfall",
   "nightTitle": "Nightfall",
   "nightNote": "Light gives people away",
+  "opt_alloys": "Alloys",
+  "optAlloysNote": "Kills, badges and objectives earn ore. Spend it on powers that last the match",
+  "ruleAlloys": ", alloys",
+  "alloysTitle": "Alloys",
+  "alloysClose": "Close",
+  "alloysNow": "Yours at once",
+  "alloysFight": "In a fight it takes both hands for {n} s",
+  "alloysRange": "Everything is free here",
+  "alloysOut": "Alloys",
+  "alloyReady": "Spend your ore on an alloy",
+  "alloyMaking": "Taking on {name}. Press to stop",
+  "alloyGot": "{name} {n}",
+  "alloyFull": "Mastered",
+  "alloyTake": "Take it",
+  "alloyEmpty": "Take it off",
+  "alloyShort": "{n} more",
+  "alloyOne": "You mastered {name}",
+  "alloyNo": {
+    "full": "Already mastered",
+    "one": "Only one alloy can be mastered",
+    "ore": "{have} of {need} ore"
+  },
+  "ore": "Ore",
+  "shield": "Shield",
+  "shieldHint": "Put on your shield",
+  "alloyPad": "D-pad to choose, up to take, down to close",
+  "alloys": {
+    "quicksilver": {
+      "name": "Quicksilver",
+      "tiers": [
+        "{speed}% faster on foot",
+        "Slide twice as often, climb {climb}% quicker",
+        "A kill makes you {rush}% faster for {t} s"
+      ],
+      "catch": "Your steps are heard from further away"
+    },
+    "glass": {
+      "name": "Glass",
+      "tiers": [
+        "Silent steps unless you sprint",
+        "See-through while slow or aiming",
+        "Nearly gone while you stand still"
+      ],
+      "catch": "Plain to see within {near} m. Headshots hurt {brittle}% more"
+    },
+    "lodestone": {
+      "name": "Lodestone",
+      "tiers": [
+        "Lead within {reach} m comes to you",
+        "Hits give you {lead}% of the damage in lead",
+        "And {health}% of it in health"
+      ],
+      "catch": "Hits on a shield give you nothing"
+    },
+    "plate": {
+      "name": "Plate",
+      "tiers": [
+        "Heal on past full for a shield of {one}",
+        "A shield of {two}",
+        "Your first headshot taken counts as a body shot"
+      ],
+      "catch": "The shield is heavy, and melee breaks it twice as fast"
+    },
+    "furnace": {
+      "name": "Furnace",
+      "tiers": ["Guns cool {cool}% faster", "Shoot {rate}% faster", "After a kill, {t} s of free shots"],
+      "catch": "In fog and dark, shots show you for twice as long"
+    },
+    "mason": {
+      "name": "Mason",
+      "tiers": [
+        "Walls cost {cost} lead, and you dig twice as fast",
+        "Your walls take {more}% more damage",
+        "Shoot through your own walls at {through}% damage"
+      ],
+      "catch": "Enemies get {theirs} lead for digging out your wall"
+    }
+  },
   "opt_stay": "Point moves every",
   "optStayNote": "The next spot is shown 10 seconds early",
   "pointMostStart": "Have the most people on it to score. First to {n}",
@@ -628,6 +707,9 @@
     "nightClock": "The closer the match is to its end, the darker it gets.",
     "nightLight": "In the dark, firing gives you away. So does standing by a pile of lead or a wall still hot from casting.",
     "fogTeam": "Whoever a teammate sees, you see too.",
+    "alloysOre": "Ore comes from damage, kills, badges, holding the point, and flags. Beating someone with more alloys pays extra.",
+    "alloysKeep": "Alloys last until the match ends. Between lives you have them at once, in a fight they take a moment.",
+    "alloysOne": "Only one alloy can be mastered, so choose well. Everyone can see what you wear.",
     "flagHome": "You only score while your own flag is on its stand.",
     "flagBack": "A dropped flag goes back after 20 seconds, or when its own team touches it.",
     "flagSeen": "Everyone can see where every flag is."

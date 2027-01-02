@@ -1,4 +1,5 @@
 import { isDeep, raycast } from '../sim/arena';
+import { type Alloy, ALLOYS } from '../sim/alloys';
 import { MELEE, MOVE, TILE, WEAPONS, type WeaponId, ZONE } from '../sim/config';
 import {
   add,
@@ -114,6 +115,7 @@ export interface Style {
   wallRest: number; // seconds between walls
   heal: number; // health it backs off at
   watch: number; // times the usual quickness to notice people, and how widely it looks
+  alloys: Alloy[]; // what it likes to buy, when the match has them
 }
 const PLAIN: Style = {
   guns: ['smg', 'smg', 'shotgun'],
@@ -130,6 +132,7 @@ const PLAIN: Style = {
   wallRest: 12,
   heal: 45,
   watch: 1,
+  alloys: [...ALLOYS],
 };
 export const STYLES = {
   /** Shotgun, slides into your face, backs off late. */
@@ -143,6 +146,7 @@ export const STYLES = {
     charge: 0.6,
     walls: 0.3,
     heal: 30,
+    alloys: ['quicksilver', 'lodestone', 'plate'],
   },
   /** Keeps far away, ducks between shots, buys a sniper when it can. */
   marksman: {
@@ -156,9 +160,20 @@ export const STYLES = {
     jump: 0.04,
     heal: 55,
     watch: 1.35,
+    alloys: ['glass', 'plate', 'furnace'],
   },
   /** Casts cover early and often, and heals behind it. */
-  builder: { ...PLAIN, range: 12, crouch: 0.7, slide: 0.3, walls: 3, wallAt: 80, wallRest: 6, heal: 60 },
+  builder: {
+    ...PLAIN,
+    range: 12,
+    crouch: 0.7,
+    slide: 0.3,
+    walls: 3,
+    wallAt: 80,
+    wallRest: 6,
+    heal: 60,
+    alloys: ['mason', 'plate', 'lodestone'],
+  },
   /** Never holds still: quick turns, jumps and slides at middle distance. */
   skirmisher: {
     ...PLAIN,
@@ -169,6 +184,7 @@ export const STYLES = {
     charge: 0.3,
     strafe: 0.8,
     jump: 0.3,
+    alloys: ['furnace', 'quicksilver', 'lodestone'],
   },
 } satisfies Record<string, Style>;
 
@@ -311,6 +327,9 @@ export class Bot {
   sneaks = 1;
   /** Recent target offsets from now, so aim follows where the target was, as a person's would. */
   private trail: V3[] = [];
+  /** The alloys it goes for, the one it means to master first. */
+  taste: Alloy[];
+  private shopT = 0;
 
   constructor(
     readonly id: number,
@@ -323,12 +342,48 @@ export class Bot {
     this.rand = rng(seed);
     this.scanT = id * 0.03;
     this.lookT = (id % 4) / 120;
+    // Numbers of its own, so a match without alloys goes as it always did.
+    const pick = rng(seed * 31 + 7),
+      deck = [...style.alloys];
+    this.taste = [];
+    while (deck.length) this.taste.push(deck.splice(Math.floor(pick() * deck.length), 1)[0]);
+  }
+
+  /** What to buy next, when it can be had: a start in two alloys, then all of the first, then what is left. */
+  private shop(w: World, me: Player) {
+    const [a, b, c] = this.taste;
+    for (const [q, n] of [
+      [a, 1],
+      [b, 1],
+      [a, 2],
+      [a, 3],
+      [b, 2],
+      [c, 2],
+    ] as const)
+      if (q && w.tier(me, q) < n) return w.offer(me.id, q).no ? 0 : ALLOYS.indexOf(q) + 1;
+    return 0;
+  }
+  /** Buys between lives, or in a fight's quiet moments. Caught at it, it drops that and shoots. */
+  private trade(w: World, me: Player, inp: Input, dt: number, d = 0) {
+    if (!w.alloys || (this.shopT -= dt) > 0) return;
+    if (me.smelt) {
+      if (this.sees && d < 30) inp.alloy = me.smelt;
+      return;
+    }
+    const quiet =
+      this.unseen > 2.5 && this.wary <= 0 && !this.run && !me.forge && !this.cutting && this.mode !== 'heal';
+    if (!w.instant(me) && !quiet) return;
+    this.shopT = 0.6 + this.rand();
+    inp.alloy = this.shop(w, me);
   }
 
   update(w: World, dt: number): Input {
     const inp = emptyInput(),
       me = w.players[this.id];
-    if (!me.alive) return inp;
+    if (!me.alive) {
+      this.trade(w, me, inp, dt);
+      return inp;
+    }
     this.tiles = isDeep(w.arena) ? tileNavFor(w) : null;
     this.nav = this.tiles ?? navFor(w.arena);
     if (this.tiles) habitsFor(w).watch();
@@ -355,6 +410,8 @@ export class Bot {
       this.notice =
         this.style.watch *
         (1 - 0.55 * side * side) *
+        // Glass is there to be seen, but takes some spotting.
+        Math.max(0.15, w.glimpse(me, foe)) *
         (1 - 0.15 * clamp((dist(me.pos, foe.pos) - 14) / 25, 0, 1));
     }
     const inView = this.inView && foe.alive,
@@ -375,7 +432,13 @@ export class Bot {
     // Sight, gunfire, and after a while a rough hunch about where you are.
     if (sees) this.known = copy(foe.pos);
     else if (!this.tiles && this.unseen > 5 && this.wary <= 0 && foe.alive && this.think <= 0) {
-      this.known = v3(foe.pos.x + (this.rand() - 0.5) * 8, foe.pos.y, foe.pos.z + (this.rand() - 0.5) * 8);
+      // Loud feet are easier to place, and quiet ones harder.
+      const off = w.quiet(foe) ? 18 : 8 / w.noise(foe);
+      this.known = v3(
+        foe.pos.x + (this.rand() - 0.5) * off,
+        foe.pos.y,
+        foe.pos.z + (this.rand() - 0.5) * off,
+      );
     }
 
     if (this.known && this.known !== this.wordOf) this.word = { pos: (this.wordOf = this.known), at: w.time };
@@ -389,21 +452,22 @@ export class Bot {
     }
 
     const d = dist(me.pos, foe.pos);
+    this.trade(w, me, inp, dt, d);
     if (w.phase === 'countdown') {
       if (!me.forge && !me.owned.has(this.plan) && w.phaseT < 2.6 && me.lead >= WEAPONS[this.plan].forge)
         inp.select = this.plan;
     } else if (w.phase === 'live') {
       this.pickWeapon(me, d, sees, inp);
       // Cover is a considered move for a losing fight, not a reflex to the first hit.
-      if (hurt && sees && me.hp < this.style.wallAt && this.wallCd <= 0 && me.lead > 55) {
-        this.wallCd = this.style.wallRest;
+      if (hurt && sees && me.hp < this.style.wallAt && this.wallCd <= 0 && me.lead > 30 + w.wallCost(me)) {
+        this.wallCd = this.style.wallRest * (w.tier(me, 'mason') ? 0.6 : 1);
         this.wallIn = this.rand() < this.skill.walls * this.style.walls ? 0.45 + this.rand() * 0.4 : 0;
       }
       if (this.wallIn > 0 && (this.wallIn -= dt) <= 0) inp.wall = sees;
       if (this.mode === 'fight' && sees) this.fight(w, me, foe, d, inp, dt);
       else if (this.mode === 'heal') {
         inp.heal = true;
-        if (me.hp > 92 || me.lead < 1) this.think = 0;
+        if ((me.hp > 92 && !this.plating(w, me)) || me.lead < 1) this.think = 0;
       } else this.travel(w, me, inp, dt);
       // Dig up spent lead when it's quiet.
       if (
@@ -621,7 +685,12 @@ export class Bot {
 
   private los(w: World, a: V3, b: V3) {
     const d = dist(a, b);
-    return !raycast(w.boxes, a, norm(sub(b, a)), d);
+    // Nobody is hidden by a wall they can shoot through.
+    const boxes =
+      w.tier(this.id, 'mason') >= 3
+        ? w.boxes.filter(q => !w.walls.some(k => k.owner === this.id && k.id === q.wallId))
+        : w.boxes;
+    return !raycast(boxes, a, norm(sub(b, a)), d);
   }
 
   /** Somewhere on the point, or on the next one when this one is about to close. */
@@ -731,7 +800,11 @@ export class Bot {
       this.mode = 'heal';
       return;
     }
-    if (this.mode === 'heal' && !sees && me.hp < 90 && canHeal) return;
+    if (this.mode === 'heal' && !sees && canHeal && (me.hp < 90 || this.plating(w, me))) return;
+    if (!sees && this.unseen > 2 && this.wary <= 0 && me.lead > 70 && this.plating(w, me)) {
+      this.mode = 'heal';
+      return;
+    }
     if (low && canHeal && sees && foe.hp > me.hp * 0.8) {
       if (this.mode !== 'hide' || !this.goal || dist(this.goal, me.pos) < 1)
         this.goal = this.cover(w, me, foe.pos);
@@ -1111,8 +1184,13 @@ export class Bot {
     return found.slice(0, 5).find(q => !tiles.digs(tiles.findPath(me.pos, q.at, w.walls)))?.at ?? null;
   }
 
+  /** Whether there is a shield to put on, and the lead to spare for it. */
+  private plating(w: World, me: Player) {
+    return me.shield < w.shieldOf(me) - 1 && me.lead > 45;
+  }
+
   private pickWeapon(me: Player, d: number, sees: boolean, inp: Input) {
-    if (me.forge) return;
+    if (me.forge || me.smelt) return;
     if (!sees && this.unseen > 0.8 && me.owned.size < 2 && me.lead >= WEAPONS[this.plan].forge + 15) {
       inp.select = this.plan;
       return;
@@ -1123,7 +1201,7 @@ export class Bot {
         return;
       }
     }
-    const can = (w: WeaponId) => me.owned.has(w) && me.lead >= WEAPONS[w].perShot * 2;
+    const can = (w: WeaponId) => me.owned.has(w) && (me.stoke > 0 || me.lead >= WEAPONS[w].perShot * 2);
     if (this.cutting && !sees) {
       // A block gives back about what it takes to shoot it out.
       const tool: WeaponId =
@@ -1445,9 +1523,8 @@ export class Bot {
     if (!tracking || w.phase !== 'live' || inp.heal) this.windup = null;
     if (!(tracking || cut) || w.phase !== 'live' || inp.heal) return;
     // Near enough to touch, a blow finishes off the weak for nothing. Otherwise a loaded shotgun or SMG does more.
-    const gun = WEAPONS[me.weapon],
-      better =
-        (me.weapon === 'shotgun' || me.weapon === 'smg') && me.cooldown <= 0.2 && me.lead >= gun.perShot;
+    const better =
+      (me.weapon === 'shotgun' || me.weapon === 'smg') && me.cooldown <= 0.2 && me.lead >= w.shotCost(me);
     if (me.swung > 0) {
       this.windup = null;
       this.jabT = (1 - k.trigger) * 1.1 * this.rand();
@@ -1484,7 +1561,7 @@ export class Bot {
       if (WEAPONS[me.weapon].auto) inp.fire = true;
       else if (this.clickT <= 0 && me.cooldown <= 0) {
         inp.fire = !me.triggerHeld;
-        if (inp.fire) this.clickT = WEAPONS[me.weapon].interval + (cut ? 0.05 : (1 - k.trigger) * 0.3);
+        if (inp.fire) this.clickT = w.intervalOf(me) + (cut ? 0.05 : (1 - k.trigger) * 0.3);
       }
     }
     inp.ads = !cut && d > (me.weapon === 'sniper' ? 7 : 14) && me.weapon !== 'shotgun';

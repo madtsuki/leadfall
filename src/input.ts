@@ -1,5 +1,6 @@
 import { type Action, ACTIONS, bindable, type Binds, defaults, type Toggle, WEAPON_ACTIONS } from './binds';
-import { PAD, PAD_EMOTE, PAD_MELT, push } from './pad';
+import { PAD, PAD_ALLOYS, PAD_EMOTE, PAD_MELT, push } from './pad';
+import { ALLOYS } from './sim/alloys';
 import { EMOTES } from './sim/emotes';
 import { clamp } from './sim/math';
 import { emptyInput, type Input } from './sim/world';
@@ -56,6 +57,14 @@ export class Controls {
   private meltAt = 0;
   private blowUntil = 0;
   private chosen = { emote: 0, until: 0 };
+  /** Whether the match has alloys, the one being taken on, and whether the panel is open. */
+  trades = false;
+  smelt = 0;
+  shop = false;
+  /** The alloy marked with a controller, or -1. */
+  mark = -1;
+  private alloy = 0;
+  private alloysHeld = 0;
   /** What a tap does again. */
   private lastEmote = 1;
   private built: { aimed: boolean; turn: number } | null = null;
@@ -65,7 +74,7 @@ export class Controls {
     addEventListener('keydown', e => {
       this.usePad(false);
       if (!this.active) return;
-      if (this.map.has(e.code)) e.preventDefault();
+      if (this.map.has(e.code) || (this.shop && /^(Digit|Numpad)/.test(e.code))) e.preventDefault();
       if (!e.repeat) this.press(e.code);
     });
     addEventListener('keyup', e => this.lift(e.code));
@@ -133,6 +142,7 @@ export class Controls {
     if (on === this.pad && id === this.padId) return;
     this.pad = on;
     this.padId = id;
+    this.mark = on && this.shop ? 0 : -1;
     this.onSwitch();
   }
   /** Once a frame. Browsers only say how a controller is when asked. `over`: an enemy is under the crosshair. */
@@ -162,6 +172,13 @@ export class Controls {
       this.onPad(code, down);
       // The press that closed a menu is not also a jump.
       if (!this.active || !was) return;
+      if (this.shop && i >= 12 && i <= 15) {
+        // The press that opened it is still down, and lets go without choosing anything.
+        if (down) this.turn(i);
+        else this.lift(code);
+        return;
+      }
+      if (i === PAD_ALLOYS) this.alloysHeld = down && this.trades ? performance.now() : 0;
       if (i === PAD_EMOTE) {
         if (down) this.padHeld = performance.now();
         else if (this.ring?.pad) this.choose();
@@ -177,6 +194,11 @@ export class Controls {
     if (downs[PAD_EMOTE] && this.padHeld && performance.now() - this.padHeld > PAD_HOLD) {
       this.ring = { at: this.padHeld, x: 0, y: 0, pad: true };
       this.padHeld = 0;
+    }
+    if (downs[PAD_ALLOYS] && this.alloysHeld && performance.now() - this.alloysHeld > PAD_HOLD) {
+      this.alloysHeld = 0;
+      this.trade();
+      if (this.shop) this.mark = Math.max(0, this.mark);
     }
     if (!PAD_MELT.every(i => downs[i])) this.meltAt = 0;
     else if (!this.meltAt) this.meltAt = performance.now();
@@ -225,6 +247,19 @@ export class Controls {
     this.chosen = { emote, until: performance.now() + PATIENCE };
   }
 
+  /** Opens the panel or closes it. With one being taken on, calls that off instead. */
+  private trade() {
+    if (!this.trades) return;
+    if (this.smelt) this.alloy = this.smelt;
+    else this.shop = !this.shop;
+  }
+  /** The D-pad, while the panel is open. */
+  private turn(button: number) {
+    if (button === 13) this.shop = false;
+    else if (button === 12) this.alloy = this.mark + 1;
+    else this.mark = (this.mark + (button === 15 ? 1 : -1) + ALLOYS.length) % ALLOYS.length;
+  }
+
   private lift(code: string) {
     this.down.delete(code);
     if (this.map.get(code) === 'emote' && this.ring && !this.ring.pad) this.choose();
@@ -236,6 +271,13 @@ export class Controls {
 
   private press(code: string) {
     const a = this.map.get(code);
+    if (a === 'alloys') return this.trade();
+    // With the panel open the numbers choose from it, whatever else they do.
+    const n = this.shop && /^(?:Digit|Numpad)([1-9])$/.exec(code);
+    if (n && +n[1] <= ALLOYS.length) {
+      this.alloy = +n[1];
+      return;
+    }
     if (this.ring && (a === 'aim' || a === 'fire')) {
       this.ring = null;
       return;
@@ -270,6 +312,8 @@ export class Controls {
     this.on.clear();
     this.swap = 0;
     this.wall = this.built = this.ring = null;
+    this.shop = false;
+    this.alloy = this.alloysHeld = 0;
     this.chosen.emote = this.padHeld = this.meltAt = this.blowUntil = 0;
   }
   get locked() {
@@ -311,6 +355,8 @@ export class Controls {
     i.wallTurn = this.built?.turn ?? 0;
     this.built = null;
     i.melt = this.taps.has('melt');
+    i.alloy = this.alloy;
+    this.alloy = 0;
     // Picked on the run: it starts as soon as you let go of the keys.
     if (this.chosen.emote && !i.mx && !i.mz && !i.jump && !i.crouch) {
       if (performance.now() < this.chosen.until) i.emote = this.chosen.emote;

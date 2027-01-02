@@ -1,7 +1,8 @@
 import { Bot, dealStyles, SKILLS } from '../ai/bot';
 import { type Arena, type Box, liveBoxes, raycast } from '../sim/arena';
 import { type MapId, nameOf } from '../sim/maps';
-import { DT, LEAD } from '../sim/config';
+import { DT } from '../sim/config';
+import { ALLOY } from '../sim/alloys';
 import { dist, rng, type V3, v3 } from '../sim/math';
 import { newStats, type Stats } from '../sim/stats';
 import { emptyInput, type Ev, type Input, type Player, World, type WorldOptions } from '../sim/world';
@@ -62,6 +63,7 @@ export interface Start {
     z: number;
     yaw: number;
     hp: number;
+    full: number;
     mined: number;
   }[];
   slugs: {
@@ -237,6 +239,7 @@ export class Host {
         z: q.box.turn!.z,
         yaw: q.yaw,
         hp: q.hp,
+        full: q.full,
         mined: q.mined,
       })),
       // Only what has been announced: the rest follows as events.
@@ -296,6 +299,7 @@ export class Host {
             wall: false,
             melt: false,
             emote: 0,
+            alloy: 0,
             fire: link.last.fire && c.input.fire,
             melee: link.last.melee && c.input.melee,
           },
@@ -369,6 +373,7 @@ export class Host {
           to.select ??= c.input.select;
           to.melt ||= c.input.melt;
           to.emote ||= c.input.emote;
+          to.alloy ||= c.input.alloy;
           to.jump ||= c.input.jump;
           if (c.input.wall && !to.wall)
             Object.assign(to, {
@@ -462,6 +467,7 @@ export class Host {
             p: e.p,
             id: e.id,
             yaw: q.yaw,
+            full: q.full,
             pos: { x: q.box.turn!.x, y: q.box.min.y, z: q.box.turn!.z },
           } as Omit<Entry, 'tick'>);
           break;
@@ -487,6 +493,7 @@ export class Host {
         // Only the player themselves would notice, and their own machine has already shown it.
         case 'dry':
         case 'denied':
+        case 'refused':
         case 'forgeCancel':
           break;
         default:
@@ -527,7 +534,7 @@ export class Host {
       const is = `${Math.ceil(q.hp)} ${Math.round(q.mined * 255)}`;
       if (this.walls.get(q.id) === is) continue;
       this.walls.set(q.id, is);
-      this.add({ t: 'wallState', id: q.id, hp: Math.min(LEAD.wallHp, q.hp), mined: q.mined } as Omit<
+      this.add({ t: 'wallState', id: q.id, hp: Math.min(q.full, q.hp), mined: q.mined } as Omit<
         Entry,
         'tick'
       >);
@@ -575,12 +582,15 @@ export class Host {
     return bits >>> 0;
   }
   private mightSee(a: Player, b: Player, lead: number) {
-    const d = dist(a.pos, b.pos);
-    if (d < SIGHT.near) return true;
-    if (!this.world.reaches(a, b, 2 * lead)) return false;
-    if (d < SIGHT.loud && !b.crouching && Math.hypot(b.vel.x, b.vel.z) > 2) return true;
     const w = this.world,
-      sx = (-(b.pos.z - a.pos.z) / d) * lead,
+      d = dist(a.pos, b.pos);
+    // Gone in glass: nobody is told, however near.
+    if (w.glimpse(a, b, d - 2 * lead) < ALLOY.glass.unseen) return false;
+    if (d < SIGHT.near) return true;
+    if (!w.reaches(a, b, 2 * lead)) return false;
+    if (d < SIGHT.loud * w.noise(b) && !w.quiet(b) && !b.crouching && Math.hypot(b.vel.x, b.vel.z) > 2)
+      return true;
+    const sx = (-(b.pos.z - a.pos.z) / d) * lead,
       sz = ((b.pos.x - a.pos.x) / d) * lead,
       at = (p: Player, k: number, up: number) => v3(p.pos.x + sx * k, p.pos.y + 1.6 + up, p.pos.z + sz * k),
       clear = (o: V3, t: V3) => {
@@ -751,4 +761,15 @@ export class Host {
     return n <= link.got && !link.sent.has(n);
   }
 }
-const PLAIN = { death: 1, land: 1, forged: 1, dig: 1, pickup: 1, zone: 1, flag: 1, crumble: 1 };
+const PLAIN = {
+  death: 1,
+  land: 1,
+  forged: 1,
+  dig: 1,
+  pickup: 1,
+  zone: 1,
+  flag: 1,
+  crumble: 1,
+  alloy: 1,
+  smelt: 1,
+};

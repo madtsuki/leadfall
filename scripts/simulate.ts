@@ -25,6 +25,7 @@ import {
   WEAPONS,
   ZONE,
 } from '../src/sim/config';
+import { ALLOY, ORE } from '../src/sim/alloys';
 import { isFree, raycast } from '../src/sim/arena';
 import { generate, measure } from '../src/sim/mapgen';
 import { madeFor, type MapId, MAPS } from '../src/sim/maps';
@@ -413,6 +414,7 @@ async function main() {
               set: flag('set') ?? '',
               fog: args.includes('--fog'),
               nightfall: args.includes('--nightfall'),
+              alloys: args.includes('--alloys'),
             },
           });
           const next = () => {
@@ -452,6 +454,8 @@ async function main() {
 function change(list: string) {
   const all: Record<string, unknown> = {
     WEAPONS,
+    ALLOY,
+    ORE,
     FOG,
     NIGHT,
     MELEE,
@@ -476,9 +480,9 @@ function change(list: string) {
 
 if (isMainThread) void main();
 else {
-  const o = workerData as { set: string; fog: boolean; nightfall: boolean };
+  const o = workerData as { set: string; fog: boolean; nightfall: boolean; alloys: boolean };
   change(o.set);
-  for (const r of rows) r.rules = { ...r.rules, fog: o.fog, nightfall: o.nightfall };
+  for (const r of rows) r.rules = { ...r.rules, fog: o.fog, nightfall: o.nightfall, alloys: o.alloys };
   parentPort!.on('message', ({ row, seed }: { row: number; seed: number }) =>
     parentPort!.postMessage({ row, sum: play(rows[row], seed) }),
   );

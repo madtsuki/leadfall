@@ -673,7 +673,7 @@ export class Stage {
       v.mat.emissiveIntensity = heat * 0.95 + v.shake * 0.12 + w.mined * 0.8;
       v.mat.color
         .setHex(0x707987)
-        .multiplyScalar((0.55 + 0.45 * clamp(w.hp / LEAD.wallHp, 0, 1)) * (1 - heat * 0.85));
+        .multiplyScalar((0.55 + 0.45 * clamp(w.hp / w.full, 0, 1)) * (1 - heat * 0.85));
     }
     for (const [id, v] of this.walls) {
       if (alive.has(id)) continue;

@@ -10,7 +10,7 @@ const GROUPS: { title: string; actions: Action[] }[][] = [
     { title: S.groupVoice, actions: ['talk', 'hush'] },
   ],
   [
-    { title: S.groupFight, actions: ['fire', 'aim', 'melee', 'wall', 'heal', 'dig', 'melt'] },
+    { title: S.groupFight, actions: ['fire', 'aim', 'melee', 'wall', 'heal', 'dig', 'melt', 'alloys'] },
     { title: S.groupGuns, actions: ['pistol', 'smg', 'shotgun', 'sniper', 'nextGun', 'lastGun'] },
   ],
 ];

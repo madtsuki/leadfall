@@ -100,7 +100,15 @@ describe('messages', () => {
     const c = codec(30),
       w = new Writer(),
       list: Entry[] = [
-        { tick: 1000, t: 'wall', p: 19, id: 19 * 2 ** 26 + 77, pos: { x: 1 / 3, y: 0.1, z: -7.7 }, yaw: 2.2 },
+        {
+          tick: 1000,
+          t: 'wall',
+          p: 19,
+          id: 19 * 2 ** 26 + 77,
+          pos: { x: 1 / 3, y: 0.1, z: -7.7 },
+          yaw: 2.2,
+          full: 240,
+        },
         { tick: 1001, t: 'slugsGone', ids: [5, 900, 3] },
         { tick: 1002, t: 'phase', phase: 'over', winner: -1 },
         { tick: 1003, t: 'slide', p: 4 },
@@ -413,7 +421,7 @@ describe('cheating', () => {
       p = w.players[0],
       { link } = lab.seats[0];
     const box = { ...turned(0, 0, 0, 1, 2, 0.2, 0), wallId: 777 };
-    w.walls.push({ id: 777, owner: 1, box, hp: 160, yaw: 0, born: w.time - 2, mined: 0 });
+    w.walls.push({ id: 777, owner: 1, box, hp: 160, full: 160, yaw: 0, born: w.time - 2, mined: 0 });
     w.boxes = liveBoxes(
       w.arena,
       w.walls.map(q => q.box),
@@ -428,6 +436,26 @@ describe('cheating', () => {
     (lab.host as unknown as { actor: unknown }).actor = { p, known: link.known, human: true };
     expect(h.cover()).toContain(w.boxes.find(b => b.wallId === 777) ?? w.walls.at(-1)!.box);
   });
+
+  test('alloys are the same for everyone, and choosing one works across the network', () => {
+    let asked = false;
+    const lab = new Lab({
+      rules: { rules: 'ffa', players: 4, target: 999, time: 0, respawn: 2, alloys: true },
+      people: [0, 1],
+      weather: { delay: 60, jitter: 15, loss: 0.02, kind: 'udp' },
+    });
+    lab.run(1);
+    lab.host.world.ore.fill(450);
+    lab.run(24, () => (asked ||= lab.seats.some(s => s.client.world.players[0].smelt > 0)));
+    lab.run(1);
+    const w = lab.host.world;
+    expect(w.builds.filter(b => b).length).toBeGreaterThan(2);
+    for (const s of lab.seats) {
+      expect(s.client.world.builds[0]).toBe(w.builds[s.id]);
+      expect(Math.abs(s.client.world.ore[0] - w.ore[s.id])).toBeLessThan(120);
+    }
+    agree(lab);
+  }, 60000);
 
   test('players out of sight are not sent, and never go missing in plain view', () => {
     let open = 0;

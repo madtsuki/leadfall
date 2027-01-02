@@ -131,7 +131,7 @@ Everything else, and the Random choice, gets a generated map. `tests/maps.test.t
 enough, and that every start and pile of lead can be walked to.
 
 `npm run simulate` is how the numbers were tuned. `--set=WEAPONS.sniper.forge=90` tries a change without editing,
-`--fog` plays them in the fog of war and `--nightfall` into the night,
+`--fog` plays them in the fog of war, `--nightfall` into the night and `--alloys` with alloys,
 `--save=a.json` and `--with=a.json` compare two runs. It shows how bots play, which isn't always how people do.
 
 ## Rendering
@@ -176,6 +176,28 @@ wall cast in the last 8 seconds, as both give light.
   has moved 0.15 degrees.
 - Once it is dark the interface and everyone's colors turn to those of the dark theme, and bodies get a little light of
   their own, so nobody is lost in a shadow.
+
+## Alloys
+
+A rule for any match, off by default. Damage, kills, badges, holding the point and flags earn ore, and ore buys alloys
+that last the match. There are six with three tiers each, and only one can be taken to the top. Each has a catch.
+
+| Alloy       | Tiers                                                                   | Catch                                              |
+| ----------- | ----------------------------------------------------------------------- | -------------------------------------------------- |
+| Quicksilver | faster; slides and climbs sooner; a burst of speed after a kill         | loud steps                                         |
+| Glass       | silent steps; see-through while slow or aiming; nearly gone while still | headshots hurt more, and nothing hides it up close |
+| Lodestone   | pulls in lead; damage gives lead; and health                            | nothing from a shield                              |
+| Plate       | heals on into a shield; a bigger one; a helmet for one headshot         | heavy, and melee breaks it twice as fast           |
+| Furnace     | guns cool sooner; shoot faster; free shots after a kill                 | shots show for longer in fog and dark              |
+| Mason       | cheap walls and fast digging; stronger walls; shoots through its own    | walls are worth digging out                        |
+
+- T opens the panel and the number keys choose. On a controller hold the D-pad up. While you are out or waiting for a
+  round it is at once, in a fight it takes both hands for 1.6 seconds and can be broken off for nothing.
+- Every number is in `src/sim/alloys.ts`. Somebody's tiers are one plain number, two bits for each alloy.
+- Beating someone with more alloys pays extra, so whoever is behind catches up.
+- Everyone can see what others wear: on the body (`src/render/kit.ts`), by their name, on the scoreboard and in replays.
+- Online, whoever is too far gone to see is not sent, as with fog. Only the server hands out ore and alloys.
+- On the practice range everything is free, and pressing a full one takes it off.
 
 ## Themes
 

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { type Box, inTurn, near } from '../sim/arena';
 import { MOVE, WEAPONS, type WeaponId } from '../sim/config';
 import { clamp, damp, lerp, wrapAngle } from '../sim/math';
+import { ALLOY, type Build } from '../sim/alloys';
 import { type Player, slimOf } from '../sim/world';
 import { buildGun, type Gun } from './guns';
 import type { Hat, HatColor, HatWay } from '../hats';
@@ -9,6 +10,7 @@ import { emoteOf } from '../sim/emotes';
 import { type Climb, climbAt, climbFor } from './climbs';
 import { danceAt, type Move, type Spot } from './dances';
 import { buildHat, free } from './hats';
+import { buildKit, type Kit } from './kit';
 import { COLOR } from './palette';
 import { CASTER, matte } from './surface';
 
@@ -156,7 +158,8 @@ function buildTrail() {
 }
 const tmpA = new V(),
   tmpB = new V(),
-  tmpC = new V();
+  tmpC = new V(),
+  FRAME = new THREE.Matrix4();
 
 /** Two-bone IK. Moves `end` into reach if the target is too far. */
 function limb(root: Vec, end: Vec, mid: Vec, length: number, pole: Vec) {
@@ -262,6 +265,11 @@ export class Stickman {
   private slim = 1;
   private hat: THREE.Group | null = null;
   private hatCloth: THREE.Material[] = [];
+  private kit: Kit | null = null;
+  private build: Build = 0;
+  /** What alloys do to the body right now: glass hides it, a kill stokes the furnace. */
+  private glass = 1;
+  private rest: THREE.Material[] | null = null;
 
   constructor(color: number, banded: boolean) {
     this.ink = matte({
@@ -393,14 +401,52 @@ export class Stickman {
     if (this.hat) this.group.add(this.hat);
   }
 
-  setOpacity(o: number) {
-    for (const m of this.hatCloth) {
-      m.transparent = o < 1;
-      m.opacity = o;
+  /** Puts on what their alloys look like. */
+  dress(b: Build) {
+    if (b === this.build) return;
+    this.build = b;
+    for (const o of this.kit?.all ?? []) {
+      o.removeFromParent();
+      free(o);
     }
-    this.group.visible = o > 0.02;
-    this.ink.transparent = o < 1;
-    this.ink.opacity = o;
+    this.kit = b ? buildKit(b, TUBE, HEAD) : null;
+    if (this.kit) this.group.add(...this.kit.all);
+    this.rest = null;
+    this.glass = 1;
+  }
+
+  /** `glass` is how much is left of somebody see-through, gun and all. `o` fades only the body. */
+  setOpacity(o: number, glass = 1) {
+    const body = o * glass;
+    for (const m of this.hatCloth) {
+      m.transparent = body < 1;
+      m.opacity = body;
+    }
+    this.group.visible = body > 0.02;
+    this.ink.transparent = body < 1;
+    this.ink.opacity = body;
+    if (glass === this.glass) return;
+    if (!this.rest) {
+      const own = new Set<THREE.Material>();
+      for (const part of [...Object.values(this.guns).map(g => g.group), this.band, ...(this.kit?.all ?? [])])
+        part?.traverse(q => q instanceof THREE.Mesh && own.add(q.material as THREE.Material));
+      this.rest = [...own];
+    }
+    for (const m of this.rest) {
+      const k = glass * ((m.userData.base as number | undefined) ?? 1);
+      m.transparent = k < 1;
+      m.opacity = k;
+    }
+    // What can hardly be seen throws no shadow either.
+    if (glass < 0.6 !== this.glass < 0.6)
+      this.group.traverse(
+        q =>
+          q instanceof THREE.Mesh &&
+          q !== this.orb &&
+          q !== this.trail.mesh &&
+          (glass < 0.6 ? q.layers.disable(CASTER) : q.layers.enable(CASTER)),
+      );
+    this.glass = glass;
   }
 
   reset() {
@@ -420,6 +466,10 @@ export class Stickman {
     if (dt <= 0) return;
     for (let i = 0; i < 15; i++) this.last[i].copy(this.joints[i]);
     this.pose(p, pos, dt);
+    const kit = this.kit;
+    if (kit?.shield) kit.shield.visible = p.shield > 0.5;
+    if (kit?.helm) kit.helm.visible = p.helm;
+    if (kit?.vent) kit.vent.emissiveIntensity = p.stoke > 0 ? 2.6 : 0.7 + 0.15 * Math.sin(this.time * 7);
     if (this.fresh) {
       this.fresh = false;
       for (let i = 0; i < 15; i++) this.last[i].copy(this.joints[i]);
@@ -455,7 +505,7 @@ export class Stickman {
     go('crouch', p.crouching, 22);
     go('heal', p.healing > 0, 11);
     go('dig', p.digging, 13);
-    go('forge', !!p.forge, 11);
+    go('forge', !!p.forge || p.smelt > 0, 11);
     go('sprint', p.sprinting && p.grounded, 16);
     // Out of it gently, unless the gun is wanted.
     go('mantle', !!p.mantle, p.mantle ? 30 : p.sinceShot < 0.2 || this.blow < 0.2 || p.ads ? 45 : 17);
@@ -667,7 +717,8 @@ export class Stickman {
     const elbows = [-1, 1].map(s => elbow.clone().addScaledVector(right, s * 0.6));
     if (move) this.bend(move, pos, this.dance.yaw, w.emote, knees, elbows);
     const mount = climb && climbAt(climb.kind, climb.t, climb, climb.mirror);
-    if (climb && mount) this.bend(mount, pos, climb.yaw, w.mantle, knees, elbows, mount.armed, !!p.forge);
+    if (climb && mount)
+      this.bend(mount, pos, climb.yaw, w.mantle, knees, elbows, mount.armed, !!p.forge || p.smelt > 0);
     limb(j[J.hiL], j[J.foL], j[J.knL], LEG, knees[0]);
     limb(j[J.hiR], j[J.foR], j[J.knR], LEG, knees[1]);
     limb(j[J.shL], j[J.haL], j[J.elL], ARM, elbows[0]);
@@ -957,10 +1008,15 @@ export class Stickman {
     // Forging: both hands cup molten lead that draws out into the new gun.
     let gun = held;
     let size = up < 0.02 ? 0.02 : 1;
-    this.orb.visible = !!p.forge;
-    if (p.forge || w.forge > 0.02) {
-      const t = p.forge ? clamp(p.forge.t / 1.6, 0, 1) : 1;
-      const at = tmpC.copy(neck).addScaledVector(fwd, 0.36).addScaledVector(UP, -0.24);
+    this.orb.visible = !!p.forge || p.smelt > 0;
+    if (this.orb.visible || w.forge > 0.02) {
+      const t = p.forge ? clamp(p.forge.t / 1.6, 0, 1) : p.smelt ? clamp(p.smeltT / ALLOY.time, 0, 1) : 1;
+      // An alloy goes into the chest, not into a gun.
+      const at = tmpC
+        .copy(neck)
+        .addScaledVector(fwd, p.smelt ? 0.36 - 0.3 * smooth(clamp((t - 0.4) / 0.6, 0, 1)) : 0.36)
+        .addScaledVector(UP, -0.24);
+      if (p.smelt) size = 0.01;
       const spread = 0.09 + 0.05 * Math.sin(this.time * 9);
       grip.lerp(tmpB.copy(at).addScaledVector(right, spread), w.forge);
       off.lerp(tmpB.copy(at).addScaledVector(right, -spread), w.forge);
@@ -985,7 +1041,12 @@ export class Stickman {
     if (p.forge) gun.group.position.lerp(this.orb.position, 0.7);
     gun.group.lookAt(tmpC.copy(gun.group.position).add(dir));
     gun.setHeat(
-      p.forge ? 1 : Math.max(0, 1 - p.sinceShot * 2.5) * (WEAPONS[this.shown].heat ? 0.06 : 0.25),
+      p.forge
+        ? 1
+        : Math.max(
+            p.stoke > 0 ? 0.4 : 0,
+            Math.max(0, 1 - p.sinceShot * 2.5) * (WEAPONS[this.shown].heat ? 0.06 : 0.25),
+          ),
       WEAPONS[this.shown].heat ? p.heat : 0,
     );
     gun.setSlide(
@@ -1118,6 +1179,22 @@ export class Stickman {
     });
   }
 
+  /** Alloys go where the body went. */
+  private place(j: Vec[]) {
+    const kit = this.kit;
+    if (!kit) return;
+    const up = tmpA.subVectors(j[J.neck], j[J.pelvis]).normalize(),
+      side = tmpB.subVectors(j[J.shR], j[J.shL]);
+    side.addScaledVector(up, -side.dot(up)).normalize();
+    const back = tmpC.crossVectors(side, up);
+    kit.trunk.quaternion.setFromRotationMatrix(FRAME.makeBasis(side, up, back));
+    kit.trunk.position.copy(j[J.neck]);
+    for (const { mesh, bone } of kit.wraps) {
+      this.bones[bone].updateMatrix();
+      mesh.matrix.copy(this.bones[bone].matrix);
+    }
+  }
+
   private draw_() {
     const j = this.joints;
     BONES.forEach(([a, b], i) => {
@@ -1142,7 +1219,8 @@ export class Stickman {
       });
       mesh.instanceMatrix.needsUpdate = true;
     }
-    for (const on of [this.band, this.hat]) {
+    this.place(j);
+    for (const on of [this.band, this.hat, this.kit?.helm]) {
       if (!on) continue;
       on.position.copy(j[J.head]);
       on.quaternion.setFromUnitVectors(UP, tmpA.subVectors(j[J.head], j[J.neck]).normalize());

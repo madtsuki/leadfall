@@ -1,3 +1,17 @@
+import {
+  type Alloy,
+  ALLOY,
+  ALLOYS,
+  type Build,
+  offer,
+  ORE,
+  type Refusal,
+  showing,
+  spentOn,
+  tierOf,
+  tiersIn,
+  withTier,
+} from './alloys';
 import { type Badge, badgesFor, BURST } from './badges';
 import {
   facing,
@@ -67,6 +81,7 @@ export interface Input {
   wallTurn: number; // eighths of a turn from facing you
   melt: boolean; // edge-triggered
   emote: number; // edge-triggered; 0 is none, see emotes.ts
+  alloy: number; // edge-triggered; 0 is none, then one for each of ALLOYS
 }
 export const emptyInput = (): Input => ({
   mx: 0,
@@ -88,6 +103,7 @@ export const emptyInput = (): Input => ({
   wallTurn: 0,
   melt: false,
   emote: 0,
+  alloy: 0,
 });
 
 export interface Player {
@@ -134,6 +150,15 @@ export interface Player {
   digT: number;
   emote: number; // 0 is none, see emotes.ts
   infiniteLead: boolean;
+  /** The alloy their hands are busy with, counted as in Input, and for how long. */
+  smelt: number;
+  smeltT: number;
+  shield: number; // plate over the health
+  helm: boolean; // the next headshot only counts as a body shot
+  rush: number; // seconds of extra speed left
+  stoke: number; // seconds of free shots left
+  veil: number; // how much of them is see-through, 0 to 1
+  exposed: number; // seconds until they can start to go
   /** Online: out of your sight, so the server hasn't said where they are. */
   hidden?: boolean;
 }
@@ -154,6 +179,7 @@ export interface Wall {
   yaw: number;
   born: number;
   mined: number;
+  full: number; // what `hp` was when it was new
 }
 export interface Pickup {
   id: number;
@@ -185,11 +211,15 @@ export type Ev =
   | { t: 'denied'; p: number; what: WeaponId | 'wall'; need: number }
   | { t: 'spawn'; p: number }
   | { t: 'impact'; pos: V3; normal: V3; lead: boolean; metal: boolean }
-  | { t: 'hit'; from: number; to: number; dmg: number; head: boolean; pos: V3; dir: V3 }
+  | { t: 'hit'; from: number; to: number; dmg: number; head: boolean; pos: V3; dir: V3; clang: boolean }
   | ({ t: 'death'; p: number; by: number; pos: V3; dir: V3; force: number } & Finish)
   | { t: 'jump' | 'slide' | 'mantle' | 'equip' | 'forgeStart' | 'forgeCancel' | 'melt'; p: number }
   | { t: 'land'; p: number; speed: number }
   | { t: 'forged'; p: number; weapon: WeaponId }
+  /** Another tier. `smelt` is the start of one that takes time, and `refused` is why there won't be one. */
+  | { t: 'alloy'; p: number; alloy: Alloy; tier: number }
+  | { t: 'smelt'; p: number }
+  | { t: 'refused'; p: number; alloy: Alloy; no: Refusal }
   | { t: 'dig'; p: number; pos: V3 }
   | { t: 'pickup'; p: number; pos: V3; value: number }
   | { t: 'wall'; p: number; id: number; pos: V3 }
@@ -294,6 +324,8 @@ export interface WorldOptions {
   fog?: boolean;
   /** It gets dark as the match goes on. */
   nightfall?: boolean;
+  /** Kills and objectives earn ore, and ore buys alloys. */
+  alloys?: boolean;
   arena?: Arena;
 }
 
@@ -351,6 +383,7 @@ export class World {
   readonly rules: Rules;
   readonly fog: boolean;
   readonly nightfall: boolean;
+  readonly alloys: boolean;
   /** How far the match has got as the sun has it, 0 to 1. Below 0 it has yet to be worked out. */
   hour = -1;
   private limit: number;
@@ -387,6 +420,9 @@ export class World {
   deaths: number[];
   /** By player, for the whole match. */
   stats: Stats[];
+  /** What each player has to spend on alloys, and what they have bought. */
+  ore: number[];
+  builds: Build[];
   /** Each player's last hit: who by, when, and which way the shot was going. */
   struck: ({ by: number; at: number; dir: V3 } | null)[];
   private streak: number[];
@@ -423,6 +459,7 @@ export class World {
     this.rules = o.rules ?? 'rounds';
     this.fog = !!o.fog;
     this.nightfall = !!o.nightfall;
+    this.alloys = !!o.alloys;
     this.arena = o.arena ?? FOUNDRY;
     this.ground = this.arena;
     this.boxes = liveBoxes(this.arena);
@@ -457,6 +494,8 @@ export class World {
     this.burst = Array.from({ length: n }, () => ({ n: 0, at: -99 }));
     this.nemesis = Array(n).fill(-1);
     this.stats = Array.from({ length: n }, newStats);
+    this.ore = Array(n).fill(this.practice ? ORE.most : 0);
+    this.builds = Array(n).fill(0);
     for (let i = 0; i < n; i++) this.players.push(this.spawn(i, LEAD.start));
     if (this.practice) {
       this.phase = 'live';
@@ -526,7 +565,7 @@ export class World {
   }
   /** Whether people can be out of sight though nothing stands between. */
   get dim() {
-    return this.fog || this.nightfall;
+    return this.fog || this.nightfall || this.alloys;
   }
 
   /** How far this player sees in the fog of war, and in the dark. */
@@ -555,10 +594,16 @@ export class World {
   }
   /** Whether `b` is near enough for `a` to make out, `more` metres allowed. What stands between them is another matter. */
   reaches(a: Player, b: Player, more = 0) {
-    if (!this.dim || b.sinceShot < FOG.shown) return true;
+    if (!this.dim) return true;
     const d = dist(a.pos, b.pos) - more;
+    if (b.veil && this.glimpse(a, b, d) < ALLOY.glass.unseen) return false;
+    if (b.sinceShot < FOG.shown * (this.tier(b, 'furnace') ? ALLOY.furnace.glow : 1)) return true;
     // Light shows through the dark, but not through fog.
     return d < this.sight(a) || (d < this.fogSight(a) && this.lit(b));
+  }
+  /** How much of `b` there is for `a` to see, 1 being all: glass hides people from the other side. */
+  glimpse(a: Player, b: Player, far = dist(a.pos, b.pos)) {
+    return !b.veil || a.team === b.team ? 1 : showing(b.veil, far);
   }
   /**
    * Whether any of these people can make this one out. Any part of them showing is enough. `then` is how things stood
@@ -671,6 +716,14 @@ export class World {
       digT: 0,
       emote: 0,
       infiniteLead: false,
+      smelt: 0,
+      smeltT: 0,
+      shield: 0,
+      helm: this.tier(id, 'plate') >= 3,
+      rush: 0,
+      stoke: 0,
+      veil: 0,
+      exposed: 0,
     };
   }
 
@@ -757,7 +810,11 @@ export class World {
     z.team = team;
     if (team < 0) return;
     this.points[team] += dt;
-    for (const p of inside) if (p.team === team) this.stats[p.id].held += dt;
+    for (const p of inside)
+      if (p.team === team) {
+        this.stats[p.id].held += dt;
+        this.earn(p.id, ORE.hold * dt);
+      }
   }
   /**
    * Touching another team's flag takes it, one at a time. Yours goes straight back to its stand if you touch it where
@@ -777,7 +834,10 @@ export class World {
         own = near.find(p => p.team === team);
       if (f.away && (own || (f.t -= dt) <= 0)) {
         this.putBack(f);
-        if (own) this.stats[own.id].returns++;
+        if (own) {
+          this.stats[own.id].returns++;
+          this.earn(own.id, ORE.back);
+        }
         say('back', team, own?.id ?? -1);
         return;
       }
@@ -795,6 +855,7 @@ export class World {
       if (own.away || !at(p, own.home)) return;
       this.points[p.team]++;
       this.stats[p.id].captures++;
+      this.earn(p.id, ORE.capture);
       this.putBack(f);
       say('scored', team, p.id);
     });
@@ -850,6 +911,7 @@ export class World {
   }
   act(p: Player, inp: Input, dt = DT, frozen = this.phase === 'countdown') {
     if (p.alive) this.stepPlayer(p, inp, dt, frozen);
+    else if (inp.alloy) this.choose(p, inp.alloy);
   }
   close(dt = DT) {
     this.stepApart(dt);
@@ -901,6 +963,94 @@ export class World {
     }
   }
 
+  // ---------------------------------------------------------------- alloys
+
+  tier(p: Player | number, a: Alloy) {
+    return this.alloys ? tierOf(this.builds[typeof p === 'number' ? p : p.id], a) : 0;
+  }
+  private earn(id: number, n: number) {
+    if (this.alloys && !this.practice) this.ore[id] = Math.min(ORE.most, this.ore[id] + n);
+  }
+  /** Whether an alloy is theirs at once. In a fight it takes both hands and a moment. */
+  instant(p: Player) {
+    return this.practice || !p.alive || this.phase !== 'live';
+  }
+  /** What the next tier would take. On the range everything is free, and a full one can be emptied again. */
+  offer(id: number, a: Alloy) {
+    const o = offer(this.builds[id], this.ore[id], a);
+    return this.practice ? { ...o, cost: 0, no: null } : o;
+  }
+  private choose(p: Player, n: number) {
+    const a = ALLOYS[n - 1];
+    if (!this.alloys || !a || p.forge || this.phase === 'matchOver') return;
+    if (p.smelt) {
+      const same = p.smelt === n;
+      p.smelt = p.smeltT = 0;
+      if (same) return;
+    }
+    const { no } = this.offer(p.id, a);
+    if (no) this.events.push({ t: 'refused', p: p.id, alloy: a, no });
+    else if (this.instant(p)) this.take(p, a);
+    else {
+      p.smelt = n;
+      p.smeltT = 0;
+      this.events.push({ t: 'smelt', p: p.id });
+    }
+  }
+  /** Pays for the next tier and has it. Online only the server says so. */
+  private take(p: Player, a: Alloy) {
+    if (this.online?.decides === false) return;
+    const { tier, cost, no } = this.offer(p.id, a);
+    if (no) return;
+    let b = this.builds[p.id];
+    if (this.practice && tier >= 3)
+      for (const q of ALLOYS) if (tierOf(b, q) === 3 && q !== a) b = withTier(b, q, 2);
+    const now = tier > 3 ? 0 : tier;
+    this.builds[p.id] = withTier(b, a, now);
+    if (!this.practice) this.ore[p.id] -= cost;
+    p.helm = this.tier(p, 'plate') >= 3;
+    p.shield = Math.min(p.shield, this.shieldOf(p));
+    if (now) this.events.push({ t: 'alloy', p: p.id, alloy: a, tier: now });
+  }
+  /** The most shield they can put on. */
+  shieldOf(p: Player) {
+    return ALLOY.plate.shield[this.tier(p, 'plate')];
+  }
+  /** Lead for one pull of the trigger. */
+  shotCost(p: Player, w: WeaponId = p.weapon) {
+    return p.stoke > 0 ? 0 : WEAPONS[w].perShot;
+  }
+  intervalOf(p: Player) {
+    return WEAPONS[p.weapon].interval / (this.tier(p, 'furnace') >= 2 ? ALLOY.furnace.rate : 1);
+  }
+  wallCost(p: Player) {
+    return this.tier(p, 'mason') ? ALLOY.mason.cost : LEAD.wallCost;
+  }
+  /** Whether nobody hears them walk. Running, everyone does. */
+  quiet(p: Player) {
+    return !p.sprinting && this.tier(p, 'glass') > 0;
+  }
+  /** How much further than usual their steps carry. */
+  noise(p: Player) {
+    return this.tier(p, 'quicksilver') ? ALLOY.quicksilver.loud : 1;
+  }
+  /** See-through while slow or still, and plain to see for a while after a shot, a blow or a wound. */
+  private stepVeil(p: Player, dt: number) {
+    const g = ALLOY.glass,
+      n = this.tier(p, 'glass'),
+      pace = Math.hypot(p.vel.x, p.vel.z);
+    p.exposed = Math.max(0, p.exposed - dt);
+    const to =
+      n < 2 || p.exposed > 0 || p.mantle || p.sliding || this.carried(p.id) >= 0
+        ? 0
+        : n > 2 && pace < g.still && p.grounded
+          ? g.gone
+          : pace < g.slow
+            ? g.faint
+            : 0;
+    p.veil = p.veil < to ? Math.min(to, p.veil + dt / g.fade) : Math.max(to, p.veil - (dt / g.fade) * 4);
+  }
+
   // ---------------------------------------------------------------- player
 
   private stepPlayer(p: Player, inp: Input, dt: number, frozen: boolean) {
@@ -913,15 +1063,19 @@ export class World {
     p.swung = Math.max(0, p.swung - dt);
     p.bloom = Math.max(0, p.bloom - dt * 0.09);
     p.sinceShot += dt;
-    if (p.sinceShot > HEAT.rest) p.heat = Math.max(0, p.heat - HEAT.cool * dt);
+    if (p.sinceShot > HEAT.rest)
+      p.heat = Math.max(0, p.heat - HEAT.cool * (this.tier(p, 'furnace') ? ALLOY.furnace.cool : 1) * dt);
     p.slideCd = Math.max(0, p.slideCd - dt);
     p.safe = Math.max(0, p.safe - dt);
+    p.rush = Math.max(0, p.rush - dt);
+    p.stoke = Math.max(0, p.stoke - dt);
     if (p.infiniteLead) p.lead = 999;
 
     this.stepActions(p, inp, dt, frozen);
     this.stepEmote(p, inp);
     if (p.mantle) this.stepMantle(p, inp, dt);
     else this.stepMove(p, inp, dt, frozen);
+    if (this.alloys) this.stepVeil(p, dt);
     if (this.arena.melt !== undefined && p.pos.y < this.arena.melt && this.online?.decides !== false)
       this.fallIn(p);
   }
@@ -941,17 +1095,37 @@ export class World {
       i.wall ||
       i.melt ||
       i.select;
-    if (busy || p.forge || p.mantle || p.sliding || !p.grounded) p.emote = 0;
+    if (busy || p.forge || p.smelt || p.mantle || p.sliding || !p.grounded) p.emote = 0;
     else if (i.emote) p.emote = i.emote === p.emote ? 0 : i.emote;
   }
 
   weight(p: Player) {
     if (p.infiniteLead) return 1;
-    return 1 - LEAD.heavySlow * clamp((p.lead - LEAD.heavyFrom) / (LEAD.heavyFull - LEAD.heavyFrom), 0, 1);
+    const load = p.lead + p.shield * ALLOY.plate.weight;
+    return 1 - LEAD.heavySlow * clamp((load - LEAD.heavyFrom) / (LEAD.heavyFull - LEAD.heavyFrom), 0, 1);
+  }
+
+  /** Times as fast as anyone else on foot. */
+  pace(p: Player) {
+    const q = ALLOY.quicksilver;
+    return this.weight(p) * (this.tier(p, 'quicksilver') ? q.speed : 1) * (p.rush > 0 ? q.rush : 1);
   }
 
   private stepActions(p: Player, inp: Input, dt: number, frozen: boolean) {
-    if (inp.select) this.select(p, inp.select);
+    if (inp.select) {
+      p.smelt = p.smeltT = 0;
+      this.select(p, inp.select);
+    }
+    if (inp.alloy) this.choose(p, inp.alloy);
+    if (p.smelt) {
+      p.smeltT += dt;
+      if (p.smeltT >= ALLOY.time - SOON) {
+        const a = ALLOYS[p.smelt - 1];
+        p.smelt = p.smeltT = 0;
+        p.cooldown = Math.max(p.cooldown, 0.12);
+        this.take(p, a);
+      }
+    }
     if (p.forge) {
       p.forge.t += dt;
       if (p.forge.t >= LEAD.forgeTime - SOON) {
@@ -964,7 +1138,8 @@ export class World {
         this.events.push({ t: 'forged', p: p.id, weapon: w });
       }
     }
-    if (inp.melt && p.weapon !== 'pistol' && !p.forge) {
+    const tied = !!p.forge || !!p.smelt;
+    if (inp.melt && p.weapon !== 'pistol' && !tied) {
       p.lead += WEAPONS[p.weapon].forge * LEAD.meltReturn;
       p.owned.delete(p.weapon);
       p.weapon = [...WEAPON_ORDER].reverse().find(w => p.owned.has(w))!;
@@ -972,34 +1147,41 @@ export class World {
     }
 
     // Both hands are taken while forging or climbing. Otherwise a blow comes before anything else you hold down.
-    const strikes = inp.melee && !frozen && !p.forge && !p.mantle;
+    const strikes = inp.melee && !frozen && !tied && !p.mantle;
     if (strikes && p.swing <= SOON) this.strike(p);
     const busy = p.swung > SOON;
 
-    const canHeal =
-      inp.heal && !busy && !p.forge && p.grounded && p.hp < 100 && p.lead >= 1 && !frozen && !p.sliding;
+    const shield = this.shieldOf(p),
+      room = p.hp < 100 || p.shield < shield,
+      canHeal = inp.heal && !busy && !tied && p.grounded && room && p.lead >= 1 && !frozen && !p.sliding;
     p.healing = canHeal ? p.healing + dt : 0;
     if (p.healing > LEAD.healWindup) {
-      const n = Math.min(LEAD.healPerSecond * dt, 100 - p.hp, p.lead);
-      p.hp += n;
+      // Once nothing hurts, it goes on over you instead.
+      const whole = p.hp >= 100,
+        n = Math.min(LEAD.healPerSecond * dt, whole ? shield - p.shield : 100 - p.hp, p.lead);
+      if (whole) p.shield += n;
+      else {
+        p.hp += n;
+        this.stats[p.id].healed += n;
+      }
       p.lead -= n;
-      this.stats[p.id].healed += n;
     }
 
-    p.digging = inp.dig && !busy && !p.healing && !p.forge && !frozen && !p.mantle && this.dig(p, dt);
-    p.ads = inp.ads && !busy && !p.forge && !p.healing && !p.digging && !p.mantle;
-    if (inp.wall && !frozen) this.placeWall(p, inp);
+    p.digging = inp.dig && !busy && !p.healing && !tied && !frozen && !p.mantle && this.dig(p, dt);
+    p.ads = inp.ads && !busy && !tied && !p.healing && !p.digging && !p.mantle;
+    if (inp.wall && !frozen && !p.smelt) this.placeWall(p, inp);
 
     const w = WEAPONS[p.weapon];
     const pressed = inp.fire && (w.auto || !p.triggerHeld);
     // Tapping slightly early still counts, so fast semi-auto clicks are never eaten.
     if (!inp.fire) p.triggerHeld = false;
-    const free = !strikes && !busy && !p.forge && !p.healing && !p.digging && !p.mantle;
+    const free = !strikes && !busy && !tied && !p.healing && !p.digging && !p.mantle;
     if (pressed && free && p.cooldown <= SOON && !frozen) {
       p.triggerHeld = true;
-      if (p.lead < w.perShot) {
+      const need = this.shotCost(p);
+      if (p.lead < need) {
         p.cooldown = 0.25;
-        this.events.push({ t: 'dry', p: p.id, need: w.perShot });
+        this.events.push({ t: 'dry', p: p.id, need });
       } else this.fire(p);
     }
   }
@@ -1054,13 +1236,16 @@ export class World {
     const s = this.stats[p.id],
       g = this.phase === 'live' ? s.guns[w.id] : null;
     if (g) g.shots++;
+    const cost = this.shotCost(p),
+      interval = this.intervalOf(p);
     if (!p.infiniteLead) {
-      p.lead -= w.perShot;
-      if (g) s.leadShot += w.perShot;
+      p.lead -= cost;
+      if (g) s.leadShot += cost;
     }
     p.safe = 0;
-    p.cooldown = w.interval;
-    p.swing = Math.max(p.swing, w.interval * MELEE.afterShot);
+    p.exposed = ALLOY.glass.shown;
+    p.cooldown = interval;
+    p.swing = Math.max(p.swing, interval * MELEE.afterShot);
     p.sinceShot = 0;
     const o = this.shotOrigin(p),
       base = this.aimDir(p),
@@ -1074,10 +1259,15 @@ export class World {
       side.x * base.y - side.y * base.x,
     );
     const ends: V3[] = [];
-    const hits = new Map<Player, { dmg: number; head: boolean; pos: V3 }>(),
+    const hits = new Map<Player, { dmg: number; plain: number; head: boolean; pos: V3 }>(),
       foes = this.enemies(p).filter(q => q.alive),
       targets = foes.map(q => (this.online ? this.online.seen(q) : q)),
-      cover = this.online?.cover() ?? this.boxes,
+      all = this.online?.cover() ?? this.boxes,
+      // A master mason shoots through what they built.
+      own = this.tier(p, 'mason') >= 3 ? this.walls.filter(q => q.owner === p.id).map(q => q.box) : [],
+      cover = own.length
+        ? all.filter(b => b.wallId === undefined || !own.some(q => q.wallId === b.wallId))
+        : all,
       rand = this.online?.luck() ?? this.rand;
     for (let i = 0; i < w.pellets; i++) {
       const a = rand() * Math.PI * 2,
@@ -1095,8 +1285,11 @@ export class World {
       });
       if (body && foe && (!wall || body.t < wall.t)) {
         const k = clamp((body.t - w.falloffStart) / (w.falloffEnd - w.falloffStart), 0, 1);
-        const h = hits.get(foe) ?? { dmg: 0, head: false, pos: o };
-        h.dmg += w.damage * (1 - 0.65 * k) * (body.head ? HEADSHOT : 1);
+        const h = hits.get(foe) ?? { dmg: 0, plain: 0, head: false, pos: o },
+          past = own.length && raycast(own, o, d, body.t) ? ALLOY.mason.through : 1,
+          dmg = w.damage * (1 - 0.65 * k) * past;
+        h.plain += dmg;
+        h.dmg += dmg * (body.head ? HEADSHOT : 1);
         h.head ||= body.head;
         h.pos = add(o, d, body.t);
         hits.set(foe, h);
@@ -1104,7 +1297,7 @@ export class World {
       } else if (wall) {
         const pos = add(o, d, wall.t);
         ends.push(pos);
-        this.impact(pos, wall.normal, wall.box, (w.perShot * LEAD.missReturn) / w.pellets, w.damage, p.id);
+        this.impact(pos, wall.normal, wall.box, (cost * LEAD.missReturn) / w.pellets, w.damage, p.id);
       } else ends.push(add(o, d, 60));
     }
     this.events.push({ t: 'shot', p: p.id, weapon: w.id, ends });
@@ -1116,7 +1309,7 @@ export class World {
     let landed = false,
       head = false;
     for (const [foe, h] of hits) {
-      const dealt = this.damage(foe, p.id, h.dmg, h.head, h.pos, base, w.push * w.pellets);
+      const dealt = this.damage(foe, p.id, h.dmg, h.head, h.pos, base, w.push * w.pellets, w.id, h.plain);
       if (!g || !dealt) continue;
       landed = true;
       head ||= h.head;
@@ -1138,6 +1331,7 @@ export class World {
     p.swing = MELEE.interval;
     p.swung = MELEE.recover;
     p.safe = 0;
+    p.exposed = ALLOY.glass.shown;
     const s = this.stats[p.id],
       g = this.phase === 'live' ? s.melee : null;
     if (g) g.shots++;
@@ -1178,7 +1372,7 @@ export class World {
       lz = at.z - from.z,
       gap = Math.hypot(lx, lz);
     if (p.grounded && !p.sliding && gap > MELEE.lunge) {
-      const more = MOVE.sprint * this.weight(p) - (p.vel.x * lx + p.vel.z * lz) / gap;
+      const more = MOVE.sprint * this.pace(p) - (p.vel.x * lx + p.vel.z * lz) / gap;
       if (more > 0) {
         p.vel.x += (lx / gap) * more;
         p.vel.z += (lz / gap) * more;
@@ -1201,6 +1395,11 @@ export class World {
     this.streak[id] = 0;
     this.burst[id] = { n: 0, at: -99 };
     this.nemesis = this.nemesis.map((q, i) => (q === id || i === id ? -1 : q));
+    // What was earned in this seat is there to be spent again, so nobody joins far behind.
+    if (!this.alloys || this.practice) return;
+    this.earn(id, spentOn(this.builds[id]));
+    this.builds[id] = 0;
+    Object.assign(this.players[id], { shield: 0, helm: false, smelt: 0, smeltT: 0, rush: 0, stoke: 0 });
   }
   /** Counts the kill towards runs and bursts, and sees what it earns. */
   private finish(v: Player, by: number, weapon: Cause, head: boolean, pos: V3): Finish {
@@ -1232,6 +1431,8 @@ export class World {
     if (this.nemesis[by] === v.id) this.nemesis[by] = -1;
     const got = this.stats[by].badges;
     for (const q of badges) got[q] = (got[q] ?? 0) + 1;
+    const over = tiersIn(this.builds[v.id]) - tiersIn(this.builds[by]);
+    this.earn(by, ORE.kill + ORE.badge * badges.length + ORE.bounty * Math.max(0, over));
     return { weapon, head, run, badges };
   }
 
@@ -1258,7 +1459,7 @@ export class World {
     if (this.slugs.length > LEAD.maxSlugs) this.slugs.shift();
   }
 
-  /** Returns the health it took. */
+  /** Returns the health and shield it took. */
   private damage(
     v: Player,
     by: number,
@@ -1268,12 +1469,23 @@ export class World {
     dir: V3,
     push: number,
     weapon: Cause = this.players[by].weapon,
+    /** What it would be without the head. */
+    plain = dmg,
   ) {
     if (this.phase !== 'live' || v.safe > 0) return 0;
-    if (this.online?.decides === false) {
-      this.events.push({ t: 'hit', from: by, to: v.id, dmg, head, pos, dir });
-      return 0;
-    }
+    if (head && v.helm) {
+      dmg = plain;
+      head = false;
+      if (this.online?.decides !== false) v.helm = false;
+    } else if (head && this.tier(v, 'glass')) dmg *= ALLOY.glass.brittle;
+    const bite = weapon === 'melee' ? ALLOY.plate.melee : 1,
+      stopped = Math.min(v.shield, dmg * bite),
+      clang = stopped > 0;
+    this.events.push({ t: 'hit', from: by, to: v.id, dmg, head, pos, dir, clang });
+    if (this.online?.decides === false) return 0;
+    v.exposed = ALLOY.glass.shown;
+    v.shield -= stopped;
+    dmg -= stopped / bite;
     const took = Math.min(dmg, v.hp);
     this.stats[v.id].taken += took;
     this.struck[v.id] = { by, at: this.time, dir };
@@ -1281,10 +1493,23 @@ export class World {
     v.emote = 0;
     v.vel.x += dir.x * push * 0.5;
     v.vel.z += dir.z * push * 0.5;
-    this.events.push({ t: 'hit', from: by, to: v.id, dmg, head, pos, dir });
-    if (v.hp > 0) return took;
+    this.feed(this.players[by], took);
+    const dealt = took + stopped / bite;
+    if (v.hp > 0) return dealt;
     this.goDown(v, by, weapon, head, pos, dir, 3 + push);
-    return took;
+    return dealt;
+  }
+
+  /** What a wound is worth to whoever gave it. Shields give nothing. */
+  private feed(k: Player, took: number) {
+    this.earn(k.id, took * ORE.damage);
+    const n = this.tier(k, 'lodestone');
+    if (!k.alive || n < 2) return;
+    if (!k.infiniteLead) k.lead += took * ALLOY.lodestone.lead;
+    if (n < 3) return;
+    const back = Math.min(100 - k.hp, took * ALLOY.lodestone.health);
+    k.hp += back;
+    this.stats[k.id].healed += back;
   }
 
   private goDown(
@@ -1299,6 +1524,15 @@ export class World {
   ) {
     v.hp = 0;
     v.alive = false;
+    v.smelt = v.smeltT = v.shield = v.veil = 0;
+    const k = this.players[by];
+    if (by !== v.id && k.alive) {
+      if (this.tier(k, 'quicksilver') >= 3) k.rush = ALLOY.quicksilver.rushTime;
+      if (this.tier(k, 'furnace') >= 3) {
+        k.heat = 0;
+        k.stoke = ALLOY.furnace.freeTime;
+      }
+    }
     this.stats[v.id].deaths++;
     this.events.push({
       t: 'death',
@@ -1553,9 +1787,10 @@ export class World {
       }
     }
     if (this.online?.decides === false) return !!best || !!this.nearWall(p);
+    const fast = this.tier(p, 'mason') ? ALLOY.mason.dig : 1;
     if (best) {
       if (p.digT <= 0) {
-        p.digT = LEAD.digInterval;
+        p.digT = LEAD.digInterval / fast;
         p.lead += best.value;
         this.stats[p.id].dug += best.value;
         this.slugs.splice(this.slugs.indexOf(best), 1);
@@ -1565,12 +1800,18 @@ export class World {
     }
     const wall = this.nearWall(p);
     if (!wall) return false;
-    const frac = dt / LEAD.wallMineTime;
+    const frac = (dt * fast) / LEAD.wallMineTime;
     const take = Math.min(frac, 1 - wall.mined);
     wall.mined += take;
     // What is gone no longer stops anything, and lead stuck in it sinks with it.
     this.sink(wall);
-    const back = take * LEAD.wallRefund * clamp(wall.hp / LEAD.wallHp, 0, 1);
+    // A mason's wall costs less, so it gives them less, but it is worth more to the other side.
+    const worth = !this.tier(wall.owner, 'mason')
+      ? LEAD.wallRefund
+      : this.teamOf(wall.owner) === p.team
+        ? ALLOY.mason.own
+        : ALLOY.mason.theirs;
+    const back = take * worth * clamp(wall.hp / wall.full, 0, 1);
     p.lead += back;
     this.stats[p.id].dug += back;
     if (p.digT <= 0) {
@@ -1649,26 +1890,28 @@ export class World {
       const clear = !this.players.some(
         q => q.alive && overlaps(box, q.pos.x, q.pos.y, q.pos.z, MOVE.halfWidth + 0.02, q.height),
       );
-      if (down && clear) return { box, yaw, ok: p.lead >= LEAD.wallCost && !p.mantle };
+      if (down && clear) return { box, yaw, ok: p.lead >= this.wallCost(p) && !p.mantle };
     }
     return { box: first!, yaw, ok: false };
   }
 
   private placeWall(p: Player, inp: Input) {
-    const { box, yaw, ok } = this.planWall(p, inp);
+    const { box, yaw, ok } = this.planWall(p, inp),
+      cost = this.wallCost(p);
     if (!ok) {
-      const need = p.lead < LEAD.wallCost ? LEAD.wallCost : 0;
+      const need = p.lead < cost ? cost : 0;
       this.events.push({ t: 'denied', p: p.id, what: 'wall', need });
       return;
     }
     const mine = this.walls.filter(w => w.owner === p.id);
     if (mine.length >= LEAD.wallMax) this.removeWall(mine[0], false);
-    p.lead -= LEAD.wallCost;
-    this.stats[p.id].leadWalls += LEAD.wallCost;
+    p.lead -= cost;
+    this.stats[p.id].leadWalls += cost;
     this.stats[p.id].walls++;
     const id = this.online?.wallId() ?? this.nextId++;
     box.wallId = id;
-    this.walls.push({ id, owner: p.id, box, hp: LEAD.wallHp, yaw, born: this.time, mined: 0 });
+    const full = this.tier(p, 'mason') >= 2 ? ALLOY.mason.hp : LEAD.wallHp;
+    this.walls.push({ id, owner: p.id, box, hp: full, full, yaw, born: this.time, mined: 0 });
     this.boxes.push(box);
     this.events.push({ t: 'wall', p: p.id, id, pos: v3(box.turn!.x, box.min.y, box.turn!.z) });
   }
@@ -1725,8 +1968,9 @@ export class World {
       }
       for (const p of this.players) {
         if (!p.alive) continue;
-        const near = Math.hypot(p.pos.x - q.pos.x, p.pos.z - q.pos.z) < (q.pile >= 0 ? 1.1 : 1.9);
-        if (near && q.pos.y > p.pos.y - 0.6 && q.pos.y < p.pos.y + 2) {
+        const far = Math.hypot(p.pos.x - q.pos.x, p.pos.z - q.pos.z),
+          near = far < (q.pile >= 0 ? 1.1 : 1.9);
+        if ((near && q.pos.y > p.pos.y - 0.6 && q.pos.y < p.pos.y + 2) || this.draws(p, q.pos)) {
           p.lead += q.value;
           this.stats[p.id].picked += q.value;
           if (q.pile >= 0) this.scrapTimers[q.pile] = LEAD.scrapRespawn;
@@ -1736,6 +1980,14 @@ export class World {
       }
       return true;
     });
+  }
+
+  /** Whether lead lying there comes to them by itself. Not through walls. */
+  private draws(p: Player, at: V3) {
+    if (!this.tier(p, 'lodestone')) return false;
+    const c = chestOf(p),
+      d = dist(c, at);
+    return d < ALLOY.lodestone.reach && !raycast(this.boxes, c, norm(sub(at, c)), d - 0.15);
   }
 
   // ---------------------------------------------------------------- movement
@@ -1763,7 +2015,8 @@ export class World {
       p.slideTime += dt;
       if (!p.grounded || hs < MOVE.slideEnd || (!inp.crouch && p.slideTime > MOVE.slideMin)) {
         p.sliding = false;
-        p.slideCd = MOVE.slideCooldown;
+        p.slideCd =
+          MOVE.slideCooldown * (this.tier(p, 'quicksilver') >= 2 ? ALLOY.quicksilver.slideCooldown : 1);
       }
     }
     const wantLow = p.sliding || ((inp.crouch || isLow(p.emote)) && p.grounded);
@@ -1771,18 +2024,19 @@ export class World {
     if (target <= p.height || this.free(p, p.pos.x, p.pos.y, p.pos.z, target)) p.height = target;
     p.crouching = !p.sliding && p.height < MOVE.stand;
 
-    const busy = p.ads || p.healing > 0 || p.digging || !!p.forge || p.crouching;
+    const busy = p.ads || p.healing > 0 || p.digging || !!p.forge || !!p.smelt || p.crouching;
     p.sprinting = inp.sprint && inp.mz > 0.3 && !busy && !p.sliding && p.sinceShot > 0.18 && wishing;
 
     // Sprint is a cap that climbs from running pace, so steering stays instant while speed builds.
     const sprint = Math.min(MOVE.sprint, Math.max(MOVE.run, hs + MOVE.sprintBuild * dt));
+    const pace = this.pace(p);
     const max =
-      this.weight(p) *
+      pace *
       (p.crouching
         ? MOVE.crouchSpeed
         : p.digging
           ? MOVE.digSpeed
-          : p.forge
+          : p.forge || p.smelt
             ? MOVE.forgeSpeed
             : p.ads
               ? MOVE.adsSpeed
@@ -1791,7 +2045,7 @@ export class World {
                 : MOVE.run);
 
     if (p.sliding) {
-      const boost = p.slideTime < 0.12 && hs < MOVE.slideBoost * this.weight(p);
+      const boost = p.slideTime < 0.12 && hs < MOVE.slideBoost * pace;
       // Steering bends a slide without adding speed, and pulling back cuts it short.
       const dx = p.vel.x / (hs || 1),
         dz = p.vel.z / (hs || 1),
@@ -1830,7 +2084,7 @@ export class World {
         p.vel.x *= cap / n;
         p.vel.z *= cap / n;
       }
-    } else if (hs > 0 && hs <= MOVE.sprint + 0.1) {
+    } else if (hs > 0 && hs <= MOVE.sprint * Math.max(1, pace) + 0.1) {
       // Only running speed: a shotgun jump or a slide off a ledge still carries you.
       const k = Math.max(0, 1 - (MOVE.airBrake * dt) / hs);
       p.vel.x *= k;
@@ -1989,7 +2243,10 @@ export class World {
       return false;
     // Arrive fast, leave fast: low cover is a vault, not a stop.
     const speed = Math.max(0, p.vel.x * dx + p.vel.z * dz);
-    const dur = (0.25 + rise * 0.16) * (rise < 1.3 ? 1 - 0.22 * clamp(speed / MOVE.sprint, 0, 1) : 1);
+    const dur =
+      (0.25 + rise * 0.16) *
+      (rise < 1.3 ? 1 - 0.22 * clamp(speed / MOVE.sprint, 0, 1) : 1) *
+      (this.tier(p, 'quicksilver') >= 2 ? ALLOY.quicksilver.climb : 1);
     p.mantle = { t: 0, dur, from: copy(p.pos), to, dir: v3(dx, 0, dz), speed };
     p.sliding = false;
     p.jumpBuf = 0;

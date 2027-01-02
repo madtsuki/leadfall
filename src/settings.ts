@@ -28,6 +28,7 @@ export interface Settings {
   skill: keyof typeof SKILLS;
   fog: 'off' | 'on'; // the fog of war
   nightfall: 'off' | 'on'; // it gets dark as the match goes on
+  alloys: 'off' | 'on'; // kills and objectives buy upgrades
   sensitivity: number;
   aimSensitivity: number;
   invert: boolean;
@@ -76,6 +77,7 @@ export const CHOICES = {
   skill: ['easy', 'normal', 'hard'],
   fog: ['off', 'on'],
   nightfall: ['off', 'on'],
+  alloys: ['off', 'on'],
   quality: ['auto', 'high', 'fast'],
   theme: ['light', 'dark', 'auto'],
   mic: ['hold', 'always'],
@@ -123,6 +125,7 @@ export function load(raw: string | null, calm: boolean): Settings {
     skill: 'normal',
     fog: 'off',
     nightfall: 'off',
+    alloys: 'off',
     sensitivity: 1,
     aimSensitivity: 1,
     invert: false,

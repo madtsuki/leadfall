@@ -17,11 +17,12 @@ import { cardOf, Perf } from './perf';
 import { load, type MatchMode } from './settings';
 import { tier } from './render/surface';
 import { type Arena, type Box, FOUNDRY, isDeep, raycast } from './sim/arena';
-import { DT, HEAT, LEAD, NIGHT, ROUND, type WeaponId, WEAPONS, ZONE } from './sim/config';
+import { DT, HEAT, NIGHT, ROUND, type WeaponId, WEAPONS, ZONE } from './sim/config';
 import { addMatch, loadCareer, newStats } from './sim/stats';
 import { MAPS } from './sim/maps';
 import { generateSteps } from './sim/mapgen';
 import { add, clamp, dirFrom, dist, lerp, norm, sub, type V3, v3 } from './sim/math';
+import { ALLOY } from './sim/alloys';
 import { worn } from './hats';
 import { hatPictures } from './render/hats';
 import type { Client } from './net/client';
@@ -431,7 +432,7 @@ function begin(next: 'range' | MatchMode, arena: Arena = FOUNDRY, players = 2) {
   const w = new World(
     seed,
     next === 'range'
-      ? { rules: 'practice', players, arena }
+      ? { rules: 'practice', players, arena, alloys: saved.alloys === 'on' }
       : { ...matchRules({ ...saved, mode: next }).rules, arena },
   );
   bots = [];
@@ -564,6 +565,8 @@ function freshRound() {
 
 // ------------------------------------------------------------------ events: every one is seen and heard
 
+/** Sparks off a shield. */
+const STEEL = 0xaab2bd;
 /** How each gun looks when fired: body recoil, muzzle flash, tracer width, camera shake. */
 const SHOT_LOOK = {
   pistol: { kick: 13, flash: 0.19, tracer: 0.022, shake: 0.07 },
@@ -586,7 +589,7 @@ const LOW: Partial<Record<WeaponId, number>> = { smg: 8, shotgun: 2, sniper: 1 }
 function running(before: number, events: Ev[], heal: boolean) {
   const me = world.players[0];
   if (me.infiniteLead || !me.alive) return;
-  const cost = WEAPONS[me.weapon].perShot,
+  const cost = world.shotCost(me),
     left = cost ? Math.floor(me.lead / cost) : Infinity,
     low = LOW[me.weapon] ?? 0;
   if (ranDry(me, before, false)) {
@@ -734,6 +737,22 @@ function present(e: Ev) {
         for (let i = 0; i < 14 && clearly; i++) fx.ember(man.joints[8], 0.6);
         if (!quiet) sound.melt(at);
         break;
+      case 'alloy':
+        if (p.alive && clearly && !film) for (let i = 0; i < 16; i++) fx.ember(man.joints[1], 1.2);
+        if (!quiet && (mine || p.alive)) sound.alloy(at, e.tier);
+        if (mine) hud.took(e.alloy, e.tier);
+        break;
+      case 'smelt':
+        if (!quiet) sound.smelt(at);
+        // Hands full: the panel makes way for the fight.
+        if (mine) controls.shop = false;
+        break;
+      case 'refused':
+        if (mine) {
+          sound.denied();
+          hud.refuse(world, e.alloy, e.no);
+        }
+        break;
       case 'dig':
         if (clearly) fx.fly(e.pos, () => men[id].joints[5], 0.045);
         if (!quiet) sound.bead(at, mine);
@@ -762,8 +781,9 @@ function present(e: Ev) {
       break;
     case 'hit':
       men[e.to].hit(e.dir, e.dmg);
-      fx.burst(e.pos, e.dir, colorOf(e.to), e.head ? 12 : 7, 3.4);
+      fx.burst(e.pos, e.dir, e.clang ? STEEL : colorOf(e.to), e.head ? 12 : 7, 3.4);
       if (quiet) break;
+      if (e.clang) sound.clang(e.to ? (e.from ? e.pos : 'ui') : null);
       if (e.from === 0 && e.to) {
         hud.hit(e.head ? 'head' : '', e.dmg);
         sound.hit(e.head, world.players[e.to].hp / 100);
@@ -915,6 +935,7 @@ function unseen(e: Ev) {
   if (e.t === 'zone') {
     if (e.did === 'held') present(e);
   } else if (e.t === 'flag') present(e);
+  else if ((e.t === 'alloy' || e.t === 'refused') && !e.p) present(e);
   else if (e.t === 'phase' || (e.t === 'spawn' && e.p === 0)) {
     endFilm();
     present(e);
@@ -940,7 +961,7 @@ function startFilm() {
   fx.clear();
   rig.snap();
   for (const m of ghosts) m.reset();
-  hud.film(cast[by], keyOf('skip'));
+  hud.film(cast[by], keyOf('skip'), world.builds[by]);
   filmBy = by;
   filmSight = new Sight();
 }
@@ -990,6 +1011,7 @@ function showFilm(dt: number) {
   cast.forEach((p, i) =>
     ghosts[i].setOpacity(
       (p.alive || ghosts[i].dead) && !p.hidden ? (world.dim ? (filmSight.plain[i] ?? 1) : 1) : 0,
+      p === eye ? own(p) : world.glimpse(eye, p),
     ),
   );
   for (const e of events) {
@@ -1012,7 +1034,7 @@ function showFilm(dt: number) {
       sound.impact(e.pos, e.metal);
     } else if (e.t === 'hit') {
       ghosts[e.to].hit(e.dir, e.dmg);
-      if (clearly(e.to)) fx.burst(e.pos, e.dir, colorOf(e.to), e.head ? 12 : 7, 3.4);
+      if (clearly(e.to)) fx.burst(e.pos, e.dir, e.clang ? STEEL : colorOf(e.to), e.head ? 12 : 7, 3.4);
       if (e.from === filmBy) sound.hit(e.head, cast[e.to].hp / 100);
     } else if (e.t === 'death') {
       ghosts[e.p].die(vec(e.pos), vec(e.dir), e.force, DT);
@@ -1036,7 +1058,7 @@ function showFilm(dt: number) {
     }
   }
   rig.follow(eye, vec(eye.pos), eye.yaw, eye.pitch, world.boxes, dt);
-  if (eye.alive) ghosts[filmBy].setOpacity(rig.clearance);
+  if (eye.alive) ghosts[filmBy].setOpacity(rig.clearance, own(eye));
   if (f.done) endFilm();
   return eye;
 }
@@ -1047,9 +1069,14 @@ function footstep(id: number, pos: V3, speed: number) {
   if (speed > 6.5 && shows(id))
     fx.puff({ x: pos.x, y: pos.y + 0.05, z: pos.z }, { x: 0, y: 0.25, z: 0 }, 0.035, 0.5);
   if (mode === 'menu') return;
-  const crouched = world.players[id].crouching;
-  if (!crouched || id === 0) sound.step(id === 0 ? null : pos, crouched ? speed * 0.4 : speed, stepSide);
+  const p = world.players[id],
+    soft = p.crouching || world.quiet(p);
+  if (!soft || id === 0)
+    sound.step(id === 0 ? null : pos, soft ? speed * 0.4 : speed, stepSide, world.noise(p));
 }
+
+/** How plainly somebody made of glass shows to themself and their friends: enough to tell that it works. */
+const own = (p: Player) => 1 - 0.62 * p.veil;
 
 // ------------------------------------------------------------------ frame
 
@@ -1156,6 +1183,9 @@ let fallBack = false;
 
 function tick(real: number) {
   const t0 = performance.now();
+  controls.trades = world.alloys && mode !== 'menu' && !ended && world.phase !== 'matchOver';
+  controls.smelt = world.players[0].smelt;
+  if (!controls.trades) controls.shop = false;
   controls.poll(real, aimedAt >= 0);
   // Online the match goes on whatever you have open.
   const dt = paused && !net ? 0 : real;
@@ -1220,6 +1250,8 @@ function tick(real: number) {
     if (p.hidden) return void (vanished[i] = true);
     if ((man.dead && p.alive) || vanished[i]) man.reset();
     vanished[i] = false;
+    man.dress(world.builds[i]);
+    ghosts[i]?.dress(world.builds[i]);
     if (man.dead) man.updateRagdoll(world.boxes, dt);
     // The local body turns with the mouse at display rate, not at tick rate.
     else
@@ -1243,7 +1275,7 @@ function tick(real: number) {
     men[0].setOpacity(1);
   } else if (me.alive) {
     rig.follow(me, shown[0], controls.yaw, controls.pitch, world.boxes, dt);
-    men[0].setOpacity(rig.clearance * (me.safe > 0 ? 0.55 : 1));
+    men[0].setOpacity(rig.clearance * (me.safe > 0 ? 0.55 : 1), own(me));
   } else {
     // Watch your own fall, then somebody who is still in it.
     deadFor += dt;
@@ -1271,6 +1303,7 @@ function tick(real: number) {
     men[0].setOpacity(1);
   }
   peer(dt);
+  const looker = !me.alive && watched >= 0 ? world.players[watched] : me;
   world.players.forEach(
     (p, i) =>
       i &&
@@ -1278,6 +1311,7 @@ function tick(real: number) {
         p.hidden
           ? 0
           : (p.alive && p.safe > 0 ? 0.55 : 1) * (world.dim && mode !== 'menu' ? (mySight.plain[i] ?? 1) : 1),
+        !p.alive ? 1 : mode === 'menu' || p.team === looker.team ? own(p) : world.glimpse(looker, p),
       ),
   );
   const reel = film,
@@ -1296,8 +1330,8 @@ function tick(real: number) {
     ? ''
     : plan.ok
       ? fill(S.wallPlan, { key: keyOf('aim') })
-      : me.lead < LEAD.wallCost
-        ? fill(S.wallLead, { n: LEAD.wallCost })
+      : me.lead < world.wallCost(me)
+        ? fill(S.wallLead, { n: world.wallCost(me) })
         : S.wallNoRoom;
 
   stage.update(
@@ -1362,6 +1396,7 @@ function tick(real: number) {
   const facing = me.alive ? controls.yaw : Math.atan2(-project.x, -project.z);
   if (mode !== 'menu') hud.update(world, facing, blocked, focal, rig.scoped, dt);
   if (mode !== 'menu') {
+    hud.trade(world, controls.shop, controls.pad ? controls.mark : -1);
     hud.tags(world, film ? [] : tagged(cam));
     hud.spots(film || world.phase !== 'live' ? [] : world.zone ? spots(cam) : flagSpots(cam));
     hud.emotes(me.alive && !film ? controls.emoting() : null);
@@ -1551,6 +1586,14 @@ function ambient(i: number, dt: number) {
     if (Math.random() < 0.5) fx.ember(man.joints[2], 0.5);
   }
   if (p.forge) fx.ember(man.joints[5], 0.8);
+  if (world.alloys) {
+    if (p.smelt) fx.ember(man.joints[1], 0.5 + p.smeltT / ALLOY.time);
+    if (p.stoke > 0) fx.ember(man.muzzle, 0.7);
+    if (p.rush > 0) for (const k of [11, 14]) fx.glint(man.joints[k], 0xe4eaf0);
+    // Even nearly gone, glass catches the light now and then.
+    if (p.veil > 0.5 && Math.random() < 0.05)
+      fx.glint(man.joints[Math.random() < 0.5 ? 1 : 2], 0xa9e6ee, 0.1);
+  }
   if (p.sliding)
     fx.puff(
       { x: p.pos.x, y: p.pos.y + 0.05, z: p.pos.z },
@@ -1579,9 +1622,9 @@ function loops(me: World['players'][0]) {
       .filter(p => p.alive && !p.hidden && busy(p))
       .sort((a, b) => dist(a.pos, me.pos) - dist(b.pos, me.pos))[0];
   const healer = nearest(p => p.healing > 0.2),
-    smith = nearest(p => !!p.forge);
+    smith = nearest(p => !!p.forge || p.smelt > 0);
   const heal = me.alive && me.healing > 0.2 ? 1 : 0,
-    forge = me.alive && me.forge ? 1 : 0;
+    forge = me.alive && (me.forge || me.smelt) ? 1 : 0;
   sound.setLoop('slide', on && me.sliding ? 0.09 : 0, 500 + v * 80);
   sound.setLoop('wind', on ? 0.012 + clamp((v - 7) / 9, 0, 1) * 0.07 : 0.008, 320 + v * 42);
   sound.setLoop('sizzle', on ? heal * 0.075 + forge * 0.03 : 0);

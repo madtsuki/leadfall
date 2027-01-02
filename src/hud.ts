@@ -4,6 +4,8 @@ import type { Finish, FlagDid } from './sim/world';
 import type { Action } from './binds';
 import { isDeep } from './sim/arena';
 import { LEAD, type WeaponId, WEAPONS, WEAPON_ORDER } from './sim/config';
+import { type Alloy, ALLOY, ALLOYS, type Refusal } from './sim/alloys';
+import { alloyIcon, buildIcons, canBuy, oreIcon, Shop } from './alloysUi';
 import { emoteWheel } from './emotesUi';
 import { EMOTES } from './sim/emotes';
 import { Cues } from './cues';
@@ -61,6 +63,13 @@ export class Hud {
   private cast: Cast[] = [];
   private bannerT = 0;
   private gap = 8;
+  readonly shop = new Shop();
+  private hadOre = 0;
+  private oreGot = 0;
+  private oreT = 0;
+  private ready = false;
+  private readyT = 0;
+  private kit = -1;
 
   constructor(private root: HTMLElement) {
     const pips = (c: string) => `<div class="pips ${c}"></div>`;
@@ -79,19 +88,22 @@ export class Hud {
       <div class="grab">${S.clickToAim}</div>
       <div class="banner" role="status"><b></b><span></span></div>
       <div class="lack" role="status"><b></b><span></span><i></i></div>
-      <div class="prompt"><b></b><span></span></div>
+      <div class="prompt"><b></b><span></span><i></i></div>
       <div class="voices" aria-hidden="true"></div>
       <div class="lesson" hidden><small></small><b></b><p></p><div><i></i></div><p class="pass"></p></div>
       <div class="vitals">
+        <div class="orerow" aria-label="${S.ore}" hidden><kbd></kbd>${oreIcon}<b>0</b><span class="oregain"></span><div class="kit"></div></div>
         <div class="leadrow" aria-label="${S.lead}">
           <svg viewBox="0 0 38 26" aria-hidden="true"><path class="mold" d="M2 24 8.700 6h20.600L36 24z"/><g><path d="M1 25 8 5h22l7 20z" fill="#59616e"/><path d="M8 5h22l-3 6H11z" fill="#8b94a2"/></g></svg>
           <span class="leadnum">0</span><span class="gain"></span>
         </div>
+        <div class="shield" aria-label="${S.shield}" hidden><i></i></div>
         <div class="hp" aria-label="${S.health}"><i class="ghost"></i><i class="fill"></i><b></b></div>
       </div>
-      <div class="film"><p><b></b><span></span></p><p><kbd></kbd><em>${S.replaySkip}</em></p></div>
+      <div class="film"><p><b></b><span></span><span class="kit"></span></p><p class="buy"><kbd></kbd><em>${S.alloysOut}</em></p><p><kbd></kbd><em>${S.replaySkip}</em></p></div>
       <div class="slots">${WEAPON_ORDER.map(() => `<div class="slot"><b></b><span></span><em></em><i></i></div>`).join('')}</div>
       ${emoteWheel()}`;
+    root.append(this.shop.root);
     for (const q of [
       'vig',
       'scope',
@@ -114,6 +126,9 @@ export class Hud {
       'grab',
       'banner',
       'prompt',
+      'orerow',
+      'oregain',
+      'shield',
       'lack',
       'leadrow',
       'emotes',
@@ -136,6 +151,7 @@ export class Hud {
     this.keyName = name;
     WEAPON_ORDER.forEach((w, i) => ($(this.slots[i], 'em').textContent = name(w)));
     $(this.root, '.pass').textContent = fill(S.lessonSkip, { key: name('skip') });
+    for (const q of ['.orerow kbd', '.film .buy kbd']) $(this.root, q).textContent = name('alloys');
   }
 
   reset() {
@@ -143,6 +159,9 @@ export class Hud {
     this.vig = this.bannerT = this.gainT = this.lackT = 0;
     this.hpGhost = 100;
     this.markAge = this.dmgAge = 9;
+    this.hadOre = this.oreGot = this.oreT = this.readyT = 0;
+    this.ready = false;
+    this.kit = -1;
     this.el.feed.replaceChildren();
     this.el.earned.replaceChildren();
   }
@@ -159,6 +178,7 @@ export class Hud {
       teams = w.rules === 'rounds' && cast.length > 2 && !last,
       many = teams && w.teams > 2;
     this.cast = cast;
+    e.orerow.hidden = !w.alloys;
     // Underground there is no sky behind the score.
     this.root.classList.toggle('deep', isDeep(w.arena));
     e.score.hidden = w.rules !== 'rounds' || many || last;
@@ -189,9 +209,14 @@ export class Hud {
         many ? `<div class="pips">${'<i></i>'.repeat(w.winsNeeded)}</div>` : ''
       }</div>`;
     }).join('');
-    e.board.innerHTML = '<li><i></i><span></span><b></b></li>'.repeat(Math.min(BOARD, cast.length));
+    e.board.innerHTML = '<li><i></i><span></span><em class="kit"></em><b></b></li>'.repeat(
+      Math.min(BOARD, cast.length),
+    );
     e.tags.innerHTML = cast
-      .map(c => `<div style="--c:${c.color}"><span>${c.name}</span><i></i></div>`)
+      .map(
+        c =>
+          `<div style="--c:${c.color}"><span>${c.name}</span><em class="kit" data-b="0"></em><i></i></div>`,
+      )
       .join('');
   }
   kill(by: number, of: number, how: Finish) {
@@ -245,6 +270,59 @@ export class Hud {
       setTimeout(() => d.remove(), at - now + 2600);
     });
   }
+  /** An alloy of your own, among the badges. */
+  took(a: Alloy, tier: number) {
+    const d = document.createElement('div');
+    d.className = 'forged';
+    d.innerHTML = `${alloyIcon(a)}<span>${fill(S.alloyGot, { name: S.alloys[a].name, n: 'I'.repeat(tier) })}</span>`;
+    this.el.earned.append(d);
+    while (this.el.earned.children.length > 4) this.el.earned.firstChild!.remove();
+    setTimeout(() => d.remove(), 2600);
+    if (this.shop.open) this.shop.took(a);
+  }
+  refuse(w: World, a: Alloy, no: Refusal) {
+    if (this.shop.open) return this.shop.refuse(a, calm);
+    const need = w.offer(0, a).cost,
+      have = Math.floor(w.ore[0]);
+    this.lack(S.alloys[a].name, fill(S.alloyNo[no], { have, need }), no === 'ore' ? have / need : 1);
+  }
+  /** The alloys panel, open or not. `mark` is the one a controller is on. */
+  trade(w: World, open: boolean, mark: number) {
+    this.shop.show(w, open, this.keyName('alloys'), mark);
+    this.root.classList.toggle('trading', this.shop.open);
+    const note = this.shop.root.querySelector('header em')!;
+    if (note.getAttribute('data-pad') !== String(mark >= 0)) {
+      note.setAttribute('data-pad', String(mark >= 0));
+      note.lastChild!.textContent = mark >= 0 ? S.alloyPad : S.alloysClose;
+    }
+  }
+  /** What you have to spend, what just came in, and what you wear. */
+  private purse(w: World, dt: number) {
+    const e = this.el,
+      ore = Math.floor(w.ore[0]),
+      more = ore - this.hadOre;
+    if (more > 0 && !w.practice) {
+      this.oreGot = this.oreT > 0 ? this.oreGot + more : more;
+      this.oreT = 1.8;
+    }
+    this.hadOre = ore;
+    this.oreT -= dt;
+    const [, , n, gain, kit] = e.orerow.children as unknown as HTMLElement[],
+      says = w.practice ? S.free : String(ore);
+    if (n.textContent !== says) n.textContent = says;
+    gain.textContent = `+${this.oreGot}`;
+    gain.style.opacity = String(clamp(this.oreT * 2.5, 0, 1));
+    const ready = canBuy(w);
+    if (ready && !this.ready) this.readyT = 5;
+    this.ready = ready;
+    this.readyT -= dt;
+    e.orerow.classList.toggle('ready', ready);
+    this.root.querySelector<HTMLElement>('.film .buy')!.hidden = !ready || this.shop.open;
+    if (w.builds[0] !== this.kit) {
+      this.kit = w.builds[0];
+      kit.innerHTML = buildIcons(this.kit);
+    }
+  }
   /** Shown while the browser hasn't handed over the mouse. */
   grab(on: boolean) {
     this.el.grab.classList.toggle('show', on);
@@ -257,7 +335,12 @@ export class Hud {
       kids[i].style.opacity = t ? '1' : '0';
       if (!t) continue;
       kids[i].style.transform = `translate(${t.x.toFixed(1)}px, ${t.y.toFixed(1)}px) translate(-50%, -100%)`;
-      (kids[i].children[1] as HTMLElement).style.transform = `scaleX(${w.players[i].hp / 100})`;
+      (kids[i].children[2] as HTMLElement).style.transform = `scaleX(${w.players[i].hp / 100})`;
+      const kit = kids[i].children[1] as HTMLElement,
+        b = String(w.builds[i] ?? 0);
+      if (kit.dataset.b === b) continue;
+      kit.dataset.b = b;
+      kit.innerHTML = buildIcons(+b);
     }
   }
   private standings(w: World) {
@@ -270,14 +353,15 @@ export class Hud {
     if (!top.includes(0)) top[top.length - 1] = 0;
     const rows = this.el.board.children;
     top.forEach((id, k) => {
-      const [dot, name, n] = rows[k].children as unknown as HTMLElement[];
+      const [dot, name, kit, n] = rows[k].children as unknown as HTMLElement[];
       const out = rounds && !w.players[id].alive,
-        key = `${id}:${won[id]}:${out}`;
+        key = `${id}:${won[id]}:${out}:${w.builds[id]}`;
       if ((rows[k] as HTMLElement).dataset.k === key) return;
       (rows[k] as HTMLElement).dataset.k = key;
       rows[k].className = `${id ? '' : 'you'} ${out ? 'out' : ''}`;
       dot.style.background = this.cast[id].color;
       name.textContent = this.cast[id].name;
+      kit.innerHTML = w.alloys ? buildIcons(w.builds[id], 2) : '';
       n.textContent = String(won[id]);
     });
     const line = rounds ? fill(S.standing, { n: w.players.filter(p => p.alive).length }) : clock(w.timeLeft);
@@ -417,13 +501,14 @@ export class Hud {
   }
 
   /** Bars across the top and bottom say this is a replay, and whose eyes it is through. */
-  film(by: Cast | null, key = '') {
+  film(by: Cast | null, key = '', build = 0) {
     this.root.classList.toggle('filming', !!by);
     if (!by) return;
     const [b, note] = this.root.querySelectorAll<HTMLElement>('.film b, .film span');
     b.textContent = S.replay;
     note.textContent = fill(S.replayBy, { name: by.name });
-    const [cap, says] = this.root.querySelectorAll<HTMLElement>('.film kbd, .film em');
+    $(this.root, '.film .kit').innerHTML = buildIcons(build);
+    const [cap, says] = this.root.querySelectorAll<HTMLElement>('.film p:last-child > *');
     cap.textContent = key;
     cap.hidden = says.hidden = !key;
     this.cues.clear();
@@ -522,6 +607,14 @@ export class Hud {
     e.fill.style.transform = `scaleX(${hp / 100})`;
     e.ghost.style.transform = `scaleX(${this.hpGhost / 100})`;
     e.hpn.textContent = String(Math.ceil(hp));
+    const most = w.shieldOf(me);
+    e.shield.hidden = !most;
+    if (most) {
+      e.shield.style.width = `${most}%`;
+      (e.shield.firstChild as HTMLElement).style.transform = `scaleX(${clamp(me.shield / most, 0, 1)})`;
+      if (me.shield > 0.5) e.hpn.textContent += ` + ${Math.ceil(me.shield)}`;
+    }
+    if (w.alloys) this.purse(w, dt);
 
     WEAPON_ORDER.forEach((id, i) => {
       const s = this.slots[i],
@@ -530,13 +623,14 @@ export class Hud {
         making = me.forge?.weapon === id;
       s.classList.toggle('on', making || (own && me.weapon === id && !me.forge));
       s.classList.toggle('no', !own && !making && me.lead < g.forge);
-      const empty = own && me.lead < g.perShot;
+      const cost = w.shotCost(me, id),
+        empty = own && me.lead < cost;
       s.classList.toggle('empty', empty);
       s.children[1].textContent = own
         ? empty
           ? S.emptyGun
-          : g.perShot
-            ? fill(S.ammo, { n: g.perShot })
+          : cost
+            ? fill(S.ammo, { n: cost })
             : S.free
         : fill(S.forge, { n: g.forge });
       (s.children[3] as HTMLElement).style.transform = `scaleX(${making ? me.forge!.t / LEAD.forgeTime : 0})`;
@@ -563,11 +657,11 @@ export class Hud {
       me.alive || this.root.classList.contains('filming') ? clamp((scoped - 0.7) / 0.25, 0, 1) : 0;
     e.scope.style.opacity = String(inScope);
     e.scope.parentElement!.classList.toggle('scoped', inScope > 0.5);
-    e.cross.classList.toggle('empty', me.lead < WEAPONS[me.weapon].perShot);
+    e.cross.classList.toggle('empty', me.lead < w.shotCost(me));
     e.cross.style.opacity =
       !me.alive || inScope > 0
         ? '0'
-        : me.sprinting || me.healing || me.forge || me.mantle || me.emote
+        : me.sprinting || me.healing || me.forge || me.smelt || me.mantle || me.emote
           ? '0.25'
           : '1';
     e.blocked.style.opacity = blockedAt ? '1' : '0';
@@ -597,14 +691,27 @@ export class Hud {
     this.bannerT -= dt;
     e.banner.style.opacity = String(clamp(this.bannerT * 4, 0, 1));
 
-    const dig = me.alive && !me.forge && !me.digging && w.phase !== 'countdown' && w.canDig(me);
-    const heal = me.alive && !me.healing && me.hp < 60 && me.lead >= 10;
-    e.prompt.classList.toggle('show', dig || heal || !!me.forge || !!this.plan);
+    const dig = me.alive && !me.forge && !me.smelt && !me.digging && w.phase !== 'countdown' && w.canDig(me);
+    const heal = me.alive && !me.healing && !me.smelt && me.hp < 60 && me.lead >= 10,
+      cover =
+        me.alive && !me.healing && !me.smelt && most > 0 && me.hp >= 100 && me.shield < 1 && me.lead >= 20,
+      spend =
+        w.alloys && this.ready && !this.shop.open && w.phase !== 'over' && (w.instant(me) || this.readyT > 0);
+    e.prompt.classList.toggle(
+      'show',
+      dig || heal || cover || spend || !!me.forge || me.smelt > 0 || !!this.plan,
+    );
+    (e.prompt.children[2] as HTMLElement).style.transform =
+      `scaleX(${me.smelt ? clamp(me.smeltT / ALLOY.time, 0, 1) : 0})`;
     if (this.plan) this.prompt('', this.plan);
     else if (me.forge)
       this.prompt(this.keyName(me.forge.weapon), fill(S.forging, { weapon: WEAPONS[me.forge.weapon].name }));
+    else if (me.smelt)
+      this.prompt(this.keyName('alloys'), fill(S.alloyMaking, { name: S.alloys[ALLOYS[me.smelt - 1]].name }));
     else if (heal) this.prompt(this.keyName('heal'), S.healHint);
+    else if (spend) this.prompt(this.keyName('alloys'), S.alloyReady);
     else if (dig) this.prompt(this.keyName('dig'), S.dig);
+    else if (cover) this.prompt(this.keyName('heal'), S.shieldHint);
   }
   private prompt(key: string, text: string) {
     const [k, t] = this.el.prompt.children;
