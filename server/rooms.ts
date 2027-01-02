@@ -32,6 +32,7 @@ import { decent, mild } from './names';
 import type { FromPit } from './pit';
 import type { Pool, Ring } from './pool';
 import { Tally } from './tally';
+import { count, timed, took } from './telemetry';
 
 /** One player's connection, whatever it is made of. */
 export interface Conn {
@@ -124,6 +125,8 @@ interface Playing {
   id: number;
   ring: Ring;
   over: boolean;
+  /** When it began, by the rooms' clock. */
+  at: number;
   seats: number;
   where: Whereabouts;
 }
@@ -148,6 +151,10 @@ class Room {
     readonly place: string,
   ) {}
 
+  /** What kind of match this is, for counting them. */
+  private get facts() {
+    return { mode: this.options.mode, public: this.open };
+  }
   get size() {
     return matchRules(this.options).players;
   }
@@ -234,6 +241,7 @@ class Room {
   async begin(now: number) {
     if (this.phase === 'building' || this.phase === 'playing') return;
     const stop = (what: 'restarting' | 'busy') => {
+      count('match.refused', { ...this.facts, why: what });
       this.tellAll({ t: 'problem', what });
       if (this.open) this.nextAt = now + 5000;
     };
@@ -271,13 +279,14 @@ class Room {
         grid: plan?.grid ?? null,
         where: where.data,
       });
-      this.match = { id, ring, over: false, seats: players, where };
+      this.match = { id, ring, over: false, at: this.all.clock(), seats: players, where };
       this.endAt = 0;
       this.ended = null;
       this.phase = 'playing';
       this.seatless();
       for (const m of this.members) if (m.conn) this.seat(m, now, true);
       this.tellSeats();
+      count('match.started', this.facts);
       this.all.log.debug('match started', { match: id, mode: this.options.mode, players, seed });
     } catch (error) {
       this.all.log.error('match not started', { mode: this.options.mode, players, seed, error });
@@ -322,11 +331,14 @@ class Room {
   /** Something about this room's match, from wherever it is played. */
   hear(m: Exclude<FromPit, { t: 'snaps' | 'load' }>, now: number) {
     if (m.t === 'broke') {
+      count('match.broke', this.facts);
       this.all.log.error('match broke', { match: m.id, error: m.error });
       return this.broke(now);
     }
     if (m.t === 'end') {
       this.match!.over = true;
+      count('match.ended', this.facts);
+      took('match.length', now - this.match!.at, this.facts);
       this.endAt = now + 1500;
       this.ended = { winner: m.winner, stats: m.stats, at: now };
       for (const q of this.members) this.tellEnd(q, now);
@@ -494,7 +506,7 @@ export class Rooms {
   async build(place: string, seed: number, players: number, teams: number) {
     this.builds.add(place);
     try {
-      return await this.makeMap(seed, players, teams);
+      return await timed('build map', { players, teams, seed }, () => this.makeMap(seed, players, teams));
     } finally {
       this.builds.drop(place);
     }

@@ -9,6 +9,7 @@ import { files } from '../server/files';
 import { meter, placeOf, readReport } from '../server/guard';
 import { makeLog } from '../server/log';
 import { Tally } from '../server/tally';
+import { asPartOf, timed } from '../server/telemetry';
 
 describe('settings', () => {
   test('left out or empty, each has a default', () => {
@@ -42,6 +43,23 @@ describe('settings', () => {
     expect(readConfig(host).drainSeconds).toBe(117);
     expect(readConfig({ ...host, DRAIN_SECONDS: '0' }).drainSeconds).toBe(0);
   });
+  test('Sentry is off without a DSN, and is told which version and place this is', () => {
+    expect(readConfig({ SENTRY_TRACES: '0.5' }).sentry).toBe(null);
+    const SENTRY_DSN = 'https://key@o1.ingest.sentry.io/2';
+    expect(readConfig({ SENTRY_DSN }).sentry).toEqual({
+      dsn: SENTRY_DSN,
+      environment: 'production',
+      release: '',
+      traces: 1,
+      profiles: 1,
+    });
+    const host = { RAILWAY_ENVIRONMENT_NAME: 'staging', RAILWAY_GIT_COMMIT_SHA: 'abc' };
+    expect(readConfig({ SENTRY_DSN, SENTRY_PROFILES: '0', ...host }).sentry).toMatchObject({
+      environment: 'staging',
+      release: 'abc',
+      profiles: 0,
+    });
+  });
   test('that make no sense are all named at once', () => {
     const bad = {
       PORT: '99999',
@@ -51,6 +69,8 @@ describe('settings', () => {
       LOG_LEVEL: 'loud',
       ALLOWED_ORIGINS: 'example.com',
       UDP_IP: 'my-host',
+      SENTRY_DSN: 'sentry.io/2',
+      SENTRY_TRACES: '2',
     };
     let e: unknown;
     try {
@@ -76,6 +96,15 @@ test('the log is a line of JSON for each event, from the level asked for', () =>
   expect(said).toMatchObject({ level: 'error', message: 'crash', match: 3 });
   expect(said.error).toContain('Error: a\nb');
   expect(Date.parse(said.time)).not.toBeNaN();
+});
+
+test('with Sentry off, what is timed is still done, once, whatever a page sends along', async () => {
+  let done = 0;
+  for (const from of [undefined, null, 'x', { baggage: 5 }, { 'sentry-trace': 'nonsense' }])
+    asPartOf(from, 'job', () => done++);
+  expect(done).toBe(5);
+  expect(await timed('job', {}, async () => 7)).toBe(7);
+  await expect(timed('job', {}, () => Promise.reject(new Error('no')))).rejects.toThrow('no');
 });
 
 test('a tally forgets what is back at none', () => {
@@ -144,6 +173,7 @@ describe('the game files', () => {
     const page = await fetch(`${url}/`);
     expect(page.headers.get('cache-control')).toBe('no-cache');
     expect(page.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(page.headers.get('document-policy')).toBe('js-profiling');
     expect(page.headers.get('content-security-policy')).toContain("default-src 'self'");
     expect(await page.text()).toContain('match-server');
     const again = await fetch(`${url}/`, { headers: { 'if-none-match': page.headers.get('etag')! } });

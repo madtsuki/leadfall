@@ -79,6 +79,19 @@ export class Perf {
     return f.length ? f[f.length >> 1] : 16.7;
   }
 
+  /** How the last few seconds went, in milliseconds. */
+  get lately() {
+    const f = [...this.frames].filter(Boolean).sort((a, b) => a - b),
+      mean = (l: number[]) => (l.length ? l.reduce((a, b) => a + b, 0) / l.length : undefined);
+    return {
+      frame: mean(f),
+      worst: mean(f.slice(-Math.max(1, Math.round(f.length / 100)))),
+      cpu: this.cpuMs,
+      gpu: this.gpu < 0 ? undefined : this.gpu,
+      input: this.delay || undefined,
+    };
+  }
+
   beginGpu() {
     if (!this.ext || !(this.on || this.watch) || this.live || this.waiting.length > 4) return;
     this.live = this.gl.createQuery();

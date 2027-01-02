@@ -1,3 +1,4 @@
+import { drawnBy, finished, playing, running as tellRunning, timing } from './telemetry';
 import * as THREE from 'three';
 import { Bot, dealStyles, SKILLS } from './ai/bot';
 import { Sound } from './audio';
@@ -99,6 +100,7 @@ const menus = new Menus(overlay, saved, {
     },
   },
   career: () => loadCareer(read('leadfall-stats')),
+  state: () => gameState(),
   hats: (list, size) => hatPictures(renderer, list, saved.hatColor, size, saved.hatWay),
   dress: () => dress(),
   sound: () => {
@@ -141,6 +143,7 @@ const stage = new Stage(),
   hud = new Hud(document.querySelector('#hud')!),
   controls = new Controls(canvas),
   perf = new Perf(document.body, renderer);
+drawnBy(perf.card, perf.software);
 stage.scene.add(fx.group);
 let men: Stickman[] = [];
 
@@ -319,7 +322,8 @@ async function play() {
       return begin(next, MAPS[made], players);
     }
     if (!seen) {
-      const arena = await build(saved, k => menus.building(k * 0.85));
+      const t = timing('build map', { players, mode: next }),
+        arena = await build(saved, k => menus.building(k * 0.85)).finally(t.done);
       fresh = { key: lobbyKey(saved), arena: arena!, played: false };
       menus.building(1);
       await breathe();
@@ -457,6 +461,8 @@ function enter(next: Mode, w: World, seats: Seated[]) {
   banked = next === 'menu' || next === 'range';
   mode = next;
   world = w;
+  ranFor = 0;
+  playing({ mode: next, map: placeName(), online: !!net });
   stage.setArena(world.arena);
   for (const m of men) m.dispose();
   men = world.players.map((_, i) => {
@@ -1088,6 +1094,40 @@ function frame(now: number) {
   tick(Math.min(0.1, gap / 1000));
   perf.frame(gap, simMs, drawMs);
   tuneQuality(gap);
+  // Time spent hidden or in a menu says nothing about how the match runs.
+  if (mode === 'menu' || paused || ended || gap > 1000) return;
+  if ((ranFor += gap) < TELL) return;
+  ranFor = 0;
+  tellRunning(
+    { ...perf.lately, ping: net?.net.ping },
+    { mode, online: !!net, quality: saved.quality, software },
+  );
+}
+/** Milliseconds of play between one word on how it runs and the next. */
+const TELL = 30_000;
+let ranFor = 0;
+const placeName = () => Object.entries(MAPS).find(([, a]) => a === world.arena)?.[0] ?? 'generated';
+/** What is on and how it runs, to go with feedback. */
+function gameState() {
+  const round = (n?: number) => Math.round((n ?? 0) * 10) / 10,
+    { frame, worst, cpu, gpu } = perf.lately;
+  return {
+    mode,
+    map: placeName(),
+    online: !!net || !!online.room,
+    round: world.round,
+    quality: saved.quality,
+    sharpness: round(sharp),
+    theme: saved.theme,
+    controller: controls.pad,
+    card: perf.card,
+    frameMs: round(frame),
+    worstFrameMs: round(worst),
+    cpuMs: round(cpu),
+    window: `${innerWidth} x ${innerHeight}`,
+    ...(gpu !== undefined && { gpuMs: round(gpu) }),
+    ...(net && { pingMs: Math.round(net.net.ping) }),
+  };
 }
 
 // ---- the fog of war: who you can make out, and from where
@@ -1676,6 +1716,7 @@ function finish(winner: number) {
   if (document.pointerLockElement) document.exitPointerLock();
   const won = winner === 0;
   bank(won);
+  finished({ mode, won, online: !!net });
   if (mode === 'ffa') {
     sound.sting(won, true);
     const r = report(won ? S.matchWon : fill(S.won, { name: cast[winner].name }), '');
@@ -1880,10 +1921,19 @@ function endOnline() {
 /** Connects if need be, then asks for something. */
 function go(ask: () => void) {
   menus.connecting();
-  const { hat, hatColor, hatWay } = saved;
-  online
-    .open(saved.name, { hat: worn(hat, new Date()), hatColor, hatWay })
-    .then(ask, () => menus.online('', 'unreachable'));
+  const { hat, hatColor, hatWay } = saved,
+    t = timing('connect');
+  online.trace = t.trace;
+  online.open(saved.name, { hat: worn(hat, new Date()), hatColor, hatWay }).then(
+    () => {
+      t.done();
+      ask();
+    },
+    () => {
+      t.done(false);
+      menus.online('', 'unreachable');
+    },
+  );
 }
 function goHome() {
   online.close();

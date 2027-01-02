@@ -10,6 +10,8 @@ import { FOG, NIGHT } from './sim/config';
 import { CHOICES, load, RANGES, type Settings } from './settings';
 import type { Hat } from './hats';
 import { hatsUi } from './hatsUi';
+import { feedbackUi } from './feedbackUi';
+import { telling } from './telemetry';
 import {
   breaks,
   cleanCode,
@@ -54,6 +56,8 @@ interface Hooks {
   leave: () => void;
   sound: () => void;
   career: () => Career;
+  /** How the game is running and what is on, to go with feedback. */
+  state: () => Record<string, string | number | boolean>;
   voice: {
     state: () => MicState;
     /** Real people in the match or the room besides you, or null outside both. */
@@ -304,6 +308,16 @@ export class Menus {
     name();
     document.addEventListener('fullscreenchange', name);
     document.body.append(b);
+    if (!telling) return;
+    const write = el(
+      `<button class="btn write" type="button" aria-label="${S.feedback}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11h-9l-4 4v-4H4z"/></svg><span>${S.feedback}</span></button>`,
+    );
+    write.classList.toggle('alone', b.hidden);
+    write.addEventListener('click', () => {
+      this.on.sound();
+      this.openFeedback();
+    });
+    document.body.append(write);
   }
   /** Only a finger to play with: nothing here can start a match. */
   private get fingers() {
@@ -880,6 +894,20 @@ export class Menus {
       if (id === 'sound') return this.voicePage();
       return id === 'keys' ? bindsUi(this.saved, this.on.save) : this.page(id);
     });
+  }
+
+  private openFeedback() {
+    const done = (t: string) => (this.sheet!.querySelector('.done')!.textContent = t);
+    this.openSheet(S.feedbackTitle, [], 'feedback', () =>
+      feedbackUi({
+        sound: this.on.sound,
+        state: this.on.state,
+        sent: yes => done(yes ? S.done : S.cancel),
+      }),
+    );
+    this.sheet!.querySelector('.sheet')!.classList.add('small');
+    done(S.cancel);
+    this.sheet!.querySelector('textarea')!.focus();
   }
 
   private openSheet(title: string, tabs: string[][], first: string, build: (id: string) => HTMLElement) {

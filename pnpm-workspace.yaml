@@ -1,2 +1,5 @@
 packages:
   - .
+allowBuilds:
+  # comes with built binaries; its install script only builds from source when none fits
+  '@sentry/node-cpu-profiler': false
