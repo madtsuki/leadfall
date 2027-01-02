@@ -7,7 +7,7 @@ import { Rooms, split } from '../server/rooms';
 import { type Game, gameOf, GAMES } from '../src/games';
 import { Lanes } from '../src/net/lanes';
 import { BREAK, PARTY, type ToClient, type ToServer, VERSION } from '../src/net/protocol';
-import { load } from '../src/settings';
+import { load, type Twist, TWISTS } from '../src/settings';
 
 const DEFAULTS = load(null, false),
   settle = () => new Promise(r => setImmediate(r));
@@ -81,6 +81,95 @@ test('groups are put on sides whole, or not at all', () => {
   expect(split([3, 3, 2], [4, 4])).toBe(null);
   expect(split([1, 1], [4, 4])).toEqual([0, 1]);
   expect(split([], [0, 0])).toEqual([]);
+});
+
+describe('special rules in public matches', () => {
+  const on = (p: { room: () => { options: Record<Twist, string> } }) =>
+    TWISTS.filter(t => p.room().options[t] === 'on');
+  /** Somebody alone in a new public match, as often as it takes to get this rule. */
+  const until = (twist: Twist) => {
+    for (;;) {
+      const at = place(),
+        a = at.person('A');
+      a.say({ t: 'quick', games: ['kills'], twists: [...TWISTS] });
+      if (on(a)[0] === twist) return { ...at, a };
+    }
+  };
+
+  test('are all fine at first, and none is a choice too', () => {
+    expect(DEFAULTS.twists).toEqual([...TWISTS]);
+    expect(load('{"twists":[]}', false).twists).toEqual([]);
+    expect(load('{"twists":["nightfall","nonsense"]}', false).twists).toEqual(['nightfall']);
+    expect(load('{"twists":"fog"}', false).twists).toEqual([...TWISTS]);
+  });
+
+  test('come one at a time, now and then, and never to someone who unticked them', () => {
+    const roll = (twists: Twist[]) =>
+      Array.from({ length: 900 }, () => {
+        const a = place().person('A');
+        a.say({ t: 'quick', games: ['kills'], twists });
+        return on(a);
+      });
+    const all = roll([...TWISTS]);
+    expect(all.every(l => l.length < 2)).toBe(true);
+    for (const t of TWISTS) {
+      const n = all.filter(l => l.includes(t)).length;
+      expect(n).toBeGreaterThan(80);
+      expect(n).toBeLessThan(230);
+    }
+    // Turning one down doesn't bring the other more often.
+    const night = roll(['nightfall']);
+    expect(night.some(l => l.includes('fog'))).toBe(false);
+    expect(night.filter(l => l.length).length).toBeLessThan(230);
+    expect(roll([]).some(l => l.length)).toBe(false);
+  });
+
+  test('keep those who turned them down out of a match that has one', async () => {
+    const { a, person } = until('fog');
+    await settle();
+    const b = person('B'),
+      c = person('C');
+    b.say({ t: 'quick', games: ['kills'], twists: ['nightfall'] });
+    c.say({ t: 'quick', games: ['kills'], twists: ['fog'] });
+    expect(b.room().code).not.toBe(a.room().code);
+    expect(c.room().code).toBe(a.room().code);
+  });
+
+  test('are only rolled for the next match if everyone there is fine with them', async () => {
+    const { person, end, next } = place(),
+      a = person('A'),
+      b = person('B');
+    a.say({ t: 'quick', games: ['kills', 'flag'], twists: [] });
+    await settle();
+    b.say({ t: 'quick', games: ['kills', 'flag'], twists: [...TWISTS] });
+    expect(b.room().code).toBe(a.room().code);
+    for (let i = 0; i < 40; i++) {
+      end();
+      await next();
+      expect(on(b)).toEqual([]);
+    }
+    a.say({ t: 'leave' });
+    let some = 0;
+    for (let i = 0; i < 60; i++) {
+      end();
+      await next();
+      some += on(b).length;
+    }
+    expect(some).toBeGreaterThan(0);
+  });
+
+  test("go by the leader's ticks in a party", async () => {
+    const { party } = place(),
+      [a, b] = party('A', 'B');
+    b.say({ t: 'aim', twists: [...TWISTS] });
+    expect(a.room().twists).toEqual([]);
+    a.say({ t: 'aim', twists: ['nightfall'] });
+    expect(b.room().twists).toEqual(['nightfall']);
+    a.say({ t: 'quick', games: ['kills'], twists: ['nightfall'] });
+    await settle();
+    expect(b.room()).toMatchObject({ open: true, twists: ['nightfall'] });
+    expect(on(b)).not.toContain('fog');
+  });
 });
 
 describe('what Quick match looks for', () => {

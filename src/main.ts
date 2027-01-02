@@ -82,8 +82,11 @@ const menus = new Menus(overlay, saved, {
   resume: () => resume(),
   leave: () => goHome(),
   online: () => menus.online(),
-  quick: () => go(() => online.say({ t: 'quick', games: saved.quick })),
-  create: () => go(() => online.say({ t: 'create', options: matchOptions(saved), games: saved.quick })),
+  quick: () => go(() => online.say({ t: 'quick', games: saved.quick, twists: saved.twists })),
+  create: () =>
+    go(() =>
+      online.say({ t: 'create', options: matchOptions(saved), games: saved.quick, twists: saved.twists }),
+    ),
   join: code => go(() => online.say({ t: 'join', code })),
   room: {
     options: o => {
@@ -93,13 +96,12 @@ const menus = new Menus(overlay, saved, {
     },
     team: team => online.say({ t: 'team', team }),
     aim: o => {
-      if (o.games?.length) {
-        saved.quick = o.games;
-        save();
-      }
+      if (o.games?.length) saved.quick = o.games;
+      if (o.twists) saved.twists = o.twists;
+      if (o.games?.length || o.twists) save();
       online.say({ t: 'aim', ...o });
     },
-    find: games => online.say({ t: 'quick', games }),
+    find: (games, twists) => online.say({ t: 'quick', games, twists }),
     follow: () => online.say({ t: 'follow' }),
     back: () => {
       if (!online.say({ t: 'back' })) goHome();
@@ -536,13 +538,17 @@ function enter(next: Mode, w: World, seats: Seated[]) {
     capture();
   }
   if (world.rules === 'rounds' && next !== 'menu') hud.banner(fill(S.round, { n: 1 }), roundNote(), 2.6);
-  if (world.comesBack) hud.banner(text(`game_${world.rules}`), aimOf(), 2.6);
+  if (world.comesBack) hud.banner(text(`game_${world.rules}`), withRules(aimOf()), 2.6);
   if (next === 'range') hud.banner(S.range, S.rangeNote, 2.2);
   layout();
 }
 
 /** On a floor that breaks, the first round says so. */
-const roundNote = () => (isDeep(world.arena) && world.round === 1 ? S.floorNote : S.forgeNow);
+/** Names what is special about this match as it starts, since in public nobody here chose it. */
+const withRules = (note: string) =>
+  [world.fog && S.opt_fog, world.nightfall && S.opt_nightfall, note].filter(Boolean).join('. ');
+const roundNote = () =>
+  world.round > 1 ? S.forgeNow : withRules(isDeep(world.arena) ? S.floorNote : S.forgeNow);
 
 /** Names and hats. Online they change as people come and go. */
 function seated(seats: Seated[]) {

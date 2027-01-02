@@ -62,6 +62,7 @@ const room = (phase: RoomState['phase']): ToClient => ({
     players: [{ id: 1, name: 'A', team: 0, here: true, out: false, mate: false }],
     find: false,
     games: [],
+    twists: [],
     lead: false,
     party: false,
     waits: false,

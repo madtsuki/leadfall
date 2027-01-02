@@ -21,12 +21,13 @@ import {
   type Seated,
   type ToClient,
   type ToServer,
+  TWIST_EVERY,
   VERSION,
 } from '../src/net/protocol';
 import { hears, MAX_PIECE, packSpeech, VOICE, Whereabouts } from '../src/net/voice';
 import type { Stats } from '../src/sim/stats';
 import { gameOf } from '../src/games';
-import { type Game, GAMES, load, readGames } from '../src/settings';
+import { type Game, GAMES, load, readGames, readTwists, type Twist, TWISTS } from '../src/settings';
 import type { Arena } from '../src/sim/arena';
 import type { RoomLimits } from './config';
 import type { Log } from './log';
@@ -76,6 +77,8 @@ interface Member {
   party: Room | null;
   /** What they would play in public. */
   games: Game[];
+  /** Rules they don't mind there. */
+  twists: Twist[];
   /** Goes after the party as soon as there is a place. */
   waits: boolean;
   team: number;
@@ -173,6 +176,7 @@ class Room {
   host: Member | null = null;
   find = true;
   games: Game[] = [];
+  twists: Twist[] = [];
   match: Playing | null = null;
   number = 0;
   endAt = 0;
@@ -249,6 +253,7 @@ class Room {
           })),
           find: this.find,
           games: this.open ? m.games : this.games,
+          twists: this.open ? m.twists : this.twists,
           lead: m.party?.host === m,
           party: !!m.party,
           waits: m.waits && this.out.length > 0,
@@ -354,8 +359,11 @@ class Room {
     if (!this.open || all.length > this.size) return false;
     if (groups(all)[0].length > (this.options.mode === 'duel' ? 1 : PARTY)) return false;
     if (this.phase === 'results') return this.playable(list).length > 0;
-    const game = gameOf(this.options);
-    return list.every(m => m.games.includes(game)) && !!this.sides(list);
+    const game = gameOf(this.options),
+      on = TWISTS.filter(t => this.options[t] === 'on');
+    return (
+      list.every(m => m.games.includes(game) && on.every(t => m.twists.includes(t))) && !!this.sides(list)
+    );
   }
   /** Another game for the next match if there is one everybody likes, with the sides made up afresh. */
   private turn() {
@@ -363,7 +371,7 @@ class Room {
       now = gameOf(this.options),
       others = list.filter(g => g !== now),
       from = others.length ? others : list;
-    if (from.length) this.options = this.all.quick(from);
+    if (from.length) this.options = this.all.quick(from, this.members);
     for (const m of this.members) m.team = -1;
     if (this.options.mode === 'teams') {
       const all = groups(this.members),
@@ -721,6 +729,7 @@ export class Rooms {
               room: null,
               party: null,
               games: [],
+              twists: [],
               waits: false,
               team: -1,
               seat: -1,
@@ -778,21 +787,26 @@ export class Rooms {
       case 'quick': {
         const { party } = me;
         let games = readGames(m.games);
+        const twists = readTwists(m.twists);
         if (!games.length) return;
         if (party && (party.host !== me || room !== party || party.phase !== 'lobby')) return;
         if (this.closing) return no('restarting');
         if (party) {
           party.games = games;
+          party.twists = twists;
           if (party.party.length > PARTY) return no('partyBig');
           if (party.party.length > 1) games = games.filter(g => g !== 'duel');
           if (!games.length) return no('partyDuel');
         } else this.leave(me);
         // Whoever is reconnecting goes after them once back.
         const going = party ? party.members.filter(q => q.conn) : [me];
-        for (const q of going) q.games = games;
+        for (const q of going) {
+          q.games = games;
+          q.twists = twists;
+        }
         // A duel has no place for anyone else, so it is only started for those who want nothing but.
         const more = games.filter(g => g !== 'duel'),
-          to = this.busiest(going) ?? this.make(true, this.quick(more.length ? more : games), me);
+          to = this.busiest(going) ?? this.make(true, this.quick(more.length ? more : games, going), me);
         if (!to) return no('busy');
         if (party) {
           party.ended = null;
@@ -808,6 +822,7 @@ export class Rooms {
         const r = this.make(false, readOptions(m.options, this.base), me);
         if (!r) return no('busy');
         r.games = m.games ? readGames(m.games) : [...GAMES];
+        r.twists = readTwists(m.twists);
         return r.enter([me], now);
       }
       case 'join': {
@@ -825,6 +840,7 @@ export class Rooms {
         if (!room || room.open || room.host !== me || room.phase !== 'lobby') return;
         if (typeof m.find === 'boolean') room.find = m.find;
         if (Array.isArray(m.games)) room.games = readGames(m.games);
+        if (Array.isArray(m.twists)) room.twists = readTwists(m.twists);
         return room.tell();
       case 'back': {
         const { party } = me;
@@ -891,9 +907,14 @@ export class Rooms {
     this.rooms.set(code, r);
     return r;
   }
-  /** One of these games, set up for the public. */
-  quick(from: Game[]) {
-    return readOptions(QUICK[from[randomInt(from.length)]], this.base);
+  /**
+   * One of these games, set up for the public, and now and then a rule on top. One that somebody here doesn't want
+   * makes way for none, so the others don't come up more often for it.
+   */
+  quick(from: Game[], who: Member[]) {
+    const twist = TWISTS[randomInt(TWISTS.length * TWIST_EVERY)] as Twist | undefined,
+      on = twist && who.every(m => m.twists.includes(twist)) ? { [twist]: 'on' } : {};
+    return readOptions({ ...QUICK[from[randomInt(from.length)]], ...on }, this.base);
   }
   /** The fullest public room that all of these can go into, so people end up together. */
   private busiest(list: Member[], not?: Room): Room | undefined {
@@ -923,6 +944,7 @@ export class Rooms {
     m.waits = true;
     if (to && to !== party && !this.closing) {
       m.games = party.host!.games;
+      m.twists = party.host!.twists;
       if (to.takes([m])) {
         party.exit([m]);
         to.enter([m], now);

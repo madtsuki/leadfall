@@ -7,6 +7,7 @@ export interface Settings {
   name: string; // shown to others online, empty until chosen
   mode: MatchMode;
   quick: Game[]; // what Quick match may pick from, in the order of GAMES
+  twists: Twist[]; // rules a public match may bring along, in the order of TWISTS
   map: 'foundry' | 'anvil' | 'breakfloor' | 'new'; // for duels
   field: 'made' | 'breakfloor' | 'new'; // for everything else: the map made for that size, or a new one each time
   ffa: number; // players
@@ -108,12 +109,20 @@ export type Game = (typeof GAMES)[number];
 export const readGames = (from: unknown): Game[] =>
   Array.isArray(from) ? GAMES.filter(g => from.includes(g)) : [];
 
+/** Rules that a public match sometimes has on top of its game, unless somebody in it would rather not. */
+export const TWISTS = ['fog', 'nightfall'] as const;
+export type Twist = (typeof TWISTS)[number];
+/** The same as for games, but wanting none of them is fine. */
+export const readTwists = (from: unknown): Twist[] =>
+  Array.isArray(from) ? TWISTS.filter(t => from.includes(t)) : [];
+
 /** Anything missing, out of range or damaged falls back to its default. */
 export function load(raw: string | null, calm: boolean): Settings {
   const s: Settings = {
     name: '',
     mode: 'duel',
     quick: [...GAMES],
+    twists: [...TWISTS],
     map: 'foundry',
     field: 'made',
     ffa: 6,
@@ -180,6 +189,7 @@ export function load(raw: string | null, calm: boolean): Settings {
   if (typeof from.name === 'string') s.name = from.name.slice(0, 16);
   const quick = readGames(from.quick);
   if (quick.length) s.quick = quick;
+  if (Array.isArray(from.twists)) s.twists = readTwists(from.twists);
   s.binds = restore(from.binds);
   const t = from.toggles as Record<string, unknown> | undefined;
   for (const k of TOGGLES) s.toggles[k] = t?.[k] === true;
