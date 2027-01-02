@@ -1,5 +1,5 @@
 import { type Action, ACTIONS, bindable, type Binds, defaults, type Toggle, WEAPON_ACTIONS } from './binds';
-import { PAD, PAD_ALLOYS, PAD_EMOTE, PAD_MELT, push } from './pad';
+import { PAD, PAD_ALLOYS, PAD_DUMP, PAD_EMOTE, PAD_MELT, push } from './pad';
 import { ALLOYS } from './sim/alloys';
 import { EMOTES } from './sim/emotes';
 import { clamp } from './sim/math';
@@ -12,6 +12,7 @@ const PAD_HOLD = 300,
   PATIENCE = 1000;
 /** Milliseconds both sticks are held to melt a gun, and a tapped blow waits for the last shot to be over. */
 const PAD_MELTS = 500,
+  PAD_DUMPS = 400,
   BLOW = 450;
 /** How far the mouse goes from the middle of the emote wheel, and how far before it has picked something. */
 const RING = 90,
@@ -38,6 +39,8 @@ export class Controls {
   private lastMove = 0;
   /** Guns to move along by, from the wheel or its keys. Whoever samples the input takes it. */
   swap = 0;
+  /** Players to move along by while you are out and watching. Fire goes on, aim goes back, and so do the gun keys. */
+  watch = 0;
   private wheel = 0;
   private wheelAt = 0;
   /** A wall being aimed: when its key went down, and how far it has been turned. A quick tap skips all that. */
@@ -46,6 +49,8 @@ export class Controls {
   pad = false;
   padId = '';
   padSpeed = 1;
+  /** Percent of your lead one press dumps. */
+  dumpShare = 50;
   /** Hears every button, in menus too. Sticks count as the D-pad there. */
   onPad: (code: string, down: boolean) => void = () => {};
   private padDown: boolean[] = [];
@@ -55,6 +60,7 @@ export class Controls {
   private ring: { at: number; x: number; y: number; pad: boolean } | null = null;
   private padHeld = 0;
   private meltAt = 0;
+  private dumpAt = 0;
   private blowUntil = 0;
   private chosen = { emote: 0, until: 0 };
   /** Whether the match has alloys, the one being taken on, and whether the panel is open. */
@@ -206,6 +212,12 @@ export class Controls {
       this.taps.add('melt');
       this.meltAt = Infinity;
     }
+    if (!PAD_DUMP.every(i => downs[i])) this.dumpAt = 0;
+    else if (!this.dumpAt) this.dumpAt = performance.now();
+    else if (performance.now() - this.dumpAt > PAD_DUMPS) {
+      this.taps.add('dump');
+      this.dumpAt = Infinity;
+    }
     if (this.ring?.pad) {
       // Letting go of the stick keeps what it last pointed at.
       if (Math.hypot(rx, ry) > 0.5) Object.assign(this.ring, { x: rx * RING, y: ry * RING });
@@ -296,6 +308,8 @@ export class Controls {
     if (a === 'wall') this.wall = { at: performance.now(), turn: 0 };
     this.taps.add(a);
     if (a === 'melee') this.blowUntil = performance.now() + BLOW;
+    if (a === 'fire' || a === 'nextGun') this.watch++;
+    if (a === 'aim' || a === 'lastGun') this.watch--;
     if (a === 'nextGun') this.swap++;
     if (a === 'lastGun') this.swap--;
     if (a in this.toggles && this.toggles[a as Toggle]) {
@@ -310,11 +324,11 @@ export class Controls {
     this.down.clear();
     this.taps.clear();
     this.on.clear();
-    this.swap = 0;
+    this.swap = this.watch = 0;
     this.wall = this.built = this.ring = null;
     this.shop = false;
     this.alloy = this.alloysHeld = 0;
-    this.chosen.emote = this.padHeld = this.meltAt = this.blowUntil = 0;
+    this.chosen.emote = this.padHeld = this.meltAt = this.dumpAt = this.blowUntil = 0;
   }
   get locked() {
     return document.pointerLockElement === this.el;
@@ -357,6 +371,7 @@ export class Controls {
     i.melt = this.taps.has('melt');
     i.alloy = this.alloy;
     this.alloy = 0;
+    i.dump = this.taps.has('dump') ? this.dumpShare : 0;
     // Picked on the run: it starts as soon as you let go of the keys.
     if (this.chosen.emote && !i.mx && !i.mz && !i.jump && !i.crouch) {
       if (performance.now() < this.chosen.until) i.emote = this.chosen.emote;

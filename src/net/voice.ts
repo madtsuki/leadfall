@@ -1,26 +1,81 @@
 /** Marks a piece of speech. Ends in 15 like PACKED, which no match number does. */
 export const VOICE = 0xef;
-/** Nobody further away than this is heard, in metres. The server doesn't even send them. */
+/** In a fight nobody further away than this is heard, in metres. The server doesn't even send them. */
 export const EARSHOT = 32;
 /** Speech is sent at this rate, in pieces this long. */
 export const RATE = 48000,
   PIECE = 960;
 export const MAX_PIECE = 260;
 
-/** To the server: marker, number, sound. From it, the speaker's seat comes before the number. */
-export function packVoice(n: number, sound: Uint8Array, seat?: number) {
-  const head = seat === undefined ? 3 : 4,
-    b = new Uint8Array(head + sound.length);
+/** To the server: marker, number, sound. */
+export function packVoice(n: number, sound: Uint8Array) {
+  const b = new Uint8Array(3 + sound.length);
   b[0] = VOICE;
-  if (seat !== undefined) b[1] = seat;
-  b[head - 2] = n & 255;
-  b[head - 1] = (n >> 8) & 255;
-  b.set(sound, head);
+  b[1] = n & 255;
+  b[2] = (n >> 8) & 255;
+  b.set(sound, 3);
   return b;
 }
-export function readVoice(b: Uint8Array) {
-  if (b[0] !== VOICE || b.length < 6) return null;
-  return { seat: b[1], n: b[2] | (b[3] << 8), sound: b.slice(4) };
+/**
+ * From the server: who is speaking, by their number in the room, and whether they are heard from where they stand or,
+ * with `direct`, as if beside you.
+ */
+export function packSpeech(id: number, direct: boolean, n: number, sound: Uint8Array) {
+  const b = new Uint8Array(8 + sound.length),
+    v = new DataView(b.buffer);
+  b[0] = VOICE;
+  b[1] = direct ? 1 : 0;
+  v.setUint32(2, id, true);
+  v.setUint16(6, n, true);
+  b.set(sound, 8);
+  return b;
+}
+export function readSpeech(b: Uint8Array) {
+  if (b[0] !== VOICE || b.length < 10) return null;
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  return { id: v.getUint32(2, true), direct: b[1] === 1, n: v.getUint16(6, true), sound: b.slice(8) };
+}
+
+/** After a kill, the two can talk for this long wherever they are, in seconds. */
+export const LAST_WORDS = 10;
+/** What the thread playing a match keeps up to date for voice chat. */
+export interface Place {
+  x: number;
+  y: number;
+  z: number;
+  alive: boolean;
+  /** The seat of whoever brought them down in the last few seconds, or -1. */
+  by: number;
+}
+const EACH = 5;
+/** Shared between threads: everyone's place, and whether there is a fight on. */
+export class Whereabouts {
+  constructor(readonly data: Float32Array) {}
+  static of(seats: number) {
+    return new Whereabouts(new Float32Array(new SharedArrayBuffer((seats * EACH + 1) * 4)));
+  }
+  put(seat: number, p: Place) {
+    this.data.set([p.x, p.y, p.z, p.alive ? 1 : 0, p.by], seat * EACH);
+  }
+  at(seat: number): Place {
+    const [x, y, z, alive, by] = this.data.subarray(seat * EACH, seat * EACH + EACH);
+    return { x, y, z, alive: alive === 1, by };
+  }
+  /** False before a round has started and once it is decided: then everyone hears everyone. */
+  get fighting() {
+    return this.data[this.data.length - 1] === 1;
+  }
+  set fighting(on: boolean) {
+    this.data[this.data.length - 1] = on ? 1 : 0;
+  }
+}
+/** How `b` hears `a` during a fight: from where they stand, directly, or not at all. */
+export function hears(w: Whereabouts, a: number, b: number): 'near' | 'direct' | null {
+  const from = w.at(a),
+    to = w.at(b);
+  if (from.by === b || to.by === a) return 'direct';
+  if (!from.alive) return null;
+  return Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z) < EARSHOT ? 'near' : null;
 }
 
 /** Puts pieces back in order. Waits a moment for a missing one, then goes on without it. */

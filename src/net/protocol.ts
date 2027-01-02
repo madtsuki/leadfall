@@ -1,18 +1,20 @@
 import { breakfloorFor, madeFor, type MapId } from '../sim/maps';
 import { HAT_COLORS, HAT_WAYS, HATS } from '../hats';
-import { CHOICES, type MatchMode, type Settings } from '../settings';
+import { CHOICES, type Game, type MatchMode, type Settings } from '../settings';
 import type { Stats } from '../sim/stats';
 import type { WorldOptions } from '../sim/world';
 import type { Start } from './host';
 
 /** Goes up whenever the game and the server would no longer understand each other. */
-export const VERSION = 12;
+export const VERSION = 17;
 /** Marks a packed message among the game's own. Matches are numbered 0 to 14, so no snapshot starts this way. */
 export const PACKED = 0xff;
 /** WebSocket connections each player uses, so a lost packet holds up only some of the traffic. */
 export const LANES = 6;
 /** How long the next public match waits after the last, in seconds. */
 export const BREAK = 12;
+/** The most people who can go into a public match together: one side of it. */
+export const PARTY = 4;
 
 const SHARED = [
   'mode',
@@ -27,6 +29,7 @@ const SHARED = [
   'teamKills',
   'lives',
   'teamPoints',
+  'teamHold',
   'teamFlags',
   'stay',
   'teamRespawn',
@@ -51,11 +54,19 @@ export function readOptions(from: unknown, now: MatchOptions): MatchOptions {
   return out as unknown as MatchOptions;
 }
 
-/** What Quick match plays, on top of the usual settings. */
-export const QUICK: Record<MatchMode, Partial<MatchOptions>> = {
+const SIDES = { mode: 'teams', teams: 2, team: PARTY } as const;
+/**
+ * What Quick match plays, on top of the usual settings. All but the duel have the same number of places, so a public
+ * room can go from one to another and keep everyone.
+ */
+export const QUICK: Record<Game, Partial<MatchOptions>> = {
   duel: { mode: 'duel' },
-  ffa: { mode: 'ffa', ffa: 8, kills: 15 },
-  teams: { mode: 'teams', teams: 2, team: 4, goal: 'kills', teamKills: 30 },
+  ffa: { mode: 'ffa', ffa: SIDES.teams * SIDES.team, kills: 15 },
+  rounds: { ...SIDES, goal: 'rounds' },
+  kills: { ...SIDES, goal: 'kills', teamKills: 30 },
+  point: { ...SIDES, goal: 'point' },
+  domination: { ...SIDES, goal: 'domination' },
+  flag: { ...SIDES, goal: 'flag' },
 };
 
 /** Whether the floor breaks. That is always played in rounds with one life each, whatever the mode. */
@@ -80,7 +91,13 @@ export function matchRules(s: MatchOptions): { players: number; teams: number; r
       target:
         m === 'ffa'
           ? s.kills
-          : { point: s.teamPoints, flag: s.teamFlags, kills: s.teamKills, rounds: undefined }[s.goal],
+          : {
+              point: s.teamPoints,
+              domination: s.teamHold,
+              flag: s.teamFlags,
+              kills: s.teamKills,
+              rounds: undefined,
+            }[s.goal],
       respawn: m === 'ffa' ? s.respawn : s.teamRespawn,
       time: (m === 'ffa' ? s.minutes : s.teamMinutes) * 60,
       lives: s.lives,
@@ -120,6 +137,21 @@ export const cleanName = (v: unknown) =>
     .trim()
     .slice(0, 16)
     .trim();
+/** The longest thing that can be said in the text chat. */
+export const MAX_CHAT = 120;
+/** One line of anything people write, without hidden characters or marks piled up high. */
+export const cleanChat = (v: unknown) =>
+  [
+    ...(typeof v === 'string' ? v.slice(0, 1000) : '')
+      .normalize('NFC')
+      .replace(/\s+/g, ' ')
+      .replace(/\p{C}/gu, '')
+      .replace(/\p{M}{3,}/gu, '')
+      .trim(),
+  ]
+    .slice(0, MAX_CHAT)
+    .join('')
+    .trim();
 /** No letters that look like others. */
 export const CODE_LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 export const cleanCode = (v: unknown) =>
@@ -136,12 +168,19 @@ export interface Seated {
 }
 export interface RoomState {
   code: string;
-  open: boolean; // anyone may be dropped in by Quick match
+  open: boolean; // anyone may be dropped in by Quick match. Otherwise it is a party's own room
   phase: 'lobby' | 'building' | 'playing' | 'results';
   you: number;
   host: number;
-  players: { id: number; name: string; team: number; here: boolean }[];
+  /** In a party's room, everyone in the party. `out` is off in a public match, `mate` is in your party. */
+  players: { id: number; name: string; team: number; here: boolean; out: boolean; mate: boolean }[];
   options: MatchOptions;
+  find: boolean; // the party means to look for a public match, not play by itself
+  games: Game[]; // which public games the party would play
+  lead: boolean; // you lead the party you are in
+  party: boolean; // you are in one, whichever room this is
+  waits: boolean; // you follow your party into its match as soon as there is a place
+  next: number; // seconds until the next public match, or 0
 }
 export type Problem =
   | 'version'
@@ -153,12 +192,25 @@ export type Problem =
   | 'replaced'
   | 'name'
   | 'restarting'
-  | 'restarted';
+  | 'restarted'
+  | 'partyBig'
+  | 'partyDuel';
 
 export type ToServer =
-  | { t: 'hello'; v: number; name: string; look: Look; token?: string; rtc: boolean }
-  | { t: 'quick'; mode: MatchMode }
-  | { t: 'create'; options: MatchOptions }
+  | {
+      t: 'hello';
+      v: number;
+      name: string;
+      look: Look;
+      token?: string;
+      rtc: boolean;
+      trace?: Record<string, string>;
+    }
+  | { t: 'quick'; games: Game[] } // the whole party goes, if its leader asks
+  | { t: 'create'; options: MatchOptions; games?: Game[] }
+  | { t: 'aim'; find?: boolean; games?: Game[] } // what the party is about to do
+  | { t: 'back' } // from a public match to the party's room, with everyone if its leader asks
+  | { t: 'follow' } // into the match the party is in
   | { t: 'join'; code: string }
   | { t: 'leave' }
   | { t: 'options'; options: Partial<MatchOptions> }
@@ -166,6 +218,7 @@ export type ToServer =
   | { t: 'begin' }
   | { t: 'stats' }
   | { t: 'voice'; on: boolean; mute: number[] } // whether to take part, and who not to hear
+  | { t: 'chat'; text: string }
   | { t: 'again' } // what I have no longer fits together: send me everything
   | { t: 'rtc'; type?: string; sdp?: string; candidate?: string; mid?: string };
 export type ToClient =
@@ -176,6 +229,8 @@ export type ToClient =
   | { t: 'stats'; stats: Stats[] }
   | { t: 'end'; winner: number; stats: Stats[]; next: number }
   | { t: 'problem'; what: Problem }
+  | { t: 'chat'; id: number; text: string } // who wrote it, by their number in the room
+  | { t: 'slow' } // too much chat at once: the last line wasn't passed on
   | { t: 'beat' } // every few seconds, so silence means the connection is gone
   | { t: 'closing' } // the server restarts once this match is over
   | { t: 'rtc'; type?: string; sdp?: string; candidate?: string; mid?: string };

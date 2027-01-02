@@ -7,14 +7,22 @@ const STAY = 6;
 
 /**
  * Who you see once you are out: a teammate still in it, or anyone once your whole team is out and the others play on.
- * Stays with `last` while it can.
+ * Stays with `last` while it can, or goes `turn` players along from there, round and round.
  */
-export function toWatch(w: World, last: number): Player | undefined {
+export function toWatch(w: World, last: number, turn = 0): Player | undefined {
+  const up = watchable(w),
+    at = Math.max(
+      0,
+      up.findIndex(p => p.id === last),
+    );
+  return up.length ? up[(((at + turn) % up.length) + up.length) % up.length] : undefined;
+}
+/** Everyone you may watch while you are out. */
+export function watchable(w: World): Player[] {
   const me = w.players[0],
     mates = w.players.filter(p => p.team === me.team),
-    out = w.teams > 2 && mates.every(p => !p.alive && (!w.comesBack || w.outOf(p.id))),
-    up = (out ? w.players : mates).filter(p => p.alive && !p.hidden);
-  return up.find(p => p.id === last) ?? up[0];
+    out = w.teams > 2 && w.teamOut(me.team);
+  return (out ? w.players : mates).filter(p => p.alive && !p.hidden);
 }
 
 /** Decides what the menu's camera looks at: wherever the match is being decided, without darting about. */
@@ -39,6 +47,7 @@ export class Onlooker {
     let n = foe ? -dist(foe.pos, p.pos) : -60;
     if (w.carried(id) >= 0) n += 40;
     if (w.zone?.open) n -= dist(w.zoneAt(), p.pos) * 1.5;
+    if (w.posts.length) n -= Math.min(...w.posts.map(q => dist(q.at, p.pos)));
     return n;
   }
   private foe(w: World, id: number) {

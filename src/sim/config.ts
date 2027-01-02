@@ -200,6 +200,10 @@ export const LEAD = {
   scrapRespawn: 14,
   meltReturn: 0.5,
   maxSlugs: 500,
+  dumpLoss: 0.1, // the least of a dumped load that is gone for good, and the most
+  dumpLossMost: 0.15,
+  dumpStep: 5, // percent: how finely the share to dump can be set
+  dumpRest: 0.4, // seconds between dumps
 };
 
 /** Floor that can be shot away: four pistol shots, half a second of SMG, one shotgun blast or sniper shot. */
@@ -221,6 +225,11 @@ export const TEAM = { kills: 20, points: 100 };
 /** The point lets anyone in after `first` seconds, then moves every `stay`. The next one is shown `ahead` of time. */
 export const ZONE = { radius: 4.2, first: 8, stay: 45, ahead: 10 };
 /**
+ * Domination: points that stay where they are, and stay yours after you leave. Each is as wide as ZONE says. One of you
+ * takes `take` seconds, and each more there is worth `more` of another, up to `most` times as fast.
+ */
+export const POST = { score: 300, take: 6, more: 0.5, most: 2 };
+/**
  * Capture the flag: reach another team's flag to take it, bring it to your own stand to score. A dropped one goes back
  * after `back` seconds, or as soon as its own team touches it.
  */
@@ -235,6 +244,7 @@ export const MAP = {
   areaPerModule: 210, // square metres of floor for each built-up tile
   laneCover: 0.3, // share of lanes that get something in them
   laneCoverMore: 0.04, // added per player over 6: longer lanes need more to break them up
+  askew: 0.5, // share of cover that can stand on the diagonal and does
   scrapPerPlayer: 2.4,
   open: 0.83, // the hand-made arena's figure
   sight: 13,

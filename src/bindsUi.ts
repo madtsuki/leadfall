@@ -1,5 +1,6 @@
 import { type Action, ACTIONS, assign, bindable, type Binds, defaults, nameOf, TOGGLES } from './binds';
-import type { Settings } from './settings';
+import { RANGES, type Settings } from './settings';
+import { LEAD } from './sim/config';
 import { fill, S } from './strings';
 
 const GROUPS: { title: string; actions: Action[] }[][] = [
@@ -7,10 +8,13 @@ const GROUPS: { title: string; actions: Action[] }[][] = [
   [
     { title: S.groupFun, actions: ['emote'] },
     { title: S.groupDead, actions: ['skip'] },
-    { title: S.groupVoice, actions: ['talk', 'hush'] },
+    { title: S.groupChat, actions: ['chat', 'talk', 'hush'] },
   ],
   [
-    { title: S.groupFight, actions: ['fire', 'aim', 'melee', 'wall', 'heal', 'dig', 'melt', 'alloys'] },
+    {
+      title: S.groupFight,
+      actions: ['fire', 'aim', 'melee', 'wall', 'heal', 'dig', 'melt', 'dump', 'alloys'],
+    },
     { title: S.groupGuns, actions: ['pistol', 'smg', 'shotgun', 'sniper', 'nextGun', 'lastGun'] },
   ],
 ];
@@ -40,14 +44,27 @@ export function bindsUi(saved: Settings, save: () => void): HTMLElement {
         )
         .join('')}</div></fieldset>`,
   ).join('')}</section>`;
+  const [lo, hi] = RANGES.dumpShare;
+  const share = `<section><h3>${label('dump')}</h3><label class="share"><span>${S.dumpShare}</span><input type="range" name="dumpShare" min="${lo}" max="${hi}" step="${LEAD.dumpStep}" value="${saved.dumpShare}"><output></output><small>${S.dumpShareNote}</small></label></section>`;
   const root = document.createElement('div');
   root.className = 'binds';
   root.innerHTML = `
-    <div class="bind-cols"><div>${GROUPS[0].map(group).join('')}${holds}${GROUPS[1].map(group).join('')}</div><div>${GROUPS[2].map(group).join('')}</div></div>
+    <div class="bind-cols"><div>${GROUPS[0].map(group).join('')}${holds}${GROUPS[1].map(group).join('')}</div><div>${group(GROUPS[2][0])}${share}${group(GROUPS[2][1])}</div></div>
     <footer><p aria-live="polite"></p><button type="button" class="link undo" hidden>${S.undo}</button><button type="button" class="btn quiet reset">${S.bindReset}</button></footer>`;
   const note = root.querySelector<HTMLElement>('footer p')!,
     undo = root.querySelector<HTMLButtonElement>('.undo')!,
     caps = [...root.querySelectorAll<HTMLButtonElement>('.cap')];
+  const range = root.querySelector<HTMLInputElement>('.share input')!,
+    amount = () => {
+      range.style.setProperty('--at', `${((saved.dumpShare - lo) / (hi - lo)) * 100}%`);
+      range.nextElementSibling!.textContent = `${saved.dumpShare}%`;
+    };
+  range.addEventListener('input', () => {
+    saved.dumpShare = Number(range.value);
+    amount();
+    save();
+  });
+  amount();
   let before: Binds | null = null;
 
   const say = (text: string, tone = '') => {
@@ -160,6 +177,7 @@ export function bindsUi(saved: Settings, save: () => void): HTMLElement {
   });
   root.addEventListener('change', e => {
     const i = e.target as HTMLInputElement;
+    if (!i.name.startsWith('hold-')) return;
     saved.toggles[i.name.slice(5) as 'aim'] = i.value === '1';
     save();
   });

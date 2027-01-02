@@ -1,4 +1,4 @@
-import { type Arena, type Box, isFree, liveBoxes, mk, raycast, type Spawn } from './arena';
+import { type Arena, type Box, isFree, liveBoxes, mk, raycast, type Spawn, type Turn, turned } from './arena';
 import { MAP, ZONE } from './config';
 import { clamp, dirFrom, len, norm, rng, sub, type V3, v3 } from './math';
 
@@ -21,10 +21,14 @@ type Part = [
   w: number,
   h: number,
   d: number,
+  /** Degrees off square to the map. */
+  askew?: number,
 ];
 interface Module {
   id: string;
   parts: Part[];
+  /** The same idea with its walls on the diagonal. Half of them are built this way. */
+  askew?: Part[];
   scrap?: V3;
   /** Has a 2.4 m deck a bridge can meet on its left and right. */
   deck?: boolean;
@@ -63,6 +67,10 @@ const MODULES: Module[] = [
       ['block', 1.9, 0, 0.8, 0.9, 3.2, 4.6],
       ['block', 0.4, 0, -2.6, 1.6, 1.2, 0.8],
     ],
+    askew: [
+      ['block', -1.2, 0, -1.2, 4.6, 3.2, 0.9, 45],
+      ['block', 1.2, 0, 1.2, 4.6, 3.2, 0.9, 45],
+    ],
   },
   {
     id: 'crates',
@@ -83,6 +91,13 @@ const MODULES: Module[] = [
       ['block', 2, 0, 2, 1.2, 3.4, 1.2],
       ['block', 0, 0, 0.3, 1.8, 1.2, 1],
     ],
+    askew: [
+      ['block', -2, 0, -2, 1.2, 3.4, 1.2, 45],
+      ['block', 2, 0, -2, 1.2, 3.4, 1.2, 45],
+      ['block', -2, 0, 2, 1.2, 3.4, 1.2, 45],
+      ['block', 2, 0, 2, 1.2, 3.4, 1.2, 45],
+      ['block', 0, 0, 0, 1.2, 1.2, 1, 45],
+    ],
   },
   {
     id: 'corner',
@@ -91,6 +106,12 @@ const MODULES: Module[] = [
       ['block', -2.4, 0, 0, 0.8, 3.2, 5.6],
       ['block', 0.5, 0, 2.4, 5, 3.2, 0.8],
       ['block', 1.7, 0, -1.6, 2, 1.2, 1],
+    ],
+    // An arrowhead: two walls meeting in a point, open behind. Set back, so a wall in the lane can't close it.
+    askew: [
+      ['block', -1.45, 0, 0.2, 4.6, 3.2, 0.8, 45],
+      ['block', 1.45, 0, 0.2, 4.6, 3.2, 0.8, -45],
+      ['block', 2.4, 0, -2.4, 1.4, 1.2, 0.8, -45],
     ],
   },
   {
@@ -108,8 +129,18 @@ const MODULES: Module[] = [
 /** Open ground: one thing to duck behind, or nothing. These set how roomy a map feels. */
 const CLEARINGS: Module[] = [
   { id: 'bare', scrap: v3(0, 0, 0), parts: [] },
-  { id: 'crate', scrap: v3(1.8, 0, 0), parts: [['block', 0, 0, 0, 1.8, 1.2, 1.8]] },
-  { id: 'low', scrap: v3(0, 0, 1.4), parts: [['block', 0, 0, 0, 3.6, 1.2, 0.7]] },
+  {
+    id: 'crate',
+    scrap: v3(1.8, 0, 0),
+    parts: [['block', 0, 0, 0, 1.8, 1.2, 1.8]],
+    askew: [['block', 0, 0, 0, 1.8, 1.2, 1.8, 45]],
+  },
+  {
+    id: 'low',
+    scrap: v3(0, 0, 1.4),
+    parts: [['block', 0, 0, 0, 3.6, 1.2, 0.7]],
+    askew: [['block', 0, 0, 0, 3.6, 1.2, 0.7, 45]],
+  },
 ];
 
 /** The landmark: a deck with stairs on all four sides and a mast you can see from anywhere. */
@@ -135,7 +166,15 @@ const turn = (x: number, z: number, q: number): [number, number] =>
 function place(p: Part, cx: number, cz: number, q: number): Box {
   const [x, z] = turn(p[1], p[3], q),
     odd = q & 1;
+  if (p[7])
+    return turned(cx + x, p[2], cz + z, p[4] / 2, p[5], p[6] / 2, ((p[7] - q * 90) * Math.PI) / 180, p[0]);
   return mk(p[0], cx + x, p[2], cz + z, odd ? p[6] : p[4], p[5], odd ? p[4] : p[6]);
+}
+/** Its long side points along (c, -s), which turns like any other place. */
+function spun(t: Turn, q: number): Turn {
+  const [x, z] = turn(t.x, t.z, q),
+    [c, s] = turn(t.c, -t.s, q);
+  return { ...t, x, z, c, s: -s };
 }
 const turnBox = (b: Box, q: number): Box => {
   const [x0, z0] = turn(b.min.x, b.min.z, q),
@@ -144,6 +183,7 @@ const turnBox = (b: Box, q: number): Box => {
     kind: b.kind,
     min: v3(Math.min(x0, x1), b.min.y, Math.min(z0, z1)),
     max: v3(Math.max(x0, x1), b.max.y, Math.max(z0, z1)),
+    ...(b.turn && { turn: spun(b.turn, q) }),
   };
 };
 
@@ -192,13 +232,14 @@ function candidate(seed: number, o: MapOptions): Draft {
       const full = share >= 1;
       if (full) share -= 1;
       const m = full ? deal() : CLEARINGS[Math.floor(rand() * CLEARINGS.length)],
-        q = Math.floor(rand() * 4);
+        q = Math.floor(rand() * 4),
+        parts = m.askew && rand() < MAP.askew ? m.askew : m.parts;
       if (full) used.push(m.id);
       for (let r = 0; r < order; r++) {
         const [x, z] = turn(i, j, r * quarter);
         cells.set(`${x},${z}`, { m, q: (q + r * quarter) & 3 });
       }
-      part.push(...m.parts.map(p => place(p, i * tile, j * tile, q)));
+      part.push(...parts.map(p => place(p, i * tile, j * tile, q)));
       if (m.scrap) {
         const [x, z] = turn(m.scrap.x, m.scrap.z, q);
         scrap.push(v3(i * tile + x, m.scrap.y, j * tile + z));
@@ -244,6 +285,11 @@ function candidate(seed: number, o: MapOptions): Draft {
       box = l.alongX
         ? mk('block', l.x * tile, 0, l.z * tile + slip, w, tall ? 3.2 : 1.2, 0.8)
         : mk('block', l.x * tile + slip, 0, l.z * tile, 0.8, tall ? 3.2 : 1.2, w);
+      // Only low cover: a tall wall has to close its lane from side to side.
+      if (!tall && rand() < MAP.askew) {
+        const [x, z] = l.alongX ? [l.x * tile, l.z * tile + slip] : [l.x * tile + slip, l.z * tile];
+        box = place(['block', 0, 0, 0, w, 1.2, 0.8, 45], x, z, Math.floor(rand() * 2));
+      }
     }
     if (box) for (let r = 0; r < order; r++) all.push(turnBox(box, r * quarter));
   }

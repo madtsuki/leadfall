@@ -5,12 +5,14 @@ import type { Lanes } from '../src/net/lanes';
 import {
   BREAK,
   CODE_LETTERS,
+  cleanChat,
   cleanCode,
   cleanName,
   type Look,
   type MatchOptions,
   mapOf,
   matchRules,
+  PARTY,
   type Problem,
   QUICK,
   readLook,
@@ -21,16 +23,18 @@ import {
   type ToServer,
   VERSION,
 } from '../src/net/protocol';
-import { EARSHOT, MAX_PIECE, packVoice, VOICE } from '../src/net/voice';
+import { hears, MAX_PIECE, packSpeech, VOICE, Whereabouts } from '../src/net/voice';
 import type { Stats } from '../src/sim/stats';
-import { load } from '../src/settings';
+import { gameOf } from '../src/games';
+import { type Game, GAMES, load, readGames } from '../src/settings';
 import type { Arena } from '../src/sim/arena';
 import type { RoomLimits } from './config';
 import type { Log } from './log';
-import { decent } from './names';
+import { decent, mild } from './names';
 import type { FromPit } from './pit';
 import type { Pool, Ring } from './pool';
 import { Tally } from './tally';
+import { count, timed, took } from './telemetry';
 
 /** One player's connection, whatever it is made of. */
 export interface Conn {
@@ -52,7 +56,10 @@ const STANDIN = 4000,
   /** After this long away their place is given up. */
   GONE = 60_000,
   /** Maps being built for one address at a time. */
-  MAX_BUILDS = 2;
+  MAX_BUILDS = 2,
+  /** Lines of chat one player may send at once, and how long until they may send another. */
+  CHATS = 4,
+  CHAT_EVERY = 1500;
 
 /** Tells one player why something didn't happen. */
 const problem = (to: Conn | null, what: Problem) => to?.say({ t: 'problem', what });
@@ -63,7 +70,14 @@ interface Member {
   name: string;
   look: Look;
   conn: Conn | null;
+  /** Where they are now. */
   room: Room | null;
+  /** The room of the party they belong to, which they keep while they are out in a public match. */
+  party: Room | null;
+  /** What they would play in public. */
+  games: Game[];
+  /** Goes after the party as soon as there is a place. */
+  waits: boolean;
   team: number;
   seat: number;
   link: Line | null;
@@ -74,6 +88,9 @@ interface Member {
   /** Pieces of speech they may still send, and when that was last counted. */
   breath: number;
   breathAt: number;
+  /** The same for lines of chat. */
+  chats: number;
+  chatAt: number;
 }
 
 /** One player's line to the match they are in: what was sent down it and what is known to have arrived. */
@@ -117,14 +134,45 @@ interface Playing {
   id: number;
   ring: Ring;
   over: boolean;
+  /** When it began, by the rooms' clock. */
+  at: number;
   seats: number;
-  where: Float32Array;
+  where: Whereabouts;
 }
 
+/** Puts groups of these sizes on sides with this much room, the emptiest first, or null if they can't all stay whole. */
+export function split(sizes: number[], free: number[]): number[] | null {
+  if (!sizes.length) return [];
+  const [n, ...rest] = sizes,
+    order = free.map((_, t) => t).sort((a, b) => free[b] - free[a]);
+  for (const t of order) {
+    if (free[t] < n) break;
+    const more = split(
+      rest,
+      free.map((f, i) => (i === t ? f - n : f)),
+    );
+    if (more) return [t, ...more];
+  }
+  return null;
+}
+/** People by who they came with, the biggest group first. */
+function groups(list: Member[]) {
+  const by = new Map<Room | Member, Member[]>();
+  for (const m of list) by.set(m.party ?? m, [...(by.get(m.party ?? m) ?? []), m]);
+  return [...by.values()].sort((a, b) => b.length - a.length);
+}
+
+/** Either a party's own, or public. People in a party are in its room or out in a public one, always together. */
 class Room {
   phase: RoomState['phase'] = 'lobby';
+  /** Who is in here. */
   members: Member[] = [];
+  /** Everyone in the party, wherever they are. Nobody in a public room. */
+  party: Member[] = [];
+  /** In a party, its leader. While the leader is in, nobody is out. */
   host: Member | null = null;
+  find = true;
+  games: Game[] = [];
   match: Playing | null = null;
   number = 0;
   endAt = 0;
@@ -132,7 +180,7 @@ class Room {
   emptyAt = 0;
   private byeAt = 0;
   /** How the last match ended, until the next one starts: for whoever was cut off when it was said. */
-  private ended: { winner: number; stats: Stats[]; at: number } | null = null;
+  ended: { winner: number; stats: Stats[]; at: number } | null = null;
   constructor(
     readonly code: string,
     readonly open: boolean,
@@ -141,6 +189,10 @@ class Room {
     readonly place: string,
   ) {}
 
+  /** What kind of match this is, for counting them. */
+  private get facts() {
+    return { mode: this.options.mode, public: this.open };
+  }
   get size() {
     return matchRules(this.options).players;
   }
@@ -166,7 +218,17 @@ class Room {
       m.team = best;
     }
   }
+  /** Everyone who belongs here. */
+  get people() {
+    return this.open ? this.members : this.party;
+  }
+  /** Who in the party is in a public match. */
+  get out() {
+    return this.party.filter(m => m.room !== this);
+  }
   tell() {
+    const next =
+      this.phase === 'results' ? Math.max(1, Math.round((this.nextAt - this.all.clock()) / 1000)) : 0;
     for (const m of this.members)
       m.conn?.say({
         t: 'room',
@@ -177,7 +239,20 @@ class Room {
           you: m.id,
           host: this.host?.id ?? -1,
           options: this.options,
-          players: this.members.map(q => ({ id: q.id, name: q.name, team: q.team, here: !!q.conn })),
+          players: this.people.map(q => ({
+            id: q.id,
+            name: q.name,
+            team: q.team,
+            here: !!q.conn,
+            out: q.room !== this,
+            mate: !!m.party && q.party === m.party,
+          })),
+          find: this.find,
+          games: this.open ? m.games : this.games,
+          lead: m.party?.host === m,
+          party: !!m.party,
+          waits: m.waits && this.out.length > 0,
+          next,
         },
       });
   }
@@ -192,24 +267,116 @@ class Room {
     }
   }
 
-  enter(m: Member, now: number) {
-    m.room = this;
-    m.team = m.seat = -1;
-    this.members.push(m);
-    this.host ??= m;
+  /** Everyone on the list at once, so those who came together stay so. */
+  enter(list: Member[], now: number) {
+    const sides = this.open ? this.sides(list) : null;
+    for (const m of list) {
+      m.room = this;
+      m.link = null;
+      m.seat = -1;
+      m.team = sides?.get(m) ?? -1;
+      m.waits = false;
+      this.members.push(m);
+      if (this.open) continue;
+      if (m.party !== this) this.party.push(m);
+      m.party = this;
+    }
+    this.host ??= list[0];
     this.emptyAt = 0;
     this.settle();
-    if (this.match) this.seat(m, now);
+    if (this.match) for (const m of list) this.seat(m, now);
     this.tell();
     if (this.open && this.phase === 'lobby') void this.begin(now);
   }
-  exit(m: Member) {
-    this.unseat(m);
-    this.members = this.members.filter(q => q !== m);
-    m.room = null;
-    if (this.host === m) this.host = this.members.find(q => q.conn) ?? this.members[0] ?? null;
+  /** Out of this room, though not out of the party. */
+  exit(list: Member[]) {
+    for (const m of list) {
+      this.unseat(m);
+      m.room = null;
+    }
+    this.members = this.members.filter(q => !list.includes(q));
+    if (this.open && !this.members.includes(this.host!)) this.host = this.members[0] ?? null;
     this.tell();
   }
+  /** Out of the party. */
+  quit(m: Member) {
+    this.party = this.party.filter(q => q !== m);
+    m.party = null;
+    m.waits = false;
+    if (this.host === m) this.host = this.heir() ?? this.out[0] ?? this.party[0] ?? null;
+  }
+  /** Who leads next. Whoever is out in a match comes first, so the leader is never left behind. */
+  private heir() {
+    const { out } = this;
+    return (out.length ? out : this.members).find(q => q.conn);
+  }
+
+  // ---------------------------------------------------------------- public rooms
+
+  /** Where newcomers go in the game being played, or null if there isn't room for those who belong together. */
+  private sides(list: Member[]): Map<Member, number> | null {
+    const to = new Map<Member, number>();
+    if (this.options.mode !== 'teams') return to;
+    const { n, each } = this.teams,
+      free = Array.from({ length: n }, (_, t) => each - this.inTeam(t)),
+      fresh: Member[][] = [];
+    for (const g of groups(list)) {
+      const mate = g[0].party && this.members.find(q => q.party === g[0].party);
+      if (!mate) {
+        fresh.push(g);
+        continue;
+      }
+      if ((free[mate.team] -= g.length) < 0) return null;
+      for (const m of g) to.set(m, mate.team);
+    }
+    const at = split(
+      fresh.map(g => g.length),
+      free,
+    );
+    if (!at) return null;
+    fresh.forEach((g, i) => g.forEach(m => to.set(m, at[i])));
+    return to;
+  }
+  /** What could be played next by everyone here and on the list, with no party split up. */
+  private playable(list: Member[] = []): Game[] {
+    const all = [...this.members, ...list],
+      sizes = groups(all).map(g => g.length);
+    return GAMES.filter(
+      g =>
+        (g === 'duel') === (this.options.mode === 'duel') &&
+        all.every(m => m.games.includes(g)) &&
+        (g === 'ffa' || g === 'duel' || split(sizes, [PARTY, PARTY])),
+    );
+  }
+  /** Whether all of these can come in. Between matches it no longer matters what was played last. */
+  takes(list: Member[]) {
+    const all = [...this.members, ...list];
+    if (!this.open || all.length > this.size) return false;
+    if (groups(all)[0].length > (this.options.mode === 'duel' ? 1 : PARTY)) return false;
+    if (this.phase === 'results') return this.playable(list).length > 0;
+    const game = gameOf(this.options);
+    return list.every(m => m.games.includes(game)) && !!this.sides(list);
+  }
+  /** Another game for the next match if there is one everybody likes, with the sides made up afresh. */
+  private turn() {
+    const list = this.playable(),
+      now = gameOf(this.options),
+      others = list.filter(g => g !== now),
+      from = others.length ? others : list;
+    if (from.length) this.options = this.all.quick(from);
+    for (const m of this.members) m.team = -1;
+    if (this.options.mode === 'teams') {
+      const all = groups(this.members),
+        { n, each } = this.teams,
+        at = split(
+          all.map(g => g.length),
+          Array<number>(n).fill(each),
+        );
+      if (at) all.forEach((g, i) => g.forEach(m => (m.team = at[i])));
+    }
+    this.settle();
+  }
+
   private unseat(m: Member) {
     if (!this.match || !m.link) return;
     this.standIn(m);
@@ -227,10 +394,19 @@ class Room {
   async begin(now: number) {
     if (this.phase === 'building' || this.phase === 'playing') return;
     const stop = (what: 'restarting' | 'busy') => {
+      count('match.refused', { ...this.facts, why: what });
       this.tellAll({ t: 'problem', what });
       if (this.open) this.nextAt = now + 5000;
     };
     if (this.all.closing) return stop('restarting');
+    if (!this.open && this.party.length > this.size) return this.tellAll({ t: 'problem', what: 'tooSmall' });
+    if (this.open) {
+      if (this.all.merge(this, now)) return;
+      if (this.phase === 'results') {
+        this.all.fetch(this, now);
+        this.turn();
+      }
+    }
     const { players, teams, rules } = matchRules(this.options),
       ring = this.all.building(this.place) >= MAX_BUILDS ? null : this.all.pool.pick(players);
     if (!ring) return stop('busy');
@@ -251,7 +427,7 @@ class Room {
       if (!this.members.length) return;
       if (this.all.closing) return this.goodbye();
       this.number = (this.number + 1) % 15;
-      const where = new Float32Array(new SharedArrayBuffer(players * 16)),
+      const where = Whereabouts.of(players),
         id = this.all.register(this);
       ring.send({
         t: 'open',
@@ -262,15 +438,16 @@ class Room {
         skill: this.options.skill,
         arena: made ?? plan!.arena,
         grid: plan?.grid ?? null,
-        where,
+        where: where.data,
       });
-      this.match = { id, ring, over: false, seats: players, where };
+      this.match = { id, ring, over: false, at: this.all.clock(), seats: players, where };
       this.endAt = 0;
       this.ended = null;
       this.phase = 'playing';
       this.seatless();
       for (const m of this.members) if (m.conn) this.seat(m, now, true);
       this.tellSeats();
+      count('match.started', this.facts);
       this.all.log.debug('match started', { match: id, mode: this.options.mode, players, seed });
     } catch (error) {
       this.all.log.error('match not started', { mode: this.options.mode, players, seed, error });
@@ -315,11 +492,14 @@ class Room {
   /** Something about this room's match, from wherever it is played. */
   hear(m: Exclude<FromPit, { t: 'snaps' | 'load' }>, now: number) {
     if (m.t === 'broke') {
+      count('match.broke', this.facts);
       this.all.log.error('match broke', { match: m.id, error: m.error });
       return this.broke(now);
     }
     if (m.t === 'end') {
       this.match!.over = true;
+      count('match.ended', this.facts);
+      took('match.length', now - this.match!.at, this.facts);
       this.endAt = now + 1500;
       this.ended = { winner: m.winner, stats: m.stats, at: now };
       for (const q of this.members) this.tellEnd(q, now);
@@ -365,25 +545,39 @@ class Room {
     else if (this.match && this.phase === 'playing') this.seat(m, now);
   }
 
-  /** Passes speech on to whoever is near enough. Only the living are heard, and only by those who want it. */
+  /**
+   * Passes speech on to those who want it. In a fight that is whoever is near enough to someone living, and the two
+   * sides of a kill. In the lobby, between rounds and after the match it is everyone in the room.
+   */
   voice(m: Member, b: Uint8Array, now: number) {
     const g = this.match;
-    if (!g || !m.link || !m.voice || b.length < 5 || b.length > MAX_PIECE) return;
+    if (!m.voice || b.length < 5 || b.length > MAX_PIECE) return;
     m.breath = Math.min(25, m.breath + ((now - m.breathAt) / 1000) * 55);
     m.breathAt = now;
     if (m.breath < 1) return;
     m.breath--;
-    const at = (q: Member) => g.where.subarray(q.seat * 4, q.seat * 4 + 4),
-      from = at(m);
-    if (!from[3]) return;
-    g.ring.send({ t: 'loud', id: g.id, seat: m.seat });
-    const out = packVoice(b[1] | (b[2] << 8), b.subarray(3), m.seat);
-    for (const q of this.members) {
-      if (q === m || !q.conn || !q.link || !q.voice || q.mute.has(m.id)) continue;
-      const to = at(q);
-      if (Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2]) < EARSHOT)
-        q.conn.lanes.loose(out, now);
+    const fight = g && !g.over && g.where.fighting ? g : null;
+    if (fight) {
+      if (!m.link) return;
+      if (fight.where.at(m.seat).alive) fight.ring.send({ t: 'loud', id: fight.id, seat: m.seat });
     }
+    const pack = (direct: boolean) => packSpeech(m.id, direct, b[1] | (b[2] << 8), b.subarray(3));
+    for (const q of this.members) {
+      if (q === m || !q.conn || !q.voice || q.mute.has(m.id)) continue;
+      const how = !fight ? 'direct' : q.link && hears(fight.where, m.seat, q.seat);
+      if (how) q.conn.lanes.loose(pack(how === 'direct'), now);
+    }
+  }
+
+  /** Passes on a line of chat to everyone in the room. Its writer gets it back too, as the others see it. */
+  chat(m: Member, from: unknown, now: number) {
+    const text = cleanChat(from);
+    if (!text) return;
+    m.chats = Math.min(CHATS, m.chats + (now - m.chatAt) / CHAT_EVERY);
+    m.chatAt = now;
+    if (m.chats < 1) return m.conn?.say({ t: 'slow' });
+    m.chats--;
+    this.tellAll({ t: 'chat', id: m.id, text: mild(text) });
   }
 
   /** Moves on once the end of a match has been seen. */
@@ -411,22 +605,22 @@ class Room {
         this.tellSeats();
       }
     }
-    if (this.host && !this.host.conn && now - this.host.awayAt > STANDIN) {
-      const next = this.members.find(q => q.conn);
+    if (!this.open && this.host && !this.host.conn && now - this.host.awayAt > STANDIN) {
+      const next = this.heir();
       if (next) {
         this.host = next;
-        this.tell();
+        this.all.tell(this);
       }
     }
     if (this.byeAt && now >= this.byeAt) return this.goodbye();
-    const here = this.members.some(m => m.conn);
+    const here = this.people.some(m => m.conn);
     if (here) this.emptyAt = 0;
     else this.emptyAt ||= now;
     if (this.nextAt && now >= this.nextAt && here) void this.begin(now);
   }
   /** Nobody has been here for a while. */
   done(now: number) {
-    return !this.members.length || (this.emptyAt > 0 && now - this.emptyAt > GONE);
+    return !this.people.length || (this.emptyAt > 0 && now - this.emptyAt > GONE);
   }
 }
 
@@ -473,7 +667,7 @@ export class Rooms {
   async build(place: string, seed: number, players: number, teams: number) {
     this.builds.add(place);
     try {
-      return await this.makeMap(seed, players, teams);
+      return await timed('build map', { players, teams, seed }, () => this.makeMap(seed, players, teams));
     } finally {
       this.builds.drop(place);
     }
@@ -525,6 +719,9 @@ export class Rooms {
               look: readLook(undefined),
               conn: null,
               room: null,
+              party: null,
+              games: [],
+              waits: false,
               team: -1,
               seat: -1,
               link: null,
@@ -534,6 +731,8 @@ export class Rooms {
               mute: new Set(),
               breath: 0,
               breathAt: 0,
+              chats: CHATS,
+              chatAt: 0,
             };
             this.members.set(me.token, me);
           }
@@ -543,7 +742,8 @@ export class Rooms {
           conn.say({ t: 'hi', token: me.token, back: !!me.room });
           if (me.room) {
             me.room.resync(me, now);
-            me.room.tell();
+            this.tell(me.room);
+            if (me.waits) this.follow(me, now);
           }
           return;
         }
@@ -558,7 +758,7 @@ export class Rooms {
         if (!me || me.conn !== conn) return;
         me.conn = null;
         me.awayAt = this.clock();
-        if (me.room) me.room.tell();
+        if (me.room) this.tell(me.room);
         else this.members.delete(me.token);
       },
       token: () => me?.token,
@@ -574,39 +774,78 @@ export class Rooms {
       me.askedAt = now;
       return false;
     };
-    /** Into a room, if there was place for one. */
-    const settleIn = (r: Room | null) => (r ? r.enter(me, now) : no('busy'));
     switch (m.t) {
       case 'quick': {
-        if (!(m.mode in QUICK)) return;
+        const { party } = me;
+        let games = readGames(m.games);
+        if (!games.length) return;
+        if (party && (party.host !== me || room !== party || party.phase !== 'lobby')) return;
         if (this.closing) return no('restarting');
-        this.leave(me);
-        // The busiest match that still has a place, so people end up together.
-        const best = [...this.rooms.values()]
-          .filter(r => r.open && r.options.mode === m.mode && r.members.length < r.size)
-          .sort((a, b) => b.members.length - a.members.length)[0];
-        return settleIn(best ?? this.make(true, readOptions(QUICK[m.mode], this.base), me));
+        if (party) {
+          party.games = games;
+          if (party.party.length > PARTY) return no('partyBig');
+          if (party.party.length > 1) games = games.filter(g => g !== 'duel');
+          if (!games.length) return no('partyDuel');
+        } else this.leave(me);
+        // Whoever is reconnecting goes after them once back.
+        const going = party ? party.members.filter(q => q.conn) : [me];
+        for (const q of going) q.games = games;
+        // A duel has no place for anyone else, so it is only started for those who want nothing but.
+        const more = games.filter(g => g !== 'duel'),
+          to = this.busiest(going) ?? this.make(true, this.quick(more.length ? more : games), me);
+        if (!to) return no('busy');
+        if (party) {
+          party.ended = null;
+          party.exit(going);
+          for (const q of party.members) q.waits = true;
+        }
+        to.enter(going, now);
+        return party?.tell();
       }
-      case 'create':
+      case 'create': {
         if (this.closing) return no('restarting');
         this.leave(me);
-        return settleIn(this.make(false, readOptions(m.options, this.base), me));
+        const r = this.make(false, readOptions(m.options, this.base), me);
+        if (!r) return no('busy');
+        r.games = m.games ? readGames(m.games) : [...GAMES];
+        return r.enter([me], now);
+      }
       case 'join': {
         const r = this.rooms.get(cleanCode(m.code));
-        if (!r) return no('notFound');
-        if (r === room) return room.tell();
-        if (r.members.length >= r.size) return no('full');
+        if (!r || r.open) return no('notFound');
+        if (r === me.party) return room?.tell();
+        // What it is set to play by itself doesn't keep people out of a party that can still go into a public match.
+        if (r.party.length >= Math.max(r.size, PARTY)) return no('full');
         this.leave(me);
-        r.enter(me, now);
+        r.enter([me], now);
+        if (r.out.length) this.follow(me, now);
         return;
       }
+      case 'aim':
+        if (!room || room.open || room.host !== me || room.phase !== 'lobby') return;
+        if (typeof m.find === 'boolean') room.find = m.find;
+        if (Array.isArray(m.games)) room.games = readGames(m.games);
+        return room.tell();
+      case 'back': {
+        const { party } = me;
+        if (!party || room === party) return;
+        const list = party.host === me ? party.out : [me];
+        this.part(list);
+        party.enter(list, now);
+        // Nothing starts here any more.
+        if (this.closing) for (const q of list) this.goodbye(q);
+        return;
+      }
+      case 'follow':
+        if (me.party && room === me.party && room.out.length) this.follow(me, now);
+        return;
       case 'leave':
         this.leave(me);
         return me.conn?.say({ t: 'room', room: null });
       case 'options': {
         if (!room || room.host !== me || room.open || room.phase !== 'lobby') return;
         const next = readOptions(m.options, room.options);
-        if (matchRules(next).players < room.members.length) {
+        if (matchRules(next).players < room.party.length) {
           no('tooSmall');
           return room.tell();
         }
@@ -615,7 +854,7 @@ export class Rooms {
         return room.tell();
       }
       case 'team': {
-        if (!room || room.phase !== 'lobby') return;
+        if (!room || room.open || room.phase !== 'lobby') return;
         const r = matchRules(room.options),
           t = m.team;
         if (!Number.isInteger(t) || t < 0 || t >= r.teams) return;
@@ -633,6 +872,8 @@ export class Rooms {
         me.voice = m.on === true;
         me.mute = new Set(Array.isArray(m.mute) ? m.mute.filter(Number.isInteger).slice(0, 100) : []);
         return;
+      case 'chat':
+        return room?.chat(me, m.text, now);
       case 'again':
         if (room && !tooSoon()) room.resync(me, now);
         return;
@@ -650,10 +891,63 @@ export class Rooms {
     this.rooms.set(code, r);
     return r;
   }
+  /** One of these games, set up for the public. */
+  quick(from: Game[]) {
+    return readOptions(QUICK[from[randomInt(from.length)]], this.base);
+  }
+  /** The fullest public room that all of these can go into, so people end up together. */
+  private busiest(list: Member[], not?: Room): Room | undefined {
+    return [...this.rooms.values()]
+      .filter(r => r !== not && r.takes(list))
+      .sort((a, b) => b.members.length - a.members.length)[0];
+  }
+  /** Between matches a public room goes into one at least as full, if everyone fits. */
+  merge(r: Room, now: number) {
+    const list = [...r.members],
+      to = list.length ? this.busiest(list, r) : undefined;
+    if (!to || to.members.length < list.length) return false;
+    count('rooms.merged');
+    this.part(list);
+    to.enter(list, now);
+    return true;
+  }
+  /** Brings in those who are waiting for a place beside their party. */
+  fetch(r: Room, now: number) {
+    for (const party of new Set(r.members.map(m => m.party)))
+      for (const m of party ? [...party.members] : []) if (m.waits && m.conn) this.follow(m, now);
+  }
+  /** After the party into its match, now or once there is a place. */
+  private follow(m: Member, now: number) {
+    const party = m.party!,
+      to = party.host?.room;
+    m.waits = true;
+    if (to && to !== party && !this.closing) {
+      m.games = party.host!.games;
+      if (to.takes([m])) {
+        party.exit([m]);
+        to.enter([m], now);
+      }
+    }
+    this.tell(party);
+  }
+  /** Tells a room, and wherever else its party is. */
+  tell(r: Room) {
+    for (const q of new Set([r, ...r.people.flatMap(m => [m.room, m.party])])) q?.tell();
+  }
+  /** Out of the room these are in, though not out of their party. */
+  private part(list: Member[]) {
+    const r = list[0]?.room;
+    if (!r) return;
+    r.exit(list);
+    if (r.open && !r.members.length) this.drop(r);
+  }
   private leave(m: Member) {
-    const r = m.room;
-    r?.exit(m);
-    if (r && !r.members.length) this.drop(r);
+    const { party } = m;
+    this.part([m]);
+    if (!party) return;
+    party.quit(m);
+    if (party.party.length) this.tell(party);
+    else this.drop(party);
   }
   private drop(r: Room) {
     r.shut();
@@ -676,7 +970,7 @@ export class Rooms {
     for (const r of this.rooms.values()) {
       r.tend(now);
       if (!r.done(now)) continue;
-      for (const m of [...r.members]) this.forget(m);
+      for (const m of [...r.people]) this.forget(m);
       this.drop(r);
     }
   }

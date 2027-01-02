@@ -182,6 +182,8 @@ fieldset {
 .side form,
 .stack {
   display: grid;
+  /* No wider than the panel, however long a line inside is. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
 .side nav {
@@ -210,22 +212,32 @@ fieldset {
   display: grid;
   gap: 10px;
 }
-/* The two you play alone on top, the four for teams under them. */
+/* The two you play alone on top, the five for teams under them. */
 .games {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
+}
+.games label {
+  flex: 1 1 calc(50% - 3px);
+}
+/* Three to a row, each as wide as its name needs. On a phone they don't fit, and go in twos like the rest. */
+@media (min-width: 400px) {
+  .games label:nth-of-type(n + 3):nth-of-type(-n + 5) {
+    flex-basis: auto;
+  }
 }
 .games span {
   display: grid;
   align-items: center;
   min-height: 48px;
-  padding: 0 12px;
+  padding: 0 11px;
   border-radius: 5px;
   background: var(--tile);
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.1;
+  white-space: nowrap;
   transition: background 0.1s;
 }
 .games label:hover span {
@@ -829,6 +841,24 @@ body:has(#overlay .side) #hud {
   float: left;
   padding: 0;
 }
+.share {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 160px 52px;
+  align-items: center;
+  gap: 8px 6px;
+  font-size: 16px;
+  transition: opacity 0.12s;
+}
+.share output {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.share small {
+  grid-column: 1 / -1;
+  font-size: 15px;
+  line-height: 1.3;
+  color: var(--soft);
+}
 .bind:hover {
   background: var(--tile);
 }
@@ -876,7 +906,8 @@ body:has(#overlay .side) #hud {
   color: var(--paper);
 }
 .waiting .bind:not(:has(.listening)),
-.waiting .hold {
+.waiting .hold,
+.waiting .share {
   opacity: 0.35;
 }
 .binds footer {
@@ -1886,6 +1917,68 @@ input[role='switch']:checked {
 .prompt.show {
   opacity: 1;
 }
+.watch {
+  position: absolute;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%);
+  display: grid;
+  /* The name keeps its place whatever the keys are called. */
+  grid-template-columns: 1fr 200px 1fr;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 14px;
+  border-radius: 5px;
+  background: rgb(var(--paper-rgb) / 0.85);
+  font-size: 15px;
+  white-space: nowrap;
+}
+.watch[hidden],
+.watch p[hidden] {
+  display: none;
+}
+/* Your own lead and guns say nothing about whoever you are watching. */
+.watch:not([hidden]) ~ :is(.vitals, .slots) {
+  visibility: hidden;
+}
+.watch div {
+  grid-column: 2;
+  display: grid;
+  text-align: center;
+  line-height: 1.25;
+}
+.watch div span {
+  color: var(--soft);
+}
+.watch div b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 21px;
+  font-weight: 600;
+  color: var(--c);
+}
+.watch p {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.watch p:last-child {
+  justify-content: flex-end;
+}
+.watch em {
+  font-style: normal;
+}
+.watch kbd {
+  min-width: 26px;
+  padding: 2px 7px;
+  border-radius: 3px;
+  background: var(--ink);
+  color: var(--paper);
+  font: inherit;
+  font-weight: 600;
+  text-align: center;
+}
 /* Nothing can be pressed before you have control. */
 .grab.show ~ .prompt {
   opacity: 0;
@@ -1989,6 +2082,9 @@ input[role='switch']:checked {
   padding: 2px 10px;
   border-radius: 4px;
   background: rgb(var(--paper-rgb) / 0.85);
+}
+.clock.low.under {
+  top: 120px;
 }
 .clock.low:empty {
   display: none;
@@ -2129,6 +2225,45 @@ input[role='switch']:checked {
 .spots .next b {
   scale: 0.75;
   background: none;
+}
+/* A point in domination: its letter on the color of whoever holds it, and a ring that fills as it is taken. */
+.posts {
+  position: absolute;
+  top: 82px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 16px;
+}
+b.post {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  rotate: none;
+  border: 0;
+  border-radius: 50%;
+  background: var(--own);
+  color: var(--on-color);
+  box-shadow: 0 0 0 4px rgb(var(--paper-rgb) / 0.85);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+}
+b.post em {
+  font-style: normal;
+}
+b.post.free {
+  color: var(--ink);
+}
+b.post::before {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  background: conic-gradient(var(--taker) calc(var(--k) * 360deg), transparent 0);
+  mask: radial-gradient(closest-side, transparent calc(100% - 4px), #000 calc(100% - 3.5px));
 }
 .spots span:not(:empty) {
   padding: 0 6px;
@@ -2755,6 +2890,124 @@ svg.ore {
     transform: translateX(250%);
   }
 }
+/* The public games: tick as many as you like. */
+.sheet.small.fit {
+  width: min(600px, 100%);
+}
+.ticks {
+  display: grid;
+  gap: 16px;
+  padding: 20px 28px 26px;
+}
+.ticks .lead {
+  display: grid;
+  grid-template-columns: 1fr 96px;
+  align-items: center;
+  gap: 16px;
+}
+.ticks .lead p {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.35;
+  color: var(--soft);
+}
+.ticks .lead .btn {
+  min-height: 40px;
+  padding: 0 8px;
+  font-size: 16px;
+}
+.ticks fieldset {
+  display: grid;
+  gap: 6px;
+}
+.ticks label {
+  position: relative;
+  cursor: pointer;
+}
+.ticks input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.ticks label > span {
+  display: grid;
+  grid-template-columns: 22px 1fr;
+  align-items: center;
+  column-gap: 14px;
+  padding: 9px 14px 10px;
+  border-radius: 5px;
+  background: var(--tile);
+  line-height: 1.3;
+  transition: background 0.1s;
+}
+.ticks label:hover input:enabled + span {
+  background: var(--tile-hover);
+}
+.ticks i {
+  grid-row: span 2;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--soft);
+  border-radius: 4px;
+}
+.ticks b {
+  font-size: 17px;
+  font-weight: 600;
+}
+.ticks small {
+  font-size: 15px;
+  color: var(--soft);
+}
+.ticks input:checked + span i {
+  border-color: var(--chosen);
+  background: var(--chosen);
+}
+.ticks input:checked + span i::after {
+  content: '';
+  width: 5px;
+  height: 10px;
+  margin-top: -3px;
+  border: solid var(--paper);
+  border-width: 0 2.5px 2.5px 0;
+  transform: rotate(45deg);
+}
+.ticks input:focus-visible + span,
+body.pad .ticks input:focus + span {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+.ticks input:disabled {
+  cursor: default;
+}
+.ticks input:disabled + span {
+  background: none;
+}
+.ticks input:disabled + span :is(b, small) {
+  color: var(--faint);
+}
+.ticks input:disabled + span i {
+  border-color: var(--fill-press);
+}
+/* One line, however many games are ticked, so the button never grows. */
+.match:has(> span) > span {
+  min-width: 0;
+}
+.match small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.aim:disabled input {
+  cursor: default;
+}
+.aim:disabled input:checked + span {
+  background: var(--picked);
+  color: var(--ink);
+}
 .room h2 b {
   letter-spacing: 0.04em;
 }
@@ -2994,8 +3247,120 @@ p.waiting.work {
   stroke-width: 1.6;
   stroke-linecap: round;
 }
-#hud.filming .voices {
+/* Who is talking, and under it the text chat, growing up from above your health. */
+.corner {
+  position: absolute;
+  left: 32px;
+  bottom: 136px;
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+.corner .voices {
+  position: static;
+}
+.corner > :not(.open):not(:has(p:not(.old))) {
   display: none;
+}
+.chat {
+  width: 250px;
+}
+.chat .log {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  max-height: min(150px, 30vh);
+  overflow: hidden;
+}
+.chat p {
+  flex: none;
+  max-width: 100%;
+  margin: 0;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgb(var(--paper-rgb) / 0.55);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.chat p.note {
+  font-style: italic;
+}
+.chat:not(.open) .old {
+  display: none;
+}
+.chat input {
+  display: block;
+  width: 100%;
+  height: 26px;
+  margin-top: 3px;
+  padding: 0 6px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.45);
+  border-radius: 3px;
+  outline: none;
+  background: rgb(var(--paper-rgb) / 0.8);
+  color: var(--ink);
+  font-size: 13px;
+  user-select: text;
+}
+.chat ::placeholder {
+  color: var(--soft);
+  opacity: 1;
+}
+@media (max-width: 860px) {
+  .corner {
+    left: 16px;
+  }
+}
+/* In a replay these are the health and lead of whoever got you, right above their name. */
+#hud.filming .vitals {
+  visibility: visible;
+  left: 28px;
+  bottom: calc(clamp(36px, 7vh, 64px) + 18px);
+}
+#hud.filming .gain,
+#hud.filming .orerow,
+#hud.leadless .leadrow {
+  display: none;
+}
+#hud.filming .chat {
+  visibility: visible;
+}
+/* The one who got you can be talking to you while you watch how. */
+#hud.filming .voices {
+  visibility: visible;
+}
+.talk {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 22px;
+  margin: 0;
+  font-size: 15px;
+  color: var(--soft);
+}
+.talk span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.talk svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+.talk.live {
+  font-weight: 600;
+  color: var(--ink);
+}
+.talk.warn {
+  color: var(--bad);
 }
 
 /* ---- kill feed details and badges */
@@ -3213,6 +3578,134 @@ p.waiting.work {
 }
 body:has(#overlay .side) .full:not([hidden]) {
   display: grid;
+}
+.write {
+  display: none;
+  position: fixed;
+  right: 74px;
+  top: 20px;
+  background: var(--paper);
+}
+.write.alone {
+  right: 20px;
+}
+body:has(#overlay .side) .write {
+  display: block;
+}
+.write svg {
+  display: none;
+}
+/* where the panel is as wide as the window, its heading needs the room */
+@media (max-width: 720px) {
+  .write {
+    width: 46px;
+    padding: 0;
+    place-items: center;
+  }
+  body:has(#overlay .side) .write {
+    display: grid;
+  }
+  .write span {
+    display: none;
+  }
+  .write svg {
+    display: block;
+    width: 22px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2.4;
+    stroke-linejoin: round;
+  }
+}
+body:has(#overlay .sheet) :is(.full, .write) {
+  display: none !important;
+}
+/* ---- feedback: a sheet no bigger than what it asks */
+.sheet.small {
+  width: min(560px, 100%);
+  height: auto;
+  max-height: 100%;
+}
+.sheet.small > header {
+  grid-template-columns: 1fr auto;
+}
+.sheet.small .page {
+  scrollbar-gutter: auto;
+}
+.sheet.small .tabs {
+  display: none;
+}
+.feedback form {
+  display: grid;
+  gap: 16px;
+  padding: 22px 28px 26px;
+}
+.feedback .words {
+  display: grid;
+  gap: 6px;
+  font-size: 17px;
+}
+.feedback .words small {
+  margin-left: 10px;
+  font-size: 15px;
+  color: var(--soft);
+}
+.feedback :where(textarea, [type='email']) {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 2px solid var(--fill-press);
+  border-radius: 5px;
+  background: var(--key);
+  font: inherit;
+  color: inherit;
+  user-select: text;
+}
+.feedback textarea {
+  height: 140px;
+  padding-block: 10px;
+  line-height: 1.4;
+  resize: none;
+  scrollbar-width: thin;
+}
+.feedback :where(textarea, [type='email']):hover {
+  border-color: var(--off);
+}
+.feedback :where(textarea, [type='email']):focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.feedback [aria-invalid] {
+  border-color: var(--bad) !important;
+}
+.feedback .about {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.35;
+  color: var(--soft);
+}
+.feedback .thanks {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  min-height: 320px;
+  padding: 28px;
+  text-align: center;
+  outline: none;
+}
+.feedback .thanks h3 {
+  margin: 0;
+  font-size: 30px;
+  letter-spacing: -0.02em;
+}
+.feedback .thanks p {
+  max-width: 40ch;
+  margin: 0 0 14px;
+  font-size: 17px;
+  line-height: 1.4;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 body:has(#overlay .sheet) .full {
   display: none !important;

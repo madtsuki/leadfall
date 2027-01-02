@@ -12,7 +12,8 @@ import {
   withTier,
 } from '../src/sim/alloys';
 import { FOUNDRY, mk } from '../src/sim/arena';
-import { DT, HZ, LEAD, WEAPONS } from '../src/sim/config';
+import { DT, HZ, LEAD, POST, WEAPONS } from '../src/sim/config';
+import { MAPS } from '../src/sim/maps';
 import { v3 } from '../src/sim/math';
 import { emptyInput, type Ev, type Input, World, type WorldOptions } from '../src/sim/world';
 
@@ -82,6 +83,24 @@ describe('ore', () => {
     hurt(even, 1, 200);
     hurt(rich, 1, 200);
     expect(rich.ore[0] - even.ore[0]).toBe(3 * ORE.bounty);
+  });
+  it('comes from taking a point and standing on it in domination', () => {
+    const w = new World(1, { alloys: true, rules: 'domination', players: 4, teams: 2, arena: MAPS.causeway });
+    w.phase = 'live';
+    w.players.forEach(p => (p.pos = v3(0, 50, 0)));
+    const me = w.players[0],
+      stand = (secs: number) => {
+        for (let i = 0; i < secs * HZ; i++) {
+          me.pos = { ...w.posts[0].at };
+          w.step(w.players.map(emptyInput), DT);
+        }
+      };
+    stand(POST.take + 0.2);
+    expect(w.posts[0].team).toBe(me.team);
+    expect(w.ore[0]).toBeGreaterThanOrEqual(ORE.take);
+    const had = w.ore[0];
+    stand(2);
+    expect(w.ore[0] - had).toBeCloseTo(2 * ORE.hold, 0);
   });
 });
 
@@ -203,6 +222,19 @@ describe('what alloys do', () => {
     hurt(w, 1, 50);
     expect(me.hp).toBeCloseTo(50 + 50 * ALLOY.lodestone.health);
     expect(me.lead).toBeCloseTo(10 + 50 * ALLOY.lodestone.lead);
+  });
+  it('lodestone pulls in lead, but not what you have just thrown away', () => {
+    const w = match(40),
+      me = w.players[0],
+      lie = { id: 900, vel: v3(), value: 5, rest: true, born: 0, pile: -1 };
+    give(w, 0, 'lodestone', 1);
+    me.lead = 0;
+    w.pickups = [{ ...lie, pos: v3(2.5, 0.1, 0), not: me.life }];
+    run(w, 0.5);
+    expect(me.lead).toBe(0);
+    w.pickups = [{ ...lie, pos: v3(2.5, 0.1, 0) }];
+    run(w, 0.5);
+    expect(me.lead).toBe(5);
   });
   it('plate heals on into a shield, which goes first and sooner to a blow', () => {
     const w = match(),

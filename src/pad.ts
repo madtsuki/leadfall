@@ -6,6 +6,8 @@ export const PAD_EMOTE = 13;
 export const PAD_ALLOYS = 12;
 /** Both sticks held down melt the gun in hand: too much to lose to one slip of a thumb. */
 export const PAD_MELT = [10, 11] as const;
+/** Heal and dig together, which mean nothing at once, dump lead. */
+export const PAD_DUMP = [5, 2] as const;
 /** What each button of a standard controller does in a match. */
 export const PAD: Record<number, Action> = {
   0: 'jump',
@@ -35,6 +37,7 @@ export function padName(a: Action, id = ''): string {
   if (a === 'alloys') return `Hold ${CROSS[0].replace('D', 'd')}`;
   if (a === 'melt') return 'Hold both sticks';
   const names = [...(/054c|dualsense|dualshock|playstation/i.test(id) ? SONY : XBOX), ...CROSS];
+  if (a === 'dump') return `Hold ${PAD_DUMP.map(n => names[n]).join(' + ')}`;
   // A replay is skipped with the button that changes guns, which has nothing else to do then.
   const n = a === 'skip' ? 3 : Number(Object.keys(PAD).find(k => PAD[+k] === a) ?? -1);
   return names[n] ?? '';

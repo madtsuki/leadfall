@@ -1,10 +1,12 @@
+import { drawnBy, finished, playing, running as tellRunning, timing } from './telemetry';
 import * as THREE from 'three';
 import { Bot, dealStyles, SKILLS } from './ai/bot';
 import { Sound } from './audio';
-import { type Cast, Hud, type Tag, type Spot } from './hud';
+import { Chat } from './chat';
+import { type Cast, Hud, type Tag, type PostMark, type Spot } from './hud';
 import { Controls } from './input';
 import { Rig } from './render/camera';
-import { Onlooker, toWatch } from './render/onlooker';
+import { Onlooker, toWatch, watchable } from './render/onlooker';
 import { Effects } from './render/effects';
 import { COLOR, dark, paint, paintPeople, RIVALS } from './render/palette';
 import { Stage } from './render/scene';
@@ -34,7 +36,17 @@ import { padMenu, padName } from './pad';
 import { reportCrashes } from './report';
 import { type Film, Tape } from './replay';
 import { cycle, ranDry } from './swap';
-import { emptyInput, type Ev, eyeOf, headOf, type Player, rayPlayer, World } from './sim/world';
+import {
+  emptyInput,
+  type Ev,
+  eyeOf,
+  headOf,
+  type Player,
+  type Post,
+  postName,
+  rayPlayer,
+  World,
+} from './sim/world';
 import { fill, S } from './strings';
 
 type Mode = 'menu' | 'range' | MatchMode;
@@ -70,8 +82,8 @@ const menus = new Menus(overlay, saved, {
   resume: () => resume(),
   leave: () => goHome(),
   online: () => menus.online(),
-  quick: () => go(() => online.say({ t: 'quick', mode: saved.quick })),
-  create: () => go(() => online.say({ t: 'create', options: matchOptions(saved) })),
+  quick: () => go(() => online.say({ t: 'quick', games: saved.quick })),
+  create: () => go(() => online.say({ t: 'create', options: matchOptions(saved), games: saved.quick })),
   join: code => go(() => online.say({ t: 'join', code })),
   room: {
     options: o => {
@@ -80,25 +92,42 @@ const menus = new Menus(overlay, saved, {
       online.say({ t: 'options', options: o });
     },
     team: team => online.say({ t: 'team', team }),
+    aim: o => {
+      if (o.games?.length) {
+        saved.quick = o.games;
+        save();
+      }
+      online.say({ t: 'aim', ...o });
+    },
+    find: games => online.say({ t: 'quick', games }),
+    follow: () => online.say({ t: 'follow' }),
+    back: () => {
+      if (!online.say({ t: 'back' })) goHome();
+    },
     begin: () => online.say({ t: 'begin' }),
     leave: () => leaveRoom(),
+  },
+  party: () => {
+    const r = online.room;
+    return r?.open && r.party ? (r.lead ? 'lead' : 'mate') : null;
   },
   voice: {
     state: () => voice.mic,
     people: () =>
-      net && !ended
+      net
         ? people.flatMap((id, i) =>
             i && id >= 0 ? [{ id, name: cast[i].name, color: cast[i].color, muted: muted.has(id) }] : [],
           )
-        : null,
+        : (menus.roomPeople()?.map(p => ({ ...p, muted: muted.has(p.id) })) ?? null),
     mute: (id, on) => {
       if (on) muted.add(id);
       else muted.delete(id);
-      if (on) voice.hush(people.indexOf(id));
+      if (on) voice.hush(id);
       chat();
     },
   },
   career: () => loadCareer(read('leadfall-stats')),
+  state: () => gameState(),
   hats: (list, size) => hatPictures(renderer, list, saved.hatColor, size, saved.hatWay),
   dress: () => dress(),
   sound: () => {
@@ -141,6 +170,7 @@ const stage = new Stage(),
   hud = new Hud(document.querySelector('#hud')!),
   controls = new Controls(canvas),
   perf = new Perf(document.body, renderer);
+drawnBy(perf.card, perf.software);
 stage.scene.add(fx.group);
 let men: Stickman[] = [];
 
@@ -148,6 +178,8 @@ let men: Stickman[] = [];
 const tape = new Tape();
 let ghosts: Stickman[] = [];
 let film: Film | null = null;
+/** When each point last changed hands, for the flash on its floor. */
+const claims = new Map<number, number>();
 let fell: { by: number; at: number } | null = null; // a death not yet replayed
 
 let cast: Cast[] = [];
@@ -157,6 +189,7 @@ const save = () => {
   controls.aimSensitivity = saved.aimSensitivity;
   controls.invert = saved.invert;
   controls.padSpeed = saved.padLook;
+  controls.dumpShare = saved.dumpShare;
   rig.shakeScale = saved.shake;
   rig.view = saved.fov;
   hud.cross(saved.cross, saved.crossColor, saved.crossSize);
@@ -189,6 +222,8 @@ controls.onPad = (code, down) => {
     else voiceKey(code, down);
     return;
   }
+  // Free in menus, and released there too if it was held when one came up.
+  if (controls.actionOf(code) === 'talk') return voiceKey(code, down);
   if (!down) return;
   menus.stir();
   sound.start();
@@ -316,7 +351,8 @@ async function play() {
       return begin(next, MAPS[made], players);
     }
     if (!seen) {
-      const arena = await build(saved, k => menus.building(k * 0.85));
+      const t = timing('build map', { players, mode: next }),
+        arena = await build(saved, k => menus.building(k * 0.85)).finally(t.done);
       fresh = { key: lobbyKey(saved), arena: arena!, played: false };
       menus.building(1);
       await breathe();
@@ -454,6 +490,9 @@ function enter(next: Mode, w: World, seats: Seated[]) {
   banked = next === 'menu' || next === 'range';
   mode = next;
   world = w;
+  claims.clear();
+  ranFor = 0;
+  playing({ mode: next, map: placeName(), online: !!net });
   stage.setArena(world.arena);
   for (const m of men) m.dispose();
   men = world.players.map((_, i) => {
@@ -480,9 +519,11 @@ function enter(next: Mode, w: World, seats: Seated[]) {
   mySight.plain = world.players.map((_, i) => (i ? 0 : 1));
   seated(seats);
   paused = ended = false;
+  sound.matchOver(false);
   acc = deadFor = 0;
   freshRound();
   hud.reset();
+  typing.clear();
   hud.setCast(world, cast);
   // Ready every material now, not the first time each one is seen mid-fight.
   renderer.compile(stage.scene, rig.camera);
@@ -528,6 +569,7 @@ function setTheme() {
   for (const list of [men, ghosts]) list.forEach((m, i) => m.paint(colorOf(i)));
   if (!cast.length) return;
   cast = cast.map((c, i) => ({ ...c, color: css(colorOf(i)) }));
+  typing.paint(cast.map(c => c.color));
   hud.setCast(world, cast);
   menus.voiceNews();
   if (paused && !ended) menus.refresh(menuReport());
@@ -637,6 +679,20 @@ function blowFrom(p: Player, man: Stickman, all: Player[], hit: boolean, watched
   );
 }
 
+/** Drops a body where it was hit. One that was out of sight is put where it really is first. */
+function fall(e: Extract<Ev, { t: 'death' }>) {
+  const p = world.players[e.p],
+    man = men[e.p];
+  // Not known yet: it is laid down once it is.
+  if (p.hidden) return;
+  if (vanished[e.p]) {
+    man.reset();
+    man.update(p, vec(p.pos), DT);
+    vanished[e.p] = false;
+  }
+  man.die(vec(e.pos), vec(e.dir), e.force, DT);
+}
+
 function present(e: Ev) {
   const quiet = mode === 'menu';
   const near = (id: number): V3 | null => (id === 0 && !quiet ? null : world.players[id].pos);
@@ -740,7 +796,7 @@ function present(e: Ev) {
       case 'alloy':
         if (p.alive && clearly && !film) for (let i = 0; i < 16; i++) fx.ember(man.joints[1], 1.2);
         if (!quiet && (mine || p.alive)) sound.alloy(at, e.tier);
-        if (mine) hud.took(e.alloy, e.tier);
+        if (mine) hud.tookAlloy(e.alloy, e.tier);
         break;
       case 'smelt':
         if (!quiet) sound.smelt(at);
@@ -752,6 +808,10 @@ function present(e: Ev) {
           sound.denied();
           hud.refuse(world, e.alloy, e.no);
         }
+        break;
+      case 'dump':
+        if (clearly) fx.landing(p.pos, 0.3);
+        if (!quiet) sound.dump(at);
         break;
       case 'dig':
         if (clearly) fx.fly(e.pos, () => men[id].joints[5], 0.045);
@@ -795,7 +855,7 @@ function present(e: Ev) {
       }
       break;
     case 'death': {
-      men[e.p].die(vec(e.pos), vec(e.dir), e.force, DT);
+      fall(e);
       if (e.p === 0) drowned = !!e.fall;
       if (e.fall) splash(e.pos);
       else fx.burst(e.pos, e.dir, colorOf(e.p), 26, 5.5);
@@ -843,7 +903,6 @@ function present(e: Ev) {
     case 'crumble':
       if (quiet) break;
       hud.banner(S.crumble, S.crumbleNote, 2.4);
-      news = world.time + 2.4;
       rig.shake(0.4);
       sound.tick(true);
       break;
@@ -852,7 +911,23 @@ function present(e: Ev) {
       if (e.did === 'open') {
         hud.banner(S.pointOpen, world.teams > 2 ? S.pointMostNote : S.pointOpenNote, 1.6);
         sound.tick(true);
-      } else if (e.did === 'held') sound.held(e.team === 0);
+      } else if (e.did === 'held') {
+        claims.set(0, world.time);
+        if (e.team) sound.lost();
+        else if (stoodOn(world.zoneAt())) sound.taken();
+        else sound.held();
+      }
+      break;
+    case 'post':
+      if (quiet) break;
+      hud.took(e.i, css(teamColor(e.team)), e.by);
+      claims.set(e.i, world.time);
+      if (e.team === 0 && stoodOn(world.posts[e.i].at)) {
+        hud.banner(fill(S.postYours, { name: postName(e.i) }), '', 1.5);
+        sound.taken();
+      } else if (e.team === 0) sound.held();
+      // With more than two teams, what two others do to each other is theirs to hear.
+      else if (e.from === 0 || world.teams === 2) sound.lost();
       break;
     case 'flag': {
       if (quiet) break;
@@ -867,14 +942,14 @@ function present(e: Ev) {
         if (world.phase === 'live') sound.sting(side === 0, false);
       } else if (e.did === 'taken' && e.team === 0) {
         hud.banner(S.flagTaken, fill(S.flagTakenNote, { name: cast[e.by].name }), 1.8);
-        sound.held(false);
+        sound.lost();
       } else if (e.did === 'taken' && side === 0) {
         if (e.by === 0) hud.banner(S.flagYou, world.flags[0].away ? S.flagWait : S.flagCarry, 1.8);
-        sound.held(true);
+        sound.held();
       } else if (e.did === 'back' && e.team === 0) {
         hud.banner(S.flagBack, '', 1.4);
         sound.tick(true);
-      } else if (e.did === 'dropped' && side === 0) sound.held(false);
+      } else if (e.did === 'dropped' && side === 0) sound.lost();
       break;
     }
     case 'phase':
@@ -934,14 +1009,14 @@ function splash(at: V3) {
 function unseen(e: Ev) {
   if (e.t === 'zone') {
     if (e.did === 'held') present(e);
-  } else if (e.t === 'flag') present(e);
+  } else if (e.t === 'flag' || e.t === 'post') present(e);
   else if ((e.t === 'alloy' || e.t === 'refused') && !e.p) present(e);
   else if (e.t === 'phase' || (e.t === 'spawn' && e.p === 0)) {
     endFilm();
     present(e);
   } else if (e.t === 'spawn') men[e.p].reset();
   else if (e.t === 'death') {
-    men[e.p].die(vec(e.pos), vec(e.dir), e.force, DT);
+    fall(e);
     if (world.players.length > 2) hud.kill(e.by, e.p, e);
   }
 }
@@ -961,7 +1036,8 @@ function startFilm() {
   fx.clear();
   rig.snap();
   for (const m of ghosts) m.reset();
-  hud.film(cast[by], keyOf('skip'), world.builds[by]);
+  // Online nobody is told how much lead the others have.
+  hud.film(cast[by], keyOf('skip'), !net, world.builds[by]);
   filmBy = by;
   filmSight = new Sight();
 }
@@ -1090,6 +1166,40 @@ function frame(now: number) {
   tick(Math.min(0.1, gap / 1000));
   perf.frame(gap, simMs, drawMs);
   tuneQuality(gap);
+  // Time spent hidden or in a menu says nothing about how the match runs.
+  if (mode === 'menu' || paused || ended || gap > 1000) return;
+  if ((ranFor += gap) < TELL) return;
+  ranFor = 0;
+  tellRunning(
+    { ...perf.lately, ping: net?.net.ping },
+    { mode, online: !!net, quality: saved.quality, software },
+  );
+}
+/** Milliseconds of play between one word on how it runs and the next. */
+const TELL = 30_000;
+let ranFor = 0;
+const placeName = () => Object.entries(MAPS).find(([, a]) => a === world.arena)?.[0] ?? 'generated';
+/** What is on and how it runs, to go with feedback. */
+function gameState() {
+  const round = (n?: number) => Math.round((n ?? 0) * 10) / 10,
+    { frame, worst, cpu, gpu } = perf.lately;
+  return {
+    mode,
+    map: placeName(),
+    online: !!net || !!online.room,
+    round: world.round,
+    quality: saved.quality,
+    sharpness: round(sharp),
+    theme: saved.theme,
+    controller: controls.pad,
+    card: perf.card,
+    frameMs: round(frame),
+    worstFrameMs: round(worst),
+    cpuMs: round(cpu),
+    window: `${innerWidth} x ${innerHeight}`,
+    ...(gpu !== undefined && { gpuMs: round(gpu) }),
+    ...(net && { pingMs: Math.round(net.net.ping) }),
+  };
 }
 
 // ---- the fog of war: who you can make out, and from where
@@ -1203,6 +1313,10 @@ function tick(real: number) {
       controls.swap = 0;
     }
     const lead = world.players[0].lead;
+    if (me.dump && lead < 1 && world.players[0].alive && mode !== 'menu') {
+      sound.short(0);
+      hud.lack(S.actions.dump, S.lackNone, 0);
+    }
     if (net) net.step(me, performance.now());
     else
       world.step(
@@ -1225,7 +1339,7 @@ function tick(real: number) {
     for (const e of events) film ? unseen(e) : present(e);
     if (mode !== 'menu' && !ended) running(lead, events, me.heal);
     if (lesson?.watch(events)) {
-      sound.held(true);
+      sound.held();
       if (!lesson.step) endLesson();
     }
   }
@@ -1248,23 +1362,25 @@ function tick(real: number) {
     if (net && !i) shown[0].add(project.set(net.off.x, net.off.y, net.off.z));
     const man = men[i];
     if (p.hidden) return void (vanished[i] = true);
-    if ((man.dead && p.alive) || vanished[i]) man.reset();
-    vanished[i] = false;
     man.dress(world.builds[i]);
     ghosts[i]?.dress(world.builds[i]);
-    if (man.dead) man.updateRagdoll(world.boxes, dt);
-    // The local body turns with the mouse at display rate, not at tick rate.
-    else
-      man.update(
-        i === 0 && mode !== 'menu'
-          ? Object.assign(Object.create(p), { yaw: controls.yaw, pitch: controls.pitch })
-          : p,
-        shown[i],
-        dt,
-      );
+    man.show(
+      // The local body turns with the mouse at display rate, not at tick rate.
+      i === 0 && mode !== 'menu'
+        ? Object.assign(Object.create(p), { yaw: controls.yaw, pitch: controls.pitch })
+        : p,
+      shown[i],
+      world.boxes,
+      dt,
+      vanished[i],
+    );
+    vanished[i] = false;
     if (!film) ambient(i, dt);
   });
 
+  const turn = controls.watch;
+  controls.watch = 0;
+  let mate: Player | undefined;
   if (mode === 'menu') {
     // High and wide enough to read as a match, leaning towards whoever is fighting.
     const { arena } = world;
@@ -1280,11 +1396,12 @@ function tick(real: number) {
     // Watch your own fall, then somebody who is still in it.
     deadFor += dt;
     if (fell && deadFor > 0.45) startFilm();
-    const alone = world.solo && world.players.length > 2,
-      mate =
-        (mode === 'teams' || alone) && !film && deadFor > 1.8 && (!world.comesBack || world.outOf(0))
-          ? toWatch(world, watched)
-          : undefined;
+    const alone = world.solo && world.players.length > 2;
+    if ((mode === 'teams' || alone) && !film && deadFor > 1.8 && (!world.comesBack || world.outOf(0)))
+      // What you pressed before there was anyone to watch doesn't count.
+      mate = toWatch(world, watched, watched < 0 ? 0 : turn);
+    // Your choice cuts straight there. When they go down, the camera travels to the next.
+    if (mate && turn && watched >= 0 && mate.id !== watched) rig.snap();
     watched = mate?.id ?? -1;
     if (!film && !mate && drowned) rig.watch(men[0].joints[2], dt);
     else if (!film)
@@ -1296,12 +1413,14 @@ function tick(real: number) {
         world.boxes,
         dt,
       );
-    if (mate && world.phase === 'live' && world.time > news)
-      hud.banner(' ', fill(S.watching, { name: cast[mate.id].name }), 0.4);
     if (world.comesBack && world.phase === 'live' && !world.outOf(0))
       hud.note(fill(S.backIn, { n: Math.max(1, Math.ceil(world.backIn(0))) }));
     men[0].setOpacity(1);
   }
+  hud.watch(
+    mate ? cast[mate.id] : null,
+    mate && watchable(world).length > 1 ? [keyOf('aim'), keyOf('fire')] : null,
+  );
   peer(dt);
   const looker = !me.alive && watched >= 0 ? world.players[watched] : me;
   world.players.forEach(
@@ -1323,8 +1442,8 @@ function tick(real: number) {
   controls.zoom = rig.zoom * (me.ads ? saved.aimSensitivity : 1);
   let blocked: { x: number; y: number } | null = null;
   if (mode !== 'menu' && me.alive) blocked = updateAim(cam);
-  const turn = me.alive && world.phase === 'live' && !paused ? controls.planning() : null,
-    plan = turn === null ? null : world.planWall(me, { aim, wallAimed: true, wallTurn: turn });
+  const eighths = me.alive && world.phase === 'live' && !paused ? controls.planning() : null,
+    plan = eighths === null ? null : world.planWall(me, { aim, wallAimed: true, wallTurn: eighths });
   stage.plan(plan);
   hud.plan = !plan
     ? ''
@@ -1354,7 +1473,22 @@ function tick(real: number) {
     told = true;
     hud.banner(S.nightTitle, S.nightNote, 2.4);
   }
-  stage.zone(world.zone && { at: world.zoneAt(), open: world.zone.open, color: zoneColor(), t: world.time });
+  stage.zones(
+    world.zone
+      ? [{ at: world.zoneAt(), open: world.zone.open, color: zoneColor(), t: world.time, flash: flash(0) }]
+      : world.posts.map((q, i) => ({
+          flash: flash(i),
+          at: q.at,
+          open: true,
+          color: heldBy(q.team),
+          t: world.time,
+          taking: q.contested
+            ? { color: FOUGHT, k: q.k }
+            : q.k > 0
+              ? { color: heldBy(q.by), k: q.k }
+              : undefined,
+        })),
+  );
   const actors = film && reel && world.flags.length ? reel.players() : null;
   stage.flags(
     (actors ? reel!.flags : world.flags).map((f, team) => {
@@ -1378,12 +1512,11 @@ function tick(real: number) {
   else ears.copy(cam.position);
   sound.listen(ears, cam.getWorldDirection(project));
   sound.check(performance.now());
-  voice.update(id => (net ? world.players[id].pos : null));
-  hud.voices(
-    voice.talking,
-    net && !film ? voice.heard : [],
-    performance.now() < voiceSaid.until ? voiceSaid.text : '',
-  );
+  voice.update(id => (net && world.players[people.indexOf(id)]?.pos) || null);
+  const speaking = voice.heard,
+    notice = performance.now() < voiceSaid.until ? voiceSaid.text : '';
+  hud.voices(voice.talking, net ? speaking.map(id => people.indexOf(id)).filter(i => i > 0) : [], notice);
+  if (online.room) menus.talk(voice.talking, speaking, voice.mic, keyOf('talk') || S.aKey);
   if (mode !== 'menu' && world.phase === 'countdown' && !paused) {
     const n = Math.ceil(world.phaseT);
     if (n < lastTick) {
@@ -1394,11 +1527,20 @@ function tick(real: number) {
   // Where the picture faces, which isn't where you aimed once you are down and the camera circles.
   cam.getWorldDirection(project);
   const facing = me.alive ? controls.yaw : Math.atan2(-project.x, -project.z);
-  if (mode !== 'menu') hud.update(world, facing, blocked, focal, rig.scoped, dt);
+  if (mode !== 'menu') hud.update(world, facing, blocked, focal, rig.scoped, dt, film && eye);
   if (mode !== 'menu') {
     hud.trade(world, controls.shop, controls.pad ? controls.mark : -1);
     hud.tags(world, film ? [] : tagged(cam));
-    hud.spots(film || world.phase !== 'live' ? [] : world.zone ? spots(cam) : flagSpots(cam));
+    hud.spots(
+      film || world.phase !== 'live'
+        ? []
+        : world.zone
+          ? spots(cam)
+          : world.posts.length
+            ? postSpots(cam)
+            : flagSpots(cam),
+    );
+    hud.posts(world.posts.map(postMark));
     hud.emotes(me.alive && !film ? controls.emoting() : null);
     hud.grab(controls.active && !controls.locked && !controls.pad);
   }
@@ -1432,10 +1574,18 @@ function follow(c: Client, real: number) {
 }
 
 const teamColor = (t: number) => colorOf(world.players.find(p => p.team === t)!.id);
+const FOUGHT = 0xe8a020;
+const heldBy = (t: number) => (t < 0 ? 0xffffff : teamColor(t));
+const stoodOn = (at: V3) => world.players[0].alive && world.within(world.players[0], at);
+/** 1 as a point changes hands, gone within a second. */
+function flash(i: number) {
+  const past = world.time - (claims.get(i) ?? -9);
+  return past < 0 || past > 0.9 ? 0 : (1 - past / 0.9) ** 2;
+}
 /** White while nobody has it, gold while it is fought over, else the color of whoever holds it. */
 const zoneColor = () => {
   const z = world.zone!;
-  return z.contested ? 0xe8a020 : z.team < 0 ? 0xffffff : teamColor(z.team);
+  return z.contested ? FOUGHT : heldBy(z.team);
 };
 /** Where on screen to mark a place: over it, or at the nearest edge when it is out of the picture. */
 function pin(cam: THREE.PerspectiveCamera, at: V3, up: number) {
@@ -1487,12 +1637,35 @@ function flagSpots(cam: THREE.PerspectiveCamera): Spot[] {
       far: Math.hypot(world.flags[0].home.x - me.x, world.flags[0].home.z - me.z),
       t: 0,
     });
-  // Several off the same side: each waits below the last.
-  list.sort((a, b) => a.y - b.y);
-  list.forEach((b, i) => {
-    for (const a of list.slice(0, i)) if (Math.abs(a.x - b.x) < 44 && b.y - a.y < 56) b.y = a.y + 56;
+  return spread(list);
+}
+/** Several off the same side: each waits below the last. */
+function spread(list: Spot[]) {
+  const down = [...list].sort((a, b) => a.y - b.y);
+  down.forEach((b, i) => {
+    for (const a of down.slice(0, i)) if (Math.abs(a.x - b.x) < 44 && b.y - a.y < 56) b.y = a.y + 56;
   });
   return list;
+}
+/** How a point stands in domination, for its marks. */
+const postMark = (q: Post, i: number): PostMark => ({
+  name: postName(i),
+  color: q.team < 0 ? '' : css(teamColor(q.team)),
+  taker: q.contested ? css(FOUGHT) : q.by < 0 ? '' : css(teamColor(q.by)),
+  k: q.contested ? 1 : q.k,
+});
+/** Every point in domination but the one you are on: the line under the score tells of that. */
+function postSpots(cam: THREE.PerspectiveCamera): Spot[] {
+  const me = shown[0];
+  return spread(
+    world.posts.flatMap((q, i): Spot[] => {
+      const far = Math.hypot(q.at.x - me.x, q.at.z - me.z) - ZONE.radius;
+      if (far < 0 && world.players[0].alive) return [];
+      return [
+        { ...pin(cam, q.at, 2.6), next: false, color: '', far: Math.max(0, far), t: 0, post: postMark(q, i) },
+      ];
+    }),
+  );
 }
 /** The point, and soon the next one. */
 function spots(cam: THREE.PerspectiveCamera): Spot[] {
@@ -1567,8 +1740,6 @@ function updateAim(cam: THREE.PerspectiveCamera) {
 
 /** Who you are watching while you are out. */
 let watched = -1;
-/** Until when the banner has something better to say than who you are watching. */
-let news = 0;
 /** You went into the melt. */
 let drowned = false;
 
@@ -1666,9 +1837,11 @@ const aimOf = () =>
           ? world.teams > 2
             ? S.pointMostStart
             : S.pointStart
-          : world.rules === 'flag'
-            ? S.flagStart
-            : S.ffaStart,
+          : world.rules === 'domination'
+            ? S.postStart
+            : world.rules === 'flag'
+              ? S.flagStart
+              : S.ffaStart,
         { n: world.target },
       );
 const text = (k: string) => (S as unknown as Record<string, string>)[k];
@@ -1681,11 +1854,14 @@ const score = () =>
 
 function finish(winner: number) {
   ended = true;
+  sound.matchOver(true);
+  typing.close();
   controls.active = false;
   controls.release();
   if (document.pointerLockElement) document.exitPointerLock();
   const won = winner === 0;
   bank(won);
+  finished({ mode, won, online: !!net });
   if (mode === 'ffa') {
     sound.sting(won, true);
     const r = report(won ? S.matchWon : fill(S.won, { name: cast[winner].name }), '');
@@ -1708,6 +1884,7 @@ function results(r: Report) {
   if (!net) return menus.ended(r);
   menus.over(r, {
     next: ending?.next ?? 0,
+    room: !inPublic,
     go: () => toRoom(),
   });
 }
@@ -1723,7 +1900,9 @@ function tellVoice(text: string) {
   voiceSaid.text = text;
   voiceSaid.until = performance.now() + 2500;
 }
-voice.send = b => net && online.speak(b);
+/** With others, in the room or in a match. */
+const together = () => !!net || !!online.room;
+voice.send = b => together() && online.speak(b);
 voice.changed = () => {
   menus.voiceNews();
   if (voice.mic === 'blocked') tellVoice(S.micBlocked);
@@ -1733,20 +1912,23 @@ voice.changed = () => {
 function chat() {
   online.voice(saved.voice, [...muted]);
   if (!saved.voice) voice.hush();
-  if (!saved.voice || !net) return voice.release();
+  if (!saved.voice || !together()) return voice.release();
   voice.talk(talkKey, saved.mic === 'always');
 }
 function talk(on: boolean) {
   if (on === talkKey) return;
   talkKey = on;
   // After a refusal, pressing the key asks again.
-  if (on && net && saved.voice && (voice.mic === 'blocked' || voice.mic === 'none')) void voice.listen();
+  if (on && together() && saved.voice && (voice.mic === 'blocked' || voice.mic === 'none'))
+    void voice.listen();
   chat();
 }
 function voiceKey(code: string, down: boolean) {
   const a = controls.actionOf(code);
-  if (a === 'talk') talk(down && controls.active && !!net);
-  if (a !== 'hush' || !down || !net || !controls.active) return;
+  // In a match while playing, and in the room and over the results, where there is nothing else to press it for.
+  const can = together() && (controls.active || !net || ended);
+  if (a === 'talk') talk(down && can);
+  if (a !== 'hush' || !down || !can) return;
   saved.voice = !saved.voice;
   tellVoice(saved.voice ? S.voiceOn : S.voiceOff);
   save();
@@ -1757,17 +1939,57 @@ addEventListener('mousedown', e => voiceKey(`Mouse${e.button}`, true));
 addEventListener('mouseup', e => voiceKey(`Mouse${e.button}`, false));
 addEventListener('blur', () => talk(false));
 
+// ------------------------------------------------------------------ text chat
+
+/** When Esc last closed the chat. The same press also frees the mouse, which is no reason to pause. */
+let escapedAt = -Infinity,
+  chatHinted = false;
+const justEscaped = () => performance.now() - escapedAt < 150;
+const typing = new Chat(document.querySelector('#hud .chat')!, {
+  send: text => online.say({ t: 'chat', text }),
+  opened: () => {
+    controls.active = false;
+    controls.release();
+  },
+  closed: escaped => {
+    if (escaped) escapedAt = performance.now();
+    if (mode === 'menu' || paused || ended) return;
+    controls.active = true;
+    controls.release();
+    if (!escaped && !controls.locked && document.hasFocus()) holdMouse();
+  },
+});
+/** Opens the chat, if this is the key for it. */
+function chatKey(code: string) {
+  if (controls.actionOf(code) !== 'chat' || !controls.active) return;
+  if (net) typing.show();
+  else tellVoice(S.chatOffline);
+}
+addEventListener('keydown', e => !e.repeat && chatKey(e.code));
+addEventListener('mousedown', e => chatKey(`Mouse${e.button}`));
+
 // ------------------------------------------------------------------ online
 
 let net: Client | null = null;
 /** What the server said about the end of the match, and whether you have seen it happen yet. */
 let ending: { winner: number; next: number; at: number } | null = null,
   overSeen = false;
+/** The room you were last told of is a public one. */
+let inPublic = false;
 const online = new Online({
   room(r) {
+    chat();
+    menus.voiceNews();
+    const was = inPublic;
+    inPublic = !!r?.open;
     if (!r) return;
+    if (net && was && !r.open) {
+      // Back with the party, whether you asked for it or its leader did.
+      ending = null;
+      toMenu(r.options);
+    }
     // During a match the room is out of sight. Results stay until you leave them or the next match starts.
-    if (net) return;
+    if (net) return menus.nextIn(r.next);
     menus.room(r);
   },
   start(c, seats, options) {
@@ -1789,21 +2011,17 @@ const online = new Online({
       seats.map((_, i) => seats[c.remote(i)]),
     );
     people = seats.map((_, i) => seats[c.remote(i)].id);
-    voice.hush();
     chat();
+    if (!chatHinted && keyOf('chat')) typing.note(fill(S.chatHint, { key: keyOf('chat') }));
+    chatHinted = true;
     if (again && was) pause();
   },
   voice(b) {
-    if (!net || !saved.voice) return;
-    voice.hear(b, seat => {
-      const id = seat < people.length ? net!.local(seat) : -1;
-      return id > 0 && people[id] >= 0 && !muted.has(people[id]) ? id : -1;
-    });
+    if (together() && saved.voice) voice.hear(b, id => !muted.has(id));
   },
   seats(list) {
     if (!net) return;
     const mine = list.map((_, i) => list[net!.remote(i)]);
-    people.forEach((id, i) => id !== mine[i].id && voice.hush(i));
     people = mine.map(s => s.id);
     seated(mine);
     menus.voiceNews();
@@ -1826,6 +2044,12 @@ const online = new Online({
       endOnline();
     }, 1200);
   },
+  chat(id, text) {
+    const i = people.indexOf(id);
+    if (!net || i < 0 || !text || muted.has(id)) return;
+    typing.say(i, cast[i].name, cast[i].color, text);
+  },
+  slow: () => typing.slow(),
   lost(now) {
     menus.news(now ? S.reconnecting : '');
   },
@@ -1837,7 +2061,8 @@ const online = new Online({
     menus.news('');
     const r = online.room;
     if (r && !net) return menus.room(r, p);
-    if (r && p === 'buildFailed') {
+    // Still in the room, which tries again by itself or has somebody who can.
+    if (r) {
       toMenu();
       return menus.room(r, p);
     }
@@ -1852,10 +2077,19 @@ function endOnline() {
 /** Connects if need be, then asks for something. */
 function go(ask: () => void) {
   menus.connecting();
-  const { hat, hatColor, hatWay } = saved;
-  online
-    .open(saved.name, { hat: worn(hat, new Date()), hatColor, hatWay })
-    .then(ask, () => menus.online('', 'unreachable'));
+  const { hat, hatColor, hatWay } = saved,
+    t = timing('connect');
+  online.trace = t.trace;
+  online.open(saved.name, { hat: worn(hat, new Date()), hatColor, hatWay }).then(
+    () => {
+      t.done();
+      ask();
+    },
+    () => {
+      t.done(false);
+      menus.online('', 'unreachable');
+    },
+  );
 }
 function goHome() {
   online.close();
@@ -1891,9 +2125,12 @@ perf.network = () =>
       })
     : undefined;
 
+let pausedAt = 0;
 function pause() {
   if (mode === 'menu' || paused || ended) return;
   paused = true;
+  pausedAt = performance.now();
+  typing.close();
   talk(false);
   if (net) online.say({ t: 'stats' });
   controls.active = false;
@@ -1913,7 +2150,11 @@ function capture() {
   controls.active = true;
   controls.release();
   (document.activeElement as HTMLElement | null)?.blur();
-  // Raw mouse input where supported; browsers refuse a re-lock for about a second after Esc, so a click retries.
+  holdMouse();
+}
+/** Browsers refuse this from Esc itself and for about a second after it, so the next key or click tries again. */
+function holdMouse() {
+  // Raw mouse input where supported.
   const lock = canvas.requestPointerLock as (o?: object) => Promise<void> | undefined;
   const raw = lock.call(canvas, { unadjustedMovement: true });
   controls.raw = false;
@@ -1929,7 +2170,12 @@ canvas.addEventListener('mousedown', () => {
   if (controls.active && !controls.locked) capture();
 });
 document.addEventListener('pointerlockchange', () => {
-  if (!document.pointerLockElement && controls.active) pause();
+  if (!document.pointerLockElement) {
+    // Browsers keep the Esc that does this to themselves, so losing the mouse is how it shows.
+    if (typing.open && document.hasFocus()) typing.escape();
+    else if (controls.active && !justEscaped()) pause();
+    // Granted only after the menu was opened again.
+  } else if (!controls.active && !typing.open) document.exitPointerLock();
 });
 addEventListener('keydown', e => {
   if (e.code === 'F3') {
@@ -1938,9 +2184,27 @@ addEventListener('keydown', e => {
     save();
   }
   if (!e.repeat && controls.actionOf(e.code) === 'skip') skipFilm();
-  if (e.code !== 'Escape' || mode === 'menu' || ended) return;
-  if (!paused) pause();
+  if (mode === 'menu' || ended) return;
+  if (paused) return pausedKey(e);
+  if (e.code === 'Escape' || (plainTab(e) && !controls.actionOf('Tab'))) {
+    e.preventDefault();
+    if (!e.repeat && !(e.code === 'Escape' && justEscaped())) pause();
+  } else if (!e.repeat && controls.active && !controls.locked) holdMouse();
 });
+const plainTab = (e: KeyboardEvent) => e.code === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey;
+/** The keys that opened the menu close it. The arrows move through it, since Tab no longer does. */
+function pausedKey(e: KeyboardEvent) {
+  if (!menus.canResume) return;
+  const way = { ArrowUp: 'Pad12', ArrowDown: 'Pad13', ArrowLeft: 'Pad14', ArrowRight: 'Pad15' }[e.code];
+  if (way) {
+    e.preventDefault();
+    return padMenu(overlay, way);
+  }
+  if (e.code !== 'Escape' && (!plainTab(e) || e.shiftKey || controls.actionOf('Tab'))) return;
+  e.preventDefault();
+  // Some browsers also report the Esc that let go of the mouse, which has just opened the menu.
+  if (!e.repeat && performance.now() - pausedAt > 150) resume();
+}
 document.addEventListener('visibilitychange', () => {
   sound.mute(document.hidden);
   if (document.hidden) pause();

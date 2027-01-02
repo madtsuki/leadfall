@@ -1,5 +1,5 @@
 import type { WeaponId } from '../sim/config';
-import { WEAPON_ORDER } from '../sim/config';
+import { LEAD, WEAPON_ORDER } from '../sim/config';
 import { ALLOYS } from '../sim/alloys';
 import { EMOTES } from '../sim/emotes';
 import { emptyInput, type Input } from '../sim/world';
@@ -45,6 +45,7 @@ export function round(i: Input): Input {
   o.yaw = near16(wrap16(i.yaw)) * (TURN / ANGLE);
   o.pitch = near16(wrap16(i.pitch)) * (TURN / ANGLE);
   o.wallTurn = ((i.wallTurn % 8) + 8) % 8;
+  o.dump = Math.min(100, Math.max(0, Math.round(i.dump / LEAD.dumpStep) * LEAD.dumpStep));
   o.aim = needsAim(i)
     ? { x: reach(i.aim.x) / AIM, y: reach(i.aim.y) / AIM, z: reach(i.aim.z) / AIM }
     : { x: 0, y: 0, z: 0 };
@@ -71,9 +72,10 @@ export function writeUpload(w: Writer, u: Upload) {
     if (w.flag(now.keys !== was.keys)) w.u(now.keys, Z + 2);
     if (w.flag(now.yaw !== was.yaw || now.pitch !== was.pitch))
       w.s(near16(now.yaw - was.yaw), 5).s(near16(now.pitch - was.pitch), 4);
-    if (w.flag(!!i.select || i.wall || i.melt || !!i.emote || !!i.alloy)) {
+    if (w.flag(!!i.select || i.wall || i.melt || !!i.dump || !!i.emote || !!i.alloy)) {
       w.u(i.select ? WEAPON_ORDER.indexOf(i.select) + 1 : 0, 3);
       w.flag(i.melt);
+      if (w.flag(!!i.dump)) w.u(Math.round(i.dump / LEAD.dumpStep), 5);
       w.u(i.emote, 4);
       w.u(i.alloy, 3);
       if (w.flag(i.wall) && w.flag(i.wallAimed)) w.u(i.wallTurn, 3);
@@ -118,6 +120,7 @@ export function readUpload(r: Reader, last: number, newest: number): Upload {
     if (r.flag()) {
       i.select = (WEAPON_ORDER[r.u(3) - 1] as WeaponId | undefined) ?? null;
       i.melt = r.flag();
+      if (r.flag()) i.dump = Math.min(100, r.u(5) * LEAD.dumpStep);
       const emote = r.u(4);
       i.emote = emote <= EMOTES.length ? emote : 0;
       const alloy = r.u(3);

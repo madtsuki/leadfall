@@ -6,7 +6,7 @@ import { type Conn, Rooms } from '../server/rooms';
 import { navGrid } from '../src/ai/nav';
 import { Lanes } from '../src/net/lanes';
 import { type ToClient, VERSION } from '../src/net/protocol';
-import { EARSHOT, Leveler, Order, packVoice, PIECE, RATE, readVoice } from '../src/net/voice';
+import { EARSHOT, Leveler, Order, packVoice, PIECE, RATE, readSpeech } from '../src/net/voice';
 import { load } from '../src/settings';
 import { generate } from '../src/sim/mapgen';
 import { rng } from '../src/sim/math';
@@ -74,7 +74,8 @@ test('pieces come out in order, without waiting long for a lost one', () => {
   expect(got.length).toBe(4);
 });
 
-test('the server passes speech only to those near, willing and not muting', async () => {
+/** A room with three people in it, before its match. */
+function three() {
   let now = 1000;
   const pool = new OnePool(() => now),
     rooms = new Rooms(
@@ -103,13 +104,23 @@ test('the server passes speech only to those near, willing and not muting', asyn
   a.hear({ t: 'create', options: { ...look, mode: 'ffa', ffa: 4 } });
   const room = [...rooms.rooms.values()][0];
   for (const p of [b, c]) p.hear({ t: 'join', code: room.code });
-  a.hear({ t: 'begin' });
-  await new Promise(r => setTimeout(r));
-  const g = [...pool.pit.matches.values()][0],
+  const begin = async () => {
+    a.hear({ t: 'begin' });
+    await new Promise(r => setTimeout(r));
+    return [...pool.pit.matches.values()][0];
+  };
+  return { a, b, c, room, rooms, begin, pass: (ms: number) => void (now += ms) };
+}
+
+test('in a fight the server passes speech only to those near, willing and not muting', async () => {
+  const { a, b, c, room, begin, pass } = three(),
+    g = await begin(),
     w = g.host.world,
     // Where people are reaches the rooms a step at a time.
-    move = () =>
-      w.players.forEach((p, i) => g.where.set([p.pos.x, p.pos.y, p.pos.z, p.alive ? 1 : 0], i * 4)),
+    move = () => {
+      w.players.forEach((p, i) => g.where.put(i, { ...p.pos, alive: p.alive, by: -1 }));
+      g.where.fighting = true;
+    },
     [sa, sb, sc] = room.members.map(m => m.seat);
   w.players[sb].pos = { ...w.players[sa].pos, x: w.players[sa].pos.x + EARSHOT - 2 };
   w.players[sc].pos = { ...w.players[sa].pos, x: w.players[sa].pos.x + EARSHOT + 2 };
@@ -119,15 +130,15 @@ test('the server passes speech only to those near, willing and not muting', asyn
   };
   say(300);
   expect(b.heard.length).toBe(1);
-  expect(readVoice(b.heard[0])).toMatchObject({ seat: sa, n: 300 });
-  expect(readVoice(b.heard[0])!.sound.length).toBe(60);
+  expect(readSpeech(b.heard[0])).toMatchObject({ id: room.members[0].id, direct: false, n: 300 });
+  expect(readSpeech(b.heard[0])!.sound.length).toBe(60);
   expect(c.heard.length + a.heard.length).toBe(0);
   // Too big, or far more than anyone can say.
   say(1, 900);
   expect(b.heard.length).toBe(1);
   for (let i = 0; i < 400; i++) say(i);
   expect(b.heard.length).toBeLessThanOrEqual(26);
-  now += 1000;
+  pass(1000);
   const so = b.heard.length;
   b.hear({ t: 'voice', on: true, mute: [room.members[0].id] });
   say(5);
@@ -144,4 +155,87 @@ test('the server passes speech only to those near, willing and not muting', asyn
   w.players[sa].alive = true;
   say(9);
   expect(b.heard.length).toBe(so + 1);
+});
+
+test('a kill lets the two talk for a while, wherever they are', async () => {
+  const { a, b, c, room, rooms, begin, pass } = three(),
+    g = await begin(),
+    w = g.host.world,
+    [sa, sb, sc] = room.members.map(m => m.seat),
+    run = (secs: number) => {
+      for (let i = 0; i < secs * 60; i++) {
+        pass(1000 / 60);
+        rooms.run();
+      }
+    },
+    /** Who hears it, and how. */
+    say = (p: typeof a) => {
+      for (const q of [a, b, c]) q.heard.length = 0;
+      pass(1000);
+      p.play(packVoice(1, new Uint8Array(60)));
+      return [a, b, c].map(q => q.heard.map(h => (readSpeech(h)!.direct ? 'direct' : 'near')).join());
+    };
+  while (w.phase !== 'live') run(0.1);
+  // Nobody is near anybody, and nobody can really be hurt.
+  const hold = () => {
+    w.players.forEach(p => {
+      p.safe = 99;
+    });
+    run(0.05);
+    // Further apart than any arena is wide.
+    w.players.forEach((_, i) => g.where.put(i, { ...g.where.at(i), x: i * 1000 }));
+  };
+  hold();
+  expect(say(a)).toEqual(['', '', '']);
+  w.players[sb].alive = false;
+  w.events.push({
+    t: 'death', p: sb, by: sa, pos: w.players[sb].pos, dir: { x: 0, y: 0, z: 1 }, force: 1,
+    weapon: 'pistol', head: false, run: 1, badges: [], fall: false,
+  }); // prettier-ignore
+  hold();
+  expect(say(a)).toEqual(['', 'direct', '']);
+  expect(say(b)).toEqual(['direct', '', '']);
+  expect(say(c)).toEqual(['', '', '']);
+  expect(sc).not.toBe(sb);
+  for (let i = 0; i < 220; i++) hold();
+  expect(say(a)).toEqual(['', '', '']);
+  expect(say(b)).toEqual(['', '', '']);
+});
+
+test('everyone in the room is heard in the lobby, before a round and once it is decided', async () => {
+  const { a, b, c, room, rooms, begin, pass } = three(),
+    id = room.members[0].id,
+    say = () => {
+      for (const q of [a, b, c]) q.heard.length = 0;
+      pass(1000);
+      a.play(packVoice(1, new Uint8Array(60)));
+      return [a, b, c].map(q => q.heard.length);
+    };
+  expect(say()).toEqual([0, 1, 1]);
+  expect(readSpeech(b.heard[0])).toMatchObject({ id, direct: true });
+  b.hear({ t: 'voice', on: true, mute: [id] });
+  expect(say()).toEqual([0, 0, 1]);
+  b.hear({ t: 'voice', on: true, mute: [] });
+  const g = await begin(),
+    w = g.host.world;
+  const step = () => {
+    pass(20);
+    rooms.run();
+  };
+  step();
+  expect(w.phase).toBe('countdown');
+  expect(say()).toEqual([0, 1, 1]);
+  // The dead are heard too once nobody is fighting.
+  w.phase = 'over';
+  w.players[room.members[0].seat].alive = false;
+  g.where.put(room.members[0].seat, { x: 1e4, y: 0, z: 0, alive: false, by: -1 });
+  g.where.fighting = false;
+  expect(say()).toEqual([0, 1, 1]);
+  // And when the match has ended, on the results and back in the lobby.
+  g.where.fighting = true;
+  room.match!.over = true;
+  expect(say()).toEqual([0, 1, 1]);
+  room.shut();
+  room.phase = 'lobby';
+  expect(say()).toEqual([0, 1, 1]);
 });

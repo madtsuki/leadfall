@@ -21,6 +21,17 @@ for (const fine of ['dickson', 'dickens', 'dickinson', 'mishit', 'nazir', 'nazim
   words.addPhrase(b => b.addWhitelistedTerm(fine));
 const matcher = new RegExpMatcher({ ...words.build(), ...englishRecommendedTransformers });
 
+/** What somebody wrote in the chat, with offensive words starred out. */
+export function mild(text: string) {
+  if (decent(text)) return text;
+  const out = text
+    .split(' ')
+    .map(w => (decent(w) ? w : '*'.repeat(w.length)))
+    .join(' ');
+  // Spread over several words, no single one is to blame.
+  return decent(out) ? out : '***';
+}
+
 export function decent(name: string) {
   // Repeated letters are folded together by the library, so this one needs its own check.
   if (/(?<!\p{L})k[^\p{L}\p{N}]*k[^\p{L}\p{N}]*k(?!\p{L})/iu.test(name)) return false;

@@ -10,7 +10,7 @@ import { emoteWheel } from './emotesUi';
 import { EMOTES } from './sim/emotes';
 import { Cues } from './cues';
 import { clamp, damp } from './sim/math';
-import type { World } from './sim/world';
+import { type Player, postName, type World } from './sim/world';
 
 /** Who is who this match. Index is the player id; 0 is you. */
 export interface Cast {
@@ -39,6 +39,20 @@ export interface Spot {
   far: number; // metres
   t: number; // seconds until it moves or opens
   flag?: 'home' | 'out' | 'down'; // a flag, and how it is
+  post?: PostMark;
+}
+/** A point in domination: whose it is, and who is taking it and how far along. No color is nobody. */
+export interface PostMark {
+  name: string;
+  color: string;
+  taker: string;
+  k: number;
+}
+function setPost(b: HTMLElement, m: PostMark) {
+  b.classList.toggle('free', !m.color);
+  b.style.setProperty('--own', m.color || 'var(--paper)');
+  b.style.setProperty('--taker', m.taker || 'transparent');
+  b.style.setProperty('--k', m.k.toFixed(3));
 }
 const SPOTS = 5;
 
@@ -47,6 +61,7 @@ export class Hud {
   private slots: HTMLElement[];
   private shownLead = 0;
   private hpGhost = 100;
+  private whose = 0;
   private markAge = 9;
   private markSize = 1;
   private markTilt = 0;
@@ -82,14 +97,16 @@ export class Hud {
       <div class="cues" aria-hidden="true"></div>
       <div class="score"><span></span>${pips('you')}${pips('foe')}<span></span></div>
       <div class="sides"></div>
-      <div class="tally"></div><div class="spots" aria-hidden="true">${`<div><b>${flagIcon}</b><span></span></div>`.repeat(SPOTS)}</div>
+      <div class="tally"></div><div class="spots" aria-hidden="true">${`<div><b>${flagIcon}<em></em></b><span></span></div>`.repeat(SPOTS)}</div>
+      <div class="posts" aria-hidden="true"></div>
       <ol class="board"></ol><div class="clock"></div>
       <div class="feed" aria-live="off"></div><div class="earned" role="status"></div><div class="tags"></div>
       <div class="grab">${S.clickToAim}</div>
       <div class="banner" role="status"><b></b><span></span></div>
       <div class="lack" role="status"><b></b><span></span><i></i></div>
       <div class="prompt"><b></b><span></span><i></i></div>
-      <div class="voices" aria-hidden="true"></div>
+      <div class="watch" role="status" hidden><p><kbd></kbd><em>${S.watchBack}</em></p><div><span>${S.watching}</span><b></b></div><p><em>${S.watchNext}</em><kbd></kbd></p></div>
+      <div class="corner"><div class="voices" aria-hidden="true"></div><div class="chat"></div></div>
       <div class="lesson" hidden><small></small><b></b><p></p><div><i></i></div><p class="pass"></p></div>
       <div class="vitals">
         <div class="orerow" aria-label="${S.ore}" hidden><kbd></kbd>${oreIcon}<b>0</b><span class="oregain"></span><div class="kit"></div></div>
@@ -119,6 +136,7 @@ export class Hud {
       'clock',
       'tally',
       'spots',
+      'posts',
       'feed',
       'earned',
       'voices',
@@ -129,6 +147,7 @@ export class Hud {
       'orerow',
       'oregain',
       'shield',
+      'watch',
       'lack',
       'leadrow',
       'emotes',
@@ -201,6 +220,9 @@ export class Hud {
           .join('')
       : '';
     this.spots([]);
+    e.posts.innerHTML = w.posts.map((_, i) => `<b class="post"><em>${postName(i)}</em></b>`).join('');
+    e.posts.hidden = !w.posts.length;
+    e.clock.classList.toggle('under', w.posts.length > 0);
     // Two teams sit under their scores. More than two carry their round wins in their own column.
     e.sides.classList.toggle('many', many);
     e.sides.innerHTML = Array.from({ length: teams ? w.teams : 0 }, (_, t) => {
@@ -250,6 +272,31 @@ export class Hud {
     d.append(way);
     this.feedLine(d);
   }
+  /** Who took which point in domination. */
+  took(i: number, team: string, by: number) {
+    // Its letter jumps, so you see which one without reading the feed.
+    if (!calm)
+      this.el.posts.children[i]?.animate(
+        [
+          { scale: 1, offset: 0 },
+          { scale: 1.5, offset: 0.2 },
+          { scale: 1.5, offset: 0.5 },
+          { scale: 1, offset: 1 },
+        ],
+        { duration: 800, easing: 'ease-out' },
+      );
+    const d = document.createElement('div'),
+      who = document.createElement('b'),
+      way = document.createElement('span');
+    d.className = by === 0 ? 'mine' : '';
+    who.textContent = this.cast[by].name;
+    who.style.setProperty('--c', this.cast[by].color);
+    way.className = 'flagged';
+    way.style.setProperty('--c', team);
+    way.textContent = fill(S.postFeed, { name: postName(i) });
+    d.append(who, way);
+    this.feedLine(d);
+  }
   private feedLine(d: HTMLElement) {
     this.el.feed.prepend(d);
     while (this.el.feed.children.length > 4) this.el.feed.lastChild!.remove();
@@ -271,7 +318,7 @@ export class Hud {
     });
   }
   /** An alloy of your own, among the badges. */
-  took(a: Alloy, tier: number) {
+  tookAlloy(a: Alloy, tier: number) {
     const d = document.createElement('div');
     d.className = 'forged';
     d.innerHTML = `${alloyIcon(a)}<span>${fill(S.alloyGot, { name: S.alloys[a].name, n: 'I'.repeat(tier) })}</span>`;
@@ -386,15 +433,17 @@ export class Hud {
           : z.team < 0
             ? S.pointFree
             : fill(S.pointHeld, { name: S.teamNames[z.team] })
-      : w.flags.length
-        ? this.flagLine(w)
-        : isFinite(lives)
-          ? lives < 0
-            ? S.livesOut
-            : lives
-              ? fill(S.livesLeft, { n: lives + 1 })
-              : S.livesLast
-          : '';
+      : w.posts.length
+        ? this.postLine(w)
+        : w.flags.length
+          ? this.flagLine(w)
+          : isFinite(lives)
+            ? lives < 0
+              ? S.livesOut
+              : lives
+                ? fill(S.livesLeft, { n: lives + 1 })
+                : S.livesLast
+            : '';
     const line = [clock(w.timeLeft), says].filter(Boolean).join('  \u00b7  ');
     if (this.el.clock.textContent !== line) this.el.clock.textContent = line;
   }
@@ -407,13 +456,35 @@ export class Hud {
     if (own.away) return `${S.flagDown}, ${fill(S.seconds, { n: Math.ceil(own.t) })}`;
     return mate ? fill(S.flagMate, { name: this.cast[mate.by].name }) : S.flagGo;
   }
-  /** Marks for the point and the next one, or for every flag. */
+  /** The point you are standing on, or else how many are yours. */
+  private postLine(w: World) {
+    const me = w.players[0],
+      i = me.alive ? w.posts.findIndex(q => w.within(me, q.at)) : -1,
+      q = w.posts[i],
+      name = postName(i);
+    if (!q) return fill(S.postCount, { n: w.posts.filter(p => p.team === 0).length, of: w.posts.length });
+    if (q.contested) return fill(S.postContested, { name });
+    // What somebody else had begun has to be undone first.
+    if (q.by > 0) return fill(S.postLosing, { name });
+    return fill(q.team === 0 ? S.postYours : S.postTaking, { name });
+  }
+  /** The points in domination, all in a row under the score. */
+  posts(list: PostMark[]) {
+    list.forEach((m, i) => setPost(this.el.posts.children[i] as HTMLElement, m));
+  }
+  /** Marks for the point and the next one, for every point in domination, or for every flag. */
   spots(list: Spot[]) {
     [...(this.el.spots.children as HTMLCollectionOf<HTMLElement>)].forEach((d, i) => {
       const s = list[i];
       d.hidden = !s;
       if (!s) return;
       d.className = s.flag ? `flag ${s.flag}` : s.next ? 'next' : '';
+      const mark = d.children[0] as HTMLElement;
+      mark.className = s.post ? 'post' : '';
+      if (s.post) {
+        setPost(mark, s.post);
+        if (mark.children[1].textContent !== s.post.name) mark.children[1].textContent = s.post.name;
+      }
       d.style.setProperty('--c', s.color);
       d.style.transform = `translate(${s.x.toFixed(1)}px, ${s.y.toFixed(1)}px) translate(-50%, -50%)`;
       const t =
@@ -500,9 +571,13 @@ export class Hud {
     this.bannerT = secs;
   }
 
-  /** Bars across the top and bottom say this is a replay, and whose eyes it is through. */
-  film(by: Cast | null, key = '', build = 0) {
+  /**
+   * Bars across the top and bottom say this is a replay, and whose eyes it is through. Their health shows above the
+   * caption, and their lead where it is known.
+   */
+  film(by: Cast | null, key = '', lead = true, build = 0) {
     this.root.classList.toggle('filming', !!by);
+    this.root.classList.toggle('leadless', !!by && !lead);
     if (!by) return;
     const [b, note] = this.root.querySelectorAll<HTMLElement>('.film b, .film span');
     b.textContent = S.replay;
@@ -514,8 +589,25 @@ export class Hud {
     this.cues.clear();
   }
 
+  private watching = '';
+  /** Who you are watching while you are out, and the keys for the one before and the next when there are others. */
+  watch(who: Cast | null, keys: string[] | null) {
+    const now = who ? [who.name, who.color, ...(keys ?? [])].join('|') : '';
+    if (now === this.watching) return;
+    this.watching = now;
+    const e = this.el.watch;
+    e.hidden = !who;
+    if (!who) return;
+    e.style.setProperty('--c', who.color);
+    $(e, 'b').textContent = who.name;
+    e.querySelectorAll('p').forEach((p, i) => {
+      p.hidden = !keys?.[i];
+      $(p, 'kbd').textContent = keys?.[i] ?? '';
+    });
+  }
+
   private talkers = '';
-  /** Who is speaking near you, and whether you are. */
+  /** Who you hear speaking, and whether you are. */
   voices(you: boolean, ids: number[], news = '') {
     const key = `${you}|${ids}|${news}`;
     if (key === this.talkers) return;
@@ -578,14 +670,23 @@ export class Hud {
     focal: number,
     scoped: number,
     dt: number,
+    /** Whose eyes a replay is through: the health and lead shown are theirs. */
+    seen: Player | null = null,
   ) {
     const me = w.players[0],
+      who = seen ?? me,
       e = this.el;
+    // Going over to somebody else's, or back to yours, is not a loss to play out.
+    if (who.id !== this.whose) {
+      this.whose = who.id;
+      this.shownLead = who.lead;
+      this.hpGhost = Math.max(0, who.hp);
+    }
     this.shownLead =
-      Math.abs(me.lead - this.shownLead) < 0.6 ? me.lead : damp(this.shownLead, me.lead, 16, dt);
-    e.leadnum.textContent = me.infiniteLead
+      Math.abs(who.lead - this.shownLead) < 0.6 ? who.lead : damp(this.shownLead, who.lead, 16, dt);
+    e.leadnum.textContent = who.infiniteLead
       ? '∞'
-      : String(me.lead < 1 ? 0 : Math.floor(this.shownLead + 1e-3));
+      : String(who.lead < 1 ? 0 : Math.floor(this.shownLead + 1e-3));
     this.bump = Math.max(0, this.bump - dt * 6);
     this.deny = Math.max(0, this.deny - dt * 3);
     e.leadnum.style.transform = `translateX(${Math.sin(this.deny * 28) * this.deny * 7}px) scale(${1 + this.bump * 0.1})`;
@@ -595,24 +696,24 @@ export class Hud {
     // The ingot melts away with the last hundred, down to an empty mold.
     e.leadrow.style.setProperty(
       '--full',
-      me.infiniteLead ? '1' : clamp(this.shownLead / 100, 0, 1).toFixed(2),
+      who.infiniteLead ? '1' : clamp(this.shownLead / 100, 0, 1).toFixed(2),
     );
-    e.leadrow.classList.toggle('out', me.lead < 1);
+    e.leadrow.classList.toggle('out', who.lead < 1);
     this.gainT -= dt;
     e.gain.textContent = `+${Math.round(this.gained)}`;
     e.gain.style.opacity = me.infiniteLead || this.gained < 0.5 ? '0' : String(clamp(this.gainT * 2.5, 0, 1));
 
-    const hp = Math.max(0, me.hp);
+    const hp = Math.max(0, who.hp);
     this.hpGhost = this.hpGhost > hp ? damp(this.hpGhost, hp, 4, dt) : hp;
     e.fill.style.transform = `scaleX(${hp / 100})`;
     e.ghost.style.transform = `scaleX(${this.hpGhost / 100})`;
     e.hpn.textContent = String(Math.ceil(hp));
-    const most = w.shieldOf(me);
+    const most = w.shieldOf(who);
     e.shield.hidden = !most;
     if (most) {
       e.shield.style.width = `${most}%`;
-      (e.shield.firstChild as HTMLElement).style.transform = `scaleX(${clamp(me.shield / most, 0, 1)})`;
-      if (me.shield > 0.5) e.hpn.textContent += ` + ${Math.ceil(me.shield)}`;
+      (e.shield.firstChild as HTMLElement).style.transform = `scaleX(${clamp(who.shield / most, 0, 1)})`;
+      if (who.shield > 0.5) e.hpn.textContent += ` + ${Math.ceil(who.shield)}`;
     }
     if (w.alloys) this.purse(w, dt);
 
@@ -686,7 +787,9 @@ export class Hud {
     e.dmg.style.transform = `scale(${1 + Math.max(0, 1 - this.dmgAge / 0.09) * 0.35})`;
     this.cues.update(viewYaw, me.pos, dt);
     this.vig = Math.max(0, this.vig - dt * 1.6);
-    e.vig.style.opacity = String(Math.max(this.vig * 0.75, me.alive ? clamp((32 - hp) / 32, 0, 1) * 0.5 : 0));
+    e.vig.style.opacity = String(
+      Math.max(this.vig * 0.75, me.alive ? clamp((32 - me.hp) / 32, 0, 1) * 0.5 : 0),
+    );
 
     this.bannerT -= dt;
     e.banner.style.opacity = String(clamp(this.bannerT * 4, 0, 1));

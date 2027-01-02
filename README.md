@@ -3,15 +3,15 @@
 A third-person stick-figure shooter where lead is your ammo, your guns, your cover and your healing.
 Against bots or online: duel, free-for-all (4 to 10 players) and teams (2 to 4 teams of 2 to 5). There is a practice range too, and a two-minute guided
 first run on it. Plays with mouse and keyboard or a controller.
-Teams play to survive rounds, for kills (with or without limited lives), to hold a point that moves, or to capture each other's flags. Guns: pistol, SMG, shotgun and sniper.
+Teams play to survive rounds, for kills (with or without limited lives), to hold a point that moves, to take and keep several points at once (domination), or to capture each other's flags. Guns: pistol, SMG, shotgun and sniper.
 
 ```bash
-npm install
-npm run dev     # http://localhost:5173
-npm run server  # match server for online play, on ws://localhost:8787
-npm test        # movement, lead economy, full matches, and online play over bad connections
-npm run build
-npm run simulate -- ffa crucible normal  # bot matches without a screen, and how they played
+pnpm install
+pnpm run dev     # http://localhost:5173
+pnpm run server  # match server for online play, on ws://localhost:8787
+pnpm test        # movement, lead economy, full matches, and online play over bad connections
+pnpm run build
+pnpm run simulate ffa crucible normal  # bot matches without a screen, and how they played
 ```
 
 Press F3 in a match for frame rate, input delay, processor and graphics time, and what is limiting it.
@@ -20,22 +20,37 @@ Refresh the page after changing code; hot reload is off so a save never interrup
 
 ## Putting it online
 
-`npm run release` builds the game and packs it as `release/leadfall-web.zip`, with `index.html` at the top. It is all
+`pnpm run release` builds the game and packs it as `release/leadfall-web.zip`, with `index.html` at the top. It is all
 static files with relative paths, so it works at the top of a site, in a folder, or inside a game portal's frame.
 
 - **itch.io:** upload the zip, tick "This file will be played in the browser", and turn on the fullscreen button.
 - **Any static host:** serve the contents of `dist/`.
-- **Link previews:** set the final address when building, such as `SITE_URL=https://example.com/leadfall/ npm run build`
-  (PowerShell: `$env:SITE_URL='https://example.com/leadfall/'; npm run build`). Without it, shared links have no picture.
+- **Link previews:** set the final address when building, such as `SITE_URL=https://example.com/leadfall/ pnpm run build`
+  (PowerShell: `$env:SITE_URL='https://example.com/leadfall/'; pnpm run build`). Without it, shared links have no picture.
+
+### Releases
+
+Releases use [changesets](https://github.com/changesets/changesets) ([.changeset/README.md](.changeset/README.md)):
+
+1. Every change a player would notice adds a changeset: `pnpm run changeset`. Pull requests are checked for one.
+2. On main, the `version` workflow keeps a **Release** pull request open that bumps `package.json` and writes
+   `CHANGELOG.md`.
+3. Merging it tags `vX.Y.Z`, and the `release` workflow builds the game, checks that it serves, and creates the GitHub
+   release with `leadfall-web.zip`.
+
+Set the repository variables `VITE_SERVER_URL` and `SITE_URL` to build them into the released zip. Starting the
+`release` workflow by hand on a branch only builds and tests. Uploading to itch.io and deploying the match server are
+separate steps.
 
 ### The match server
 
 Sites like itch.io only host files, so online play needs one Node server running somewhere else:
-`npm ci`, `npm run build`, `npm run build:server`, then `npm start`. It also serves the game itself from `dist/`.
+`pnpm install --frozen-lockfile`, `pnpm run build`, `pnpm run build:server`, then `pnpm start`. It also serves the game
+itself from `dist/`.
 
 All of its settings are environment variables, read and checked once in `server/config.ts`. Each is optional. One that
 makes no sense stops the server from starting, and the log names every such setting. On your own machine, copy
-`.env.example` to `.env` for `npm run server`; `npm start` only reads the real environment.
+`.env.example` to `.env` for `pnpm run server`; `pnpm start` only reads the real environment.
 
 | Setting            | Where              | What it does                                                                                               |
 | ------------------ | ------------------ | ---------------------------------------------------------------------------------------------------------- |
@@ -69,6 +84,34 @@ Rooms and matches live in the memory of one server, and nothing is kept on disk.
 rooms, so grow with `MATCH_THREADS` and a bigger machine, not with more copies behind one address.
 
 Crashes in a player's browser are sent to `/report` and written to the server's log: the error and the browser, no names.
+With Sentry on, they go there instead.
+
+### Sentry
+
+Off until it is given a DSN, one for the page and one for the server. They can be the same project or two.
+
+| Setting                                             | Where              | What it does                                                                                       |
+| --------------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------- |
+| `VITE_SENTRY_DSN`                                   | building the game  | Turns it on in the page, and brings up the Feedback button                                         |
+| `SENTRY_DSN`                                        | running the server | Turns it on in the server                                                                          |
+| `VITE_SENTRY_ENVIRONMENT`, `SENTRY_ENVIRONMENT`     | both               | `production`, or on Railway the server uses the environment's name                                 |
+| `SENTRY_RELEASE`                                    | both               | Names the version. On Railway it is the commit                                                     |
+| `VITE_SENTRY_TRACES`, `SENTRY_TRACES`               | both               | Share that is timed, 0 to 1 (1)                                                                    |
+| `VITE_SENTRY_PROFILES`, `SENTRY_PROFILES`           | both               | Share of visits (0.25) and of servers (1) that are profiled                                        |
+| `SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, `SENTRY_PROJECT` | building the game  | Uploads source maps, so crashes show our code instead of the packed one. The maps are never served |
+
+- **Spans:** the server makes them with OpenTelemetry, which Sentry picks up. In the page Sentry makes them itself, and
+  connecting to a match is one trace across both. `server/telemetry.ts` and `src/telemetry.ts` hold all of it.
+- **Metrics:** players, rooms, matches and load on the server; frame, processor and graphics times and ping in the page,
+  every 30 s of play.
+- **Profiles:** in the page only in Chrome and Edge, and only from a server that sends `Document-Policy: js-profiling`, as
+  this one does and itch.io doesn't. On the server, 10 s of each minute somebody is on, and only the main thread: Sentry
+  can't profile the threads that play matches. They need a pay-as-you-go budget in Sentry: without one it turns them
+  away, and the rest still works.
+- **Feedback:** the button in the corner of every menu. What is written goes to Sentry's User Feedback with the kind of
+  match and how the game was running. An email address is optional. What Sentry takes
+  for spam goes to the Spam folder there, without an alert.
+- **Left out:** IP addresses, names, room codes and chat. Sentry itself adds the rough place (city) a message came from.
 
 It needs a mouse and keyboard or a controller, and a browser with WebGL 2.
 
@@ -90,8 +133,18 @@ It needs a mouse and keyboard or a controller, and a browser with WebGL 2.
   corrected if the server disagrees. Hits are judged by what you saw, up to 300 ms back.
 - **Connection:** every match message can be lost without harm. Each player has six WebSockets, so a lost packet only
   holds up one of them, and UDP through WebRTC on top when the server offers it.
-- **Proximity chat:** speech goes through the server, which passes it on within 32 m. Players never see each other's
-  addresses. The listener's side levels every voice, so nobody can blare. See `src/net/voice.ts`.
+- **Voice chat:** speech goes through the server. In a fight it is passed on within 32 m, and between the two sides of a
+  kill for 10 s wherever they are. In the lobby, between rounds and after the match everyone in the room hears everyone.
+  Players never see each other's addresses. The listener's side levels every voice, so nobody can blare. See `src/net/voice.ts`.
+- **Quick match:** you tick the games you would play, all of them at first, and land in the fullest public match of
+  those, or a new one with bots. After each match the room goes on to another game that everyone in it ticked, or moves
+  into a fuller room if all of them fit there. Every public game but the duel has 8 places, so nobody is dropped.
+- **Parties:** a party has a code and a room of its own, which it keeps while it is out in a public match. Up to 4 go in
+  together, always on the same side, and only the leader takes them in or back. Whoever joins later follows as soon as
+  there is a place. Bigger parties can play private matches. `tests/party.test.ts` holds the rules.
+- **Text chat:** Enter opens it in online matches, Enter again sends and closes, Esc drops what was typed. Lines go to the
+  whole room through the server, which stars out offensive words and stops floods. Muting someone hides what they write
+  too. See `src/chat.ts`.
 - **Determinism:** same seed and inputs replay the same match on one machine. The sim uses ordinary floating-point
   maths, so results are not guaranteed identical across different platforms.
 
@@ -130,7 +183,7 @@ leave out `melt`. Mark a thin wall `plug` and bots will shoot their way through 
 Everything else, and the Random choice, gets a generated map. `tests/maps.test.ts` checks that each is symmetric, open
 enough, and that every start and pile of lead can be walked to.
 
-`npm run simulate` is how the numbers were tuned. `--set=WEAPONS.sniper.forge=90` tries a change without editing,
+`pnpm run simulate` is how the numbers were tuned. `--set=WEAPONS.sniper.forge=90` tries a change without editing,
 `--fog` plays them in the fog of war, `--nightfall` into the night and `--alloys` with alloys,
 `--save=a.json` and `--with=a.json` compare two runs. It shows how bots play, which isn't always how people do.
 
@@ -215,9 +268,33 @@ new, unless it lies on something that is the same in both.
 - **Builder**: casts walls early and often, heals behind them.
 - **Skirmisher**: middle distance, always turning, jumping and sliding.
 
+Running somewhere, a bot only backs away from whoever hit it or was just in view. At any other noise it looks round as
+far as it can and runs on. With a flag and badly hurt it heals only somewhere sheltered, or keeps going.
+
 Any of them hits out at someone within arm's reach, unless a loaded shotgun is in hand.
 
 Each match deals every style before repeating one. `tests/styles.test.ts` plays them against each other and fails if one wins under 30% or over 70%.
+
+Two more numbers decide how they think: `wits` in `SKILLS` is how much of the following a bot makes use of, and `patient` in
+`STYLES` is whether it would rather wait or go in.
+
+- **What they know** (`src/ai/intel.ts`): only what somebody on their side saw or heard, and that goes stale. Gunfire and
+  running are heard roughly, teammates hear of it 0.6 s later, and nobody is ever told where an unseen enemy is. With no
+  news they search where nobody has looked. Each side also studies its enemies over a match: who comes after people, from
+  how far they fight, and where they tend to be.
+- **The map** (`src/ai/ground.ts`): places to stand on any map, generated ones too, and what can be seen from each. Bots use it to
+  find better ground in a fight, somewhere to wait, and ways round that keep out of sight. Nothing is set up per map.
+- **Plans** (`Play` in `bot.ts`): with an enemy out of sight, go in, go round, or wait where they will come from, by health,
+  numbers, style and what the enemy tends to do. They keep to a plan for some seconds.
+- **The side** (`src/ai/squad.ts`): shares out jobs once a second, and keeps them where they are unless somebody is much
+  better placed. People are never given any, but what they are already doing isn't given to a bot as well.
+  - Flags: take, guard when somebody is coming, escort the carrier, chase a thief (some ahead of them), fetch a dropped flag.
+  - The point: everybody on it, then some early to the next.
+  - Domination: one at a time, whoever is best placed for a point gets it. Those to be taken or saved come before quiet ones.
+  - Team fights: some press, some go round, some anchor, and more hold back when ahead on score.
+
+To see whether a change makes them better, play it against the old bots, not itself, and over a hundred matches: thirty can be
+off by nearly 20 points either way.
 
 On Breakfloor bots also choose a plan (`Scheme`): guard their side, flank under the wall, come up beneath you, drop you
 through your own roof, or wait where you're about to surface. They keep to it, and bend it as they hear more. Below ground the harder ones also aim steadier (`keen`). They hear digging, and teammates plan together and pass on
@@ -242,7 +319,12 @@ Crouching cuts everyone's spread by 30% (`CROUCH_SPREAD`), and the crosshair sho
 - Hats are in Settings, under Hat. They are only for looks, and can be worn facing any of four ways. Seasonal ones show up by date: party (New Year), clover (St. Patrick's Day), bunny (Easter), pumpkin (Halloween) and Santa (December). `src/hats.ts` has the list and dates, `src/render/hats.ts` the shapes.
 - Hold B (or d-pad down) and point to pick an emote. Tap it to repeat the last one. Moving, shooting or getting hit ends it. `src/sim/emotes.ts` has the list, `src/render/dances.ts` the moves. Twerking and push-ups lower the body that bullets hit.
 - When you die, the last few seconds play back over your killer's shoulder until you respawn or press R (it can be changed in Settings). `src/replay.ts` keeps the recording.
+- Out for the round, you watch a teammate, or anyone still in it once your whole team is out. Fire goes to the next player and
+  aim to the one before, and so do the keys that change guns. See `src/render/onlooker.ts`.
 - On a controller, hold both sticks in to melt the gun in hand.
+- Z (or heal and dig held together on a controller) dumps lead at your feet, for a teammate or to shed weight. Settings,
+  under Keys, sets how much: 10 to 100% of what you carry. 10 to 15% of what you dump is gone for good, and you can't take
+  the rest back until you have stepped away from it. See `dump` in `src/sim/world.ts`.
 - The wheel goes through the guns you own. Running out of lead switches you to the pistol, unless you turn that off in Settings.
 - Short of lead, the game says what was short and by how much, under the crosshair and on the gun's slot. The last shots in a gun tick higher as it runs dry.
 - The menu asks for a game, then its size, map, bots and rules, each deciding what the next one offers. `src/games.ts` says which
@@ -254,6 +336,10 @@ Crouching cuts everyone's spread by 30% (`CROUCH_SPREAD`), and the crosshair sho
 - The point scores a second at a time for one team alone on it. With three or four teams it goes to whoever has the most
   people on it, because somebody else nearly always is. Spots come with their turned copies, so over a full round
   no team has the shorter walk (three teams on a square map come close).
+- Domination: a point is taken by a team alone on it for 6 s, faster with more of them, and stays theirs after they
+  leave. Each scores one a second for whoever holds it. There are three with two teams and five with more: one in the
+  middle, and a place with its turned copies that can't be shot at from the others. See `src/sim/posts.ts`, `stepPosts`
+  in `src/sim/world.ts`, and `POST` in `src/sim/config.ts`.
 - Flags: touch another team's to take it, and bring it to your own stand while yours is on it to score. Your own, lying
   where somebody fell, goes back when one of you touches it or after 20 s. Everyone is always told where every flag is,
   whoever is carrying it, so nobody can sit in a corner with one.

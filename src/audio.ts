@@ -66,6 +66,9 @@ export class Sound {
   private master!: GainNode;
   private world!: GainNode;
   private ui!: GainNode;
+  /** Everything out in the arena, echo included, on its way to the mix. */
+  private field!: GainNode;
+  private over = false;
   /** Where people's voices go in. They have their own limiter, so they can't push the game down or blare. */
   voicesIn!: GainNode;
   private voiceVolume = 1;
@@ -162,7 +165,9 @@ export class Sound {
     this.world = c.createGain();
     this.ui = c.createGain();
     this.world.gain.value = 1.4;
-    this.world.connect(glue).connect(this.master);
+    this.field = c.createGain();
+    this.field.gain.value = this.over ? 0 : 1;
+    this.world.connect(glue).connect(this.field).connect(this.master);
     this.ui.connect(this.master);
     this.voicesIn = c.createGain();
     this.voicesIn.gain.value = this.voiceVolume * 1.6;
@@ -213,6 +218,16 @@ export class Sound {
     this.hidden = on;
     this.level();
     if (!on) this.start();
+  }
+  /** The match is over: the arena fades out, leaving the interface and people's voices. Or a new one begins. */
+  matchOver(on: boolean) {
+    if (on === this.over) return;
+    this.over = on;
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    this.field.gain.cancelScheduledValues(t);
+    // Slow enough going out for the last shot to ring.
+    this.field.gain.setTargetAtTime(on ? 0 : 1, t, on ? 0.25 : 0.03);
   }
   private level() {
     if (this.ctx) this.master.gain.setTargetAtTime(this.hidden ? 0 : this.volume, this.ctx.currentTime, 0.03);
@@ -760,6 +775,16 @@ export class Sound {
       this.strike(o, 'bell', note(12 + step(i * 2)), 0.17, 0.28 + tier * 0.1, i * 0.08);
     this.strike(o, 'steel', note(5), 0.18, 0.2);
   }
+  /** A handful of lead let go: a dull thud, then the bits rattling out around your feet. */
+  dump(p: V3 | null) {
+    const o = this.open('dump', 3, 0.5, p, 0.45);
+    this.hiss(o, { filter: 'lowpass', from: 1100, to: 240, time: 0.09, gain: 0.4 });
+    let t = 0.04;
+    for (let i = 0; i < 6; i++) {
+      this.strike(o, 'lead', 520 + Math.random() * 700, 0.17 * 0.86 ** i, 0.07, t);
+      t += 0.025 + Math.random() * 0.04 + i * 0.006;
+    }
+  }
   melt(p: V3 | null) {
     const o = this.open('melt', 3, 0.5, p, 0.4),
       v = this.vary(1, 0.1);
@@ -864,12 +889,36 @@ export class Sound {
     this.strike(o, 'bell', note(last ? 24 : 12), last ? 0.26 : 0.16, last ? 0.35 : 0.1);
     if (last) this.strike(o, 'bell', note(19), 0.14, 0.4);
   }
-  /** The point changed hands: up for you, down for them. */
-  held(yours: boolean) {
+  /** Something went your way: three notes up. */
+  held() {
     const o = this.open('held', 1, 0.5, 'ui', 0.55);
-    (yours ? [7, 12, 19] : [12, 7, 3]).forEach((n, i) =>
-      this.strike(o, 'bell', note(n), 0.18, 0.2 + i * 0.05, i * 0.085),
+    [7, 12, 19].forEach((n, i) => this.strike(o, 'bell', note(n), 0.18, 0.2 + i * 0.05, i * 0.085));
+  }
+  /** You took the point: a hammer comes down, then a chord opens over it and rings. */
+  taken() {
+    const o = this.open('taken', 1, 1.4, 'ui', 0.85);
+    this.tone(o, { from: 150, to: 55, time: 0.2, gain: 0.8 });
+    this.strike(o, 'wood', 260, 0.3, 0.06);
+    this.strike(o, 'bell', note(7), 0.2, 0.25);
+    [12, 16, 19, 24].forEach((n, i) =>
+      this.strike(o, 'bell', note(n), 0.2 - i * 0.025, 0.7, 0.13 + i * 0.012),
     );
+    this.tone(o, { type: 'triangle', from: note(0), time: 0.6, gain: 0.14, attack: 0.02, delay: 0.13 });
+  }
+  /**
+   * Something of yours went to them: two heavy blows on dull iron, both the same. Not notes stepping down: that is what
+   * a computer plays when something is unplugged.
+   */
+  lost() {
+    const o = this.open('lost', 1, 0.9, 'ui', 0.45);
+    for (const [d, k] of [
+      [0, 0.75],
+      [0.19, 1],
+    ]) {
+      this.tone(o, { from: 92, to: 58, time: 0.2, gain: 0.8 * k, delay: d });
+      this.hiss(o, { filter: 'lowpass', from: 900, to: 180, time: 0.09, gain: 0.5 * k, delay: d });
+      this.strike(o, 'brass', note(-5), 0.3 * k, 0.24 * k, d);
+    }
   }
   click() {
     const o = this.open('click', 2, 0.05, 'ui', 0.8),

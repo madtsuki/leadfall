@@ -13,10 +13,12 @@ import { Threads } from './pool';
 import { type Conn, Rooms } from './rooms';
 import { readyRtc, type Rtc } from './rtc';
 import { Tally } from './tally';
+import { asPartOf, count, endTelemetry, gauge, startTelemetry, watched } from './telemetry';
 import { keepTime } from './time';
 
 const config = settings(),
-  log = makeLog(config.logLevel);
+  log = watched(makeLog(config.logLevel));
+await startTelemetry(config.sentry, () => rooms.people > 0);
 const pool = new Threads(config.matchThreads, log),
   rooms = new Rooms(mapThread(), () => performance.now(), pool, config.rooms, log),
   openRtc = await readyRtc(config.udp, log);
@@ -118,6 +120,7 @@ web.on('upgrade', (req, socket, head) => {
     );
   const refuse = (why: string, details?: object) => {
     log.debug('connection refused', { why, ...details });
+    count('connection.refused', { why });
     socket.destroy();
   };
   if (path !== '/play') return refuse('path', { path });
@@ -194,7 +197,8 @@ function player(ws: WebSocket, place: string) {
     }
     if (!m || typeof m !== 'object') return;
     if (m.t === 'rtc') return rtc?.signal(m);
-    me.hear(m);
+    if (m.t === 'hello') asPartOf(m.trace, 'player hello', () => me.hear(m));
+    else me.hear(m);
     if (m.t === 'hello' && !token && me.token()) {
       token = me.token()!;
       byToken.set(token, { hear, lanes, extra });
@@ -243,6 +247,11 @@ keepTime(() => rooms.run());
 setInterval(() => rooms.tend(), 250);
 // Something to look back at when a host says it was slow.
 setInterval(() => rooms.people && log.info('load', health()), 60_000);
+setInterval(() => {
+  const { players, rooms: open, matches, load, threads } = health();
+  for (const [name, n] of Object.entries({ players, rooms: open, matches, load, threads }))
+    gauge(`server.${name}`, n);
+}, 15_000);
 
 // One player's bad luck must not end everyone else's match, so it carries on.
 for (const sort of ['uncaughtException', 'unhandledRejection'])
@@ -250,11 +259,12 @@ for (const sort of ['uncaughtException', 'unhandledRejection'])
 web.on('error', error => {
   // Such as a port already in use. Without it there is no server.
   log.error('web server failed', { error });
-  process.exit(1);
+  void endTelemetry().finally(() => process.exit(1));
 });
 web.listen(config.port, () =>
   log.info('ready', {
     ...config,
+    sentry: config.sentry && { ...config.sentry, dsn: undefined },
     // As they turned out, which may not be as they were set.
     port: (web.address() as AddressInfo).port,
     udp: openRtc ? config.udp : null,
@@ -273,7 +283,7 @@ process.on('SIGTERM', () => {
     log.info('closed', { playersLeft: rooms.people });
     rooms.goodbye();
     // A moment for the last words to get out.
-    setTimeout(() => process.exit(0), 300);
+    setTimeout(() => void endTelemetry().finally(() => process.exit(0)), 300);
   }, 250);
 });
 process.on('SIGINT', () => process.exit(0));

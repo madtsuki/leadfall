@@ -1,15 +1,19 @@
 {
   "name": "leadfall",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.3.0",
   "type": "module",
   "engines": {
-    "node": ">=22.9"
+    "node": ">=22.13"
   },
+  "packageManager": "pnpm@11.17.0",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "release": "npm run build && node scripts/release.mjs",
+    "release": "pnpm run build && node scripts/release.mjs",
+    "changeset": "changeset",
+    "release:version": "changeset version",
+    "release:tag": "sh scripts/release-tag.sh",
     "preview": "vite preview",
     "test": "vitest run",
     "format": "prettier --write .",
@@ -19,12 +23,19 @@
     "build:server": "vite build --config vite.server.config.ts"
   },
   "dependencies": {
+    "@opentelemetry/api": "^1.10.0",
+    "@sentry/browser": "^11.30.0",
+    "@sentry/node": "^11.30.0",
+    "@sentry/profiling-node": "^11.30.0",
     "node-datachannel": "^0.33.7",
     "obscenity": "^0.4.6",
     "three": "^0.188.0",
     "ws": "^8.23.4"
   },
   "devDependencies": {
+    "@changesets/changelog-github": "^2.0.1",
+    "@changesets/cli": "^3.2.0",
+    "@sentry/vite-plugin": "^11.30.0",
     "@types/node": "^22.20.8",
     "@types/three": "^0.188.0",
     "@types/ws": "^8.18.2",

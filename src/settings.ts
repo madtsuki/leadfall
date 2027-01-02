@@ -6,7 +6,7 @@ export type MatchMode = 'duel' | 'ffa' | 'teams';
 export interface Settings {
   name: string; // shown to others online, empty until chosen
   mode: MatchMode;
-  quick: MatchMode; // what Quick match looks for
+  quick: Game[]; // what Quick match may pick from, in the order of GAMES
   map: 'foundry' | 'anvil' | 'breakfloor' | 'new'; // for duels
   field: 'made' | 'breakfloor' | 'new'; // for everything else: the map made for that size, or a new one each time
   ffa: number; // players
@@ -14,10 +14,11 @@ export interface Settings {
   team: number; // players in each
   rounds: number; // to win a duel
   teamRounds: number;
-  goal: 'rounds' | 'kills' | 'point' | 'flag'; // what teams play for
+  goal: 'rounds' | 'kills' | 'point' | 'domination' | 'flag'; // what teams play for
   teamKills: number;
   lives: number; // each, 0 is no limit
   teamPoints: number;
+  teamHold: number; // points in domination
   teamFlags: number; // to bring home
   stay: number; // seconds the point stays put
   teamRespawn: number;
@@ -33,6 +34,7 @@ export interface Settings {
   aimSensitivity: number;
   invert: boolean;
   pistolWhenOut: boolean;
+  dumpShare: number; // percent of your lead that one press dumps
   cross: 'full' | 'lines' | 'ring' | 'dot';
   crossColor: 'paper' | 'green' | 'cyan' | 'yellow' | 'pink';
   crossSize: number;
@@ -55,7 +57,6 @@ export interface Settings {
 }
 export const CHOICES = {
   mode: ['duel', 'ffa', 'teams'],
-  quick: ['duel', 'ffa', 'teams'],
   map: ['foundry', 'anvil', 'breakfloor', 'new'],
   field: ['made', 'breakfloor', 'new'],
   ffa: [4, 6, 8, 10],
@@ -63,10 +64,11 @@ export const CHOICES = {
   team: [2, 3, 4, 5],
   rounds: [2, 3, 4, 5, 7],
   teamRounds: [2, 3, 4, 5, 7],
-  goal: ['rounds', 'kills', 'point', 'flag'],
+  goal: ['rounds', 'kills', 'domination', 'point', 'flag'],
   teamKills: [10, 20, 30, 50, 75],
   lives: [1, 2, 3, 5, 0],
   teamPoints: [60, 100, 150, 200],
+  teamHold: [100, 200, 300, 500],
   teamFlags: [1, 3, 5, 7, 10],
   stay: [30, 45, 60],
   teamRespawn: [3, 5, 8],
@@ -96,14 +98,22 @@ export const RANGES = {
   crossSize: [0.6, 2],
   fov: [60, 90],
   padLook: [0.3, 2],
+  dumpShare: [10, 100],
 } as const;
+
+/** What people choose between: a mode and, for teams, what it is played for, as one thing. */
+export const GAMES = ['duel', 'ffa', ...CHOICES.goal] as const;
+export type Game = (typeof GAMES)[number];
+/** Only games there are, each once and always in the same order. */
+export const readGames = (from: unknown): Game[] =>
+  Array.isArray(from) ? GAMES.filter(g => from.includes(g)) : [];
 
 /** Anything missing, out of range or damaged falls back to its default. */
 export function load(raw: string | null, calm: boolean): Settings {
   const s: Settings = {
     name: '',
     mode: 'duel',
-    quick: 'ffa',
+    quick: [...GAMES],
     map: 'foundry',
     field: 'made',
     ffa: 6,
@@ -115,6 +125,7 @@ export function load(raw: string | null, calm: boolean): Settings {
     teamKills: 20,
     lives: 0,
     teamPoints: 100,
+    teamHold: 300,
     teamFlags: 5,
     stay: 45,
     teamRespawn: 5,
@@ -130,6 +141,7 @@ export function load(raw: string | null, calm: boolean): Settings {
     aimSensitivity: 1,
     invert: false,
     pistolWhenOut: true,
+    dumpShare: 50,
     cross: 'full',
     crossColor: 'paper',
     crossSize: 1,
@@ -166,6 +178,8 @@ export function load(raw: string | null, calm: boolean): Settings {
   for (const k of ['invert', 'pistolWhenOut', 'perf', 'voice', 'taught'])
     if (typeof from[k] === 'boolean') out[k] = from[k];
   if (typeof from.name === 'string') s.name = from.name.slice(0, 16);
+  const quick = readGames(from.quick);
+  if (quick.length) s.quick = quick;
   s.binds = restore(from.binds);
   const t = from.toggles as Record<string, unknown> | undefined;
   for (const k of TOGGLES) s.toggles[k] = t?.[k] === true;

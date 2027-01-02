@@ -59,7 +59,13 @@ const room = (phase: RoomState['phase']): ToClient => ({
     phase,
     you: 1,
     host: 1,
-    players: [{ id: 1, name: 'A', team: 0, here: true }],
+    players: [{ id: 1, name: 'A', team: 0, here: true, out: false, mate: false }],
+    find: false,
+    games: [],
+    lead: false,
+    party: false,
+    waits: false,
+    next: 0,
     options: OPTIONS,
   },
 });
@@ -105,6 +111,8 @@ describe('keeping a connection', () => {
       closing: () => {},
       problem: p => troubles.push(p),
       voice: () => {},
+      chat: () => {},
+      slow: () => {},
     });
     server = [
       setInterval(() => playing && host.step(performance.now()), 1000 / 120),

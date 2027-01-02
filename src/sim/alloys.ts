@@ -10,6 +10,7 @@ export const ORE = {
   damage: 0.5, // for each point of health taken
   badge: 50,
   hold: 2, // a second on the point while it is yours
+  take: 75, // for taking a point in Domination
   capture: 200,
   back: 75, // for returning your own flag
   bounty: 25, // more for a kill, for each tier they had over yours

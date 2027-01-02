@@ -20,6 +20,8 @@ const SQUEEZE = /^(text\/|image\/svg)/;
 export const HEADERS: Record<string, string> = {
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'strict-origin-when-cross-origin',
+  // Lets Chrome and Edge say where the page's time goes, for Sentry.
+  'document-policy': 'js-profiling',
   'permissions-policy': 'camera=(), geolocation=(), payment=(), usb=()',
   // blob: in scripts is the voice chat's audio thread, unsafe-inline is for widths and colors set in the page.
   'content-security-policy': [

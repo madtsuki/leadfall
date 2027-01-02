@@ -15,8 +15,11 @@ import {
   v3,
   wrapAngle,
 } from '../sim/math';
+import { groundFor, type Perch } from './ground';
 import { habitsFor } from './habits';
+import { type News, type Side, sideFor } from './intel';
 import { type Nav, navFor } from './nav';
+import { headOff, type Member, type Order, squadFor } from './squad';
 import { type TileNav, tileNavFor } from './tileNav';
 import { chestOf, emptyInput, eyeOf, headOf, type Input, type Player, type World } from '../sim/world';
 
@@ -38,6 +41,7 @@ export interface Skill {
   guess: number; // how wrong its first idea of where from can be, radians
   jab: number; // seconds from deciding to hit out to the blow, give or take
   gauge: number; // how far out it can be about what is in arm's reach, as a share of it
+  wits: number; // how well it picks its ground, plans ahead, reads people and works with its side
 }
 export const SKILLS: Record<'easy' | 'normal' | 'hard', Skill> = {
   easy: {
@@ -58,6 +62,7 @@ export const SKILLS: Record<'easy' | 'normal' | 'hard', Skill> = {
     guess: 0.95,
     jab: 0.3,
     gauge: 0.3,
+    wits: 0.15,
   },
   normal: {
     reaction: 0.5,
@@ -77,6 +82,7 @@ export const SKILLS: Record<'easy' | 'normal' | 'hard', Skill> = {
     guess: 0.65,
     jab: 0.16,
     gauge: 0.2,
+    wits: 0.5,
   },
   hard: {
     reaction: 0.26,
@@ -96,6 +102,7 @@ export const SKILLS: Record<'easy' | 'normal' | 'hard', Skill> = {
     guess: 0.3,
     jab: 0.09,
     gauge: 0.1,
+    wits: 0.95,
   },
 };
 
@@ -116,6 +123,7 @@ export interface Style {
   heal: number; // health it backs off at
   watch: number; // times the usual quickness to notice people, and how widely it looks
   alloys: Alloy[]; // what it likes to buy, when the match has them
+  patient: number; // 0 would always sooner go in, 1 sooner wait for them
 }
 const PLAIN: Style = {
   guns: ['smg', 'smg', 'shotgun'],
@@ -133,6 +141,7 @@ const PLAIN: Style = {
   heal: 45,
   watch: 1,
   alloys: [...ALLOYS],
+  patient: 0.5,
 };
 export const STYLES = {
   /** Shotgun, slides into your face, backs off late. */
@@ -147,6 +156,7 @@ export const STYLES = {
     walls: 0.3,
     heal: 30,
     alloys: ['quicksilver', 'lodestone', 'plate'],
+    patient: 0.1,
   },
   /** Keeps far away, ducks between shots, buys a sniper when it can. */
   marksman: {
@@ -161,6 +171,7 @@ export const STYLES = {
     heal: 55,
     watch: 1.35,
     alloys: ['glass', 'plate', 'furnace'],
+    patient: 0.9,
   },
   /** Casts cover early and often, and heals behind it. */
   builder: {
@@ -173,6 +184,7 @@ export const STYLES = {
     wallRest: 6,
     heal: 60,
     alloys: ['mason', 'plate', 'lodestone'],
+    patient: 0.75,
   },
   /** Never holds still: quick turns, jumps and slides at middle distance. */
   skirmisher: {
@@ -185,6 +197,7 @@ export const STYLES = {
     strafe: 0.8,
     jump: 0.3,
     alloys: ['furnace', 'quicksilver', 'lodestone'],
+    patient: 0.3,
   },
 } satisfies Record<string, Style>;
 
@@ -192,6 +205,10 @@ export const STYLES = {
 const STEADY = 0.22;
 /** Seconds it keeps looking round after a hit or a shot from out of sight. */
 const WARY = 2.6;
+/** How far from the way it is running it looks round at a noise, in radians: any further and it would run backwards. */
+const ASIDE = 1.2;
+/** Metres from home where a hurt flag carrier runs on rather than stopping to heal. */
+const NEARLY = 16;
 /** Metres at which it notices someone behind it anyway. */
 const TOUCH = 2;
 /** Metres from which it may run straight at somebody. */
@@ -208,10 +225,45 @@ export function dealStyles(n: number, seed: number): Style[] {
   return out.slice(0, n);
 }
 
+/** How much of the way round somewhere is clear for 8 m, from 0 to 1. Only the map counts, so it is worked out once. */
+const opens = new WeakMap<object, Map<string, number>>();
+export function openness(w: World, at: V3) {
+  let known = opens.get(w.arena);
+  if (!known) opens.set(w.arena, (known = new Map()));
+  const key = `${at.x},${at.y},${at.z}`;
+  let n = known.get(key);
+  if (n === undefined) {
+    n = 0;
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 6) * Math.PI;
+      if (!raycast(w.arena.boxes, v3(at.x, at.y + 1.3, at.z), v3(Math.sin(a), 0, Math.cos(a)), 8))
+        n += 1 / 12;
+    }
+    known.set(key, n);
+  }
+  return n;
+}
+
 /** Thin walls that can be shot out and are still standing. */
 const plugsOf = (w: World) => w.arena.tiles?.filter((b, i) => b.plug && w.tiles![i]) ?? [];
 
 type Mode = 'hunt' | 'fight' | 'hide' | 'heal' | 'loot';
+
+/**
+ * What it is trying while nobody is in sight, on a floor that holds. It sticks to this for a few seconds:
+ * - `push` to where somebody was last seen or heard, `flank` there by a way they can't see, or `hold` a place they will
+ *   have to come past
+ * - `search` where they could be
+ */
+interface Play {
+  kind: 'push' | 'flank' | 'hold' | 'search';
+  goal: V3;
+  /** What to watch once there. */
+  look?: V3;
+  foe: number;
+  from: number;
+  until: number;
+}
 
 /**
  * What a bot is up to on a floor that breaks:
@@ -296,20 +348,36 @@ export class Bot {
   /** The last news it passed on or was passed. */
   private called: typeof this.word = null;
   private wordOf: V3 | null = null;
+  /** Where everybody was when this life began: at their starts, where a round is one life. */
+  private starts: V3[] = [];
   private heardDig = 0;
   private waiting = false;
   /** Seconds left of looking through a gap it has just opened. */
   private peek = 0;
   private pathFor: V3 | null = null;
   private stop = -1;
+  /** Which point its side has given it in domination. */
+  private claim = -1;
   private roam: V3 | null = null;
   private scanT = 0;
   /** Who it is after. */
   target = -1;
-  /** Whose flag it has its eye on. */
-  private prize = -1;
   /** Getting somewhere matters more than the fight: it shoots on the way, but doesn't stop. */
   private run = false;
+  /** The sheltered spot a flag carrier is going to heal in, and when to look for another. */
+  private nook: V3 | null = null;
+  private nookAt = 0;
+  private intel!: Side;
+  play: Play | null = null;
+  private lastPlay: Play['kind'] = 'search';
+  /** Seconds each enemy has been in view for, besides the one it is after. */
+  private glimpsed: number[] = [];
+  private earT = 0;
+  /** It looks the place over every other time it listens. */
+  private heed = false;
+  /** Better ground to fight from, close by, and when to look for it again. */
+  private perch: V3 | null = null;
+  private perchT = 0;
   private plan: WeaponId = 'smg';
   private unstick = 0;
   private caught = 0;
@@ -380,26 +448,31 @@ export class Bot {
   update(w: World, dt: number): Input {
     const inp = emptyInput(),
       me = w.players[this.id];
+    this.intel = sideFor(w, me.team);
+    this.intel.mourn(me.id);
     if (!me.alive) {
       this.trade(w, me, inp, dt);
       return inp;
     }
+    this.intel.notice(me);
     this.tiles = isDeep(w.arena) ? tileNavFor(w) : null;
     this.nav = this.tiles ?? navFor(w.arena);
     if (this.tiles) habitsFor(w).watch();
     this.waiting = false;
     this.cutting = !!this.cut;
     this.cut = null;
-    if (this.life !== me.life) this.reset(me);
+    if (this.life !== me.life) this.reset(w, me);
     const foe = this.chooseFoe(w, me, dt);
     this.trail.push(copy(foe.pos));
     const late = this.skill.lag * (1 - 0.4 * this.keen(me));
     while (this.trail.length > 1 + Math.round(late / dt)) this.trail.shift();
 
+    let looked = false;
     // Looking costs more than all the rest, and 30 times a second is plenty: nobody reacts faster.
     if ((this.lookT -= dt) <= 0 || this.lookedAt !== foe.id) {
       const eye = eyeOf(me);
       this.lookT = 1 / 30;
+      looked = true;
       this.lookedAt = foe.id;
       this.inView =
         foe.alive &&
@@ -429,16 +502,18 @@ export class Bot {
     this.unseen = sees ? 0 : this.unseen + dt;
     this.sense(w, me, foe, sees, dt);
     if (this.tiles) this.listen(w, me);
-    // Sight, gunfire, and after a while a rough hunch about where you are.
-    if (sees) this.known = copy(foe.pos);
-    else if (!this.tiles && this.unseen > 5 && this.wary <= 0 && foe.alive && this.think <= 0) {
-      // Loud feet are easier to place, and quiet ones harder.
-      const off = w.quiet(foe) ? 18 : 8 / w.noise(foe);
-      this.known = v3(
-        foe.pos.x + (this.rand() - 0.5) * off,
-        foe.pos.y,
-        foe.pos.z + (this.rand() - 0.5) * off,
-      );
+    else if ((this.earT -= dt) <= 0) {
+      this.earT = 0.25;
+      this.hark(w, me);
+      if ((this.heed = !this.heed)) this.intel.look(me, this.yaw, this.skill.view);
+    }
+    // Sight, sound, and what the others on its side have called out. Never where you are without any of these.
+    if (sees) {
+      this.known = copy(foe.pos);
+      if (looked) this.intel.saw(me, foe);
+    } else if (!this.tiles && this.unseen > 0.8 && this.wary <= 0 && this.think <= 0) {
+      const n = this.intel.about(me.id, foe.id, 5);
+      this.known = n && !n.stale ? copy(n.pos) : this.unseen > 5 ? null : this.known;
     }
 
     if (this.known && this.known !== this.wordOf) this.word = { pos: (this.wordOf = this.known), at: w.time };
@@ -618,6 +693,9 @@ export class Bot {
     if ((this.scanT -= dt) > 0 && now?.alive) return now;
     this.scanT = 0.2;
     const eye = eyeOf(me);
+    const alone = w.solo || w.players.length === w.teams,
+      { wits } = this.skill,
+      top = w.rules === 'ffa' ? Math.max(...w.kills) : Infinity;
     let best = now ?? w.enemies(me)[0],
       low = Infinity;
     for (const q of w.enemies(me)) {
@@ -629,13 +707,26 @@ export class Bot {
         w.reaches(me, q) &&
         this.faces(me, q) &&
         (this.los(w, eye, headOf(q)) || this.los(w, eye, chestOf(q)));
-      const cost =
-        dist(me.pos, q.pos) +
-        crowd * 7 -
-        (seen ? 30 : 0) -
-        (q.id === this.target ? 6 : 0) -
-        // Whoever has your flag comes before the rest.
-        (w.flags[me.team]?.by === q.id ? 14 : 0);
+      // It takes in the rest of them too, no quicker than it would the one it is after.
+      this.glimpsed[q.id] = seen ? (this.glimpsed[q.id] ?? 0) + 0.2 : 0;
+      if (seen && q.id !== this.target && this.glimpsed[q.id] > this.skill.reaction) this.intel.saw(me, q);
+      const news = this.intel.about(me.id, q.id),
+        // Two on one is how a side wins fights. On your own, leave them to each other.
+        shared = alone ? crowd * 7 : crowd === 1 ? -5 * wits : crowd * 7,
+        cost =
+          (seen || this.tiles
+            ? dist(me.pos, q.pos)
+            : news
+              ? dist(me.pos, news.pos) + (w.time - news.at) * 2 + (news.stale ? 15 : 0)
+              : 45) +
+          shared -
+          (seen ? 30 + (100 - q.hp) * 0.1 * wits : 0) -
+          // Somebody new takes as long to react to as the first did, so a fight once started is seen through.
+          (q.id === this.target ? (seen && !this.tiles ? 16 : 6) : 0) -
+          // Whoever has your flag comes before the rest.
+          (w.flags[me.team]?.by === q.id ? 34 : 0) -
+          // And so does whoever is about to win.
+          (w.kills[q.id] === top && top >= w.target - 3 ? 8 * wits : 0);
       if (cost < low) {
         low = cost;
         best = q;
@@ -653,9 +744,19 @@ export class Bot {
     return best;
   }
 
-  private reset(me: Player) {
+  private reset(w: World, me: Player) {
     this.life = me.life;
-    this.target = this.prize = -1;
+    // What hit it in its last life is no news in this one.
+    this.struckAt = w.struck[me.id]?.at ?? -1;
+    this.nook = null;
+    this.nookAt = 0;
+    this.play = this.perch = null;
+    this.claim = -1;
+    this.starts = w.players.map(p => copy(p.pos));
+    // A whole lobby starts at once. Spread out, so they don't all work out their way in the same step.
+    this.think = (this.id % 10) * 0.03;
+    this.glimpsed = [];
+    this.target = -1;
     this.run = false;
     this.roam = null;
     this.yaw = me.yaw;
@@ -679,6 +780,7 @@ export class Bot {
     this.duck = this.slideHold = this.charge = 0;
     this.windup = null;
     this.plan = this.style.guns[Math.floor(this.rand() * this.style.guns.length)];
+    if (!this.tiles && this.rand() < this.skill.wits * 0.6) this.plan = this.answer(w, me) ?? this.plan;
     // Underground nearly every fight starts within arm's reach. The better its aim, the less it needs one for that.
     if (this.tiles && this.rand() < 0.85 * (1 - this.skill.tech)) this.plan = 'shotgun';
   }
@@ -693,10 +795,15 @@ export class Bot {
     return !raycast(boxes, a, norm(sub(b, a)), d);
   }
 
-  /** Somewhere on the point, or on the next one when this one is about to close. */
-  private spot(w: World) {
-    const next = w.zone!.open && w.zone!.t < 5 + this.style.crowd * 2 ? 1 : 0,
-      c = w.zoneAt(next);
+  /** Where it has to stand for its side to score, if anywhere. A quiet point of their own needs nobody on it. */
+  private duty(w: World, me: Player): V3 | null {
+    if (w.zone) return w.zoneAt();
+    const q = w.posts[this.claim];
+    return q && (q.team !== me.team || q.by >= 0 || q.contested) ? q.at : null;
+  }
+
+  /** Somewhere on the point around here. */
+  private spot(c: V3) {
     for (let i = 0; i < 12; i++) {
       const a = this.rand() * Math.PI * 2,
         r = ZONE.radius * (0.15 + 0.7 * this.rand()),
@@ -708,13 +815,18 @@ export class Bot {
     return copy(c);
   }
 
+  /** What its side wants of it. */
+  private order(w: World): Order | null {
+    return squadFor(w, w.players[this.id].team).orderFor(this.member);
+  }
+  private get member(): Member {
+    return { id: this.id, wits: this.skill.wits, patient: this.style.patient };
+  }
+
   /** Where the flags want it, and whether that comes before whatever fight it is in. */
-  private errand(w: World, me: Player): { at: V3; run: boolean } {
+  private errand(w: World, me: Player, order: Order | null): { at: V3; run: boolean } {
     const own = w.flags[me.team],
-      size = w.players.length / w.teams,
-      up = w.players.filter(p => p.team === me.team && p.alive && w.carried(p.id) < 0),
-      to = (p: V3) => dist(me.pos, p),
-      nearest = (p: V3) => up.every(q => q === me || dist(q.pos, p) >= to(p));
+      to = (p: V3) => dist(me.pos, p);
     /** Somewhere else near this place each time it gets there. */
     const about = (c: V3, r: number) => {
       if (!this.roam || to(this.roam) < 1.2 || dist(this.roam, c) > r + 3) {
@@ -739,46 +851,108 @@ export class Bot {
         ? { at: own.pos, run: true }
         : { at: about(own.home, 7), run: to(own.home) > 14 };
     }
-    if (lies && (nearest(own.pos) || to(own.pos) < 9)) return { at: own.pos, run: true };
-    // They take turns staying back, always the same number of them: were it up to each, both sides could all be guarding.
-    const shift = Math.floor(w.time / 40),
-      turn = ((me.id % size) + shift) % size,
-      stays =
-        turn < (size > 4 ? 2 : size > 2 ? 1 : 0) &&
-        w.flags.every((f, t) => t === me.team || to(f.home) > to(own.home));
-    if (own.by >= 0 && (stays || nearest(own.pos) || turn % 2)) return { at: own.pos, run: false };
-    if (stays) {
-      const close = this.known && dist(this.known, own.home) < 15;
-      return { at: close ? this.known! : about(own.home, 8), run: false };
-    }
-    let best = -1,
-      low = Infinity;
-    w.flags.forEach((f, t) => {
-      if (t === me.team || w.players[f.by]?.team === me.team) return;
-      const cost =
-        to(f.pos) + ((me.id + me.life + t) % 3) * 9 + (f.by >= 0 ? 10 : 0) - (t === this.prize ? 12 : 0);
-      if (cost < low) {
-        low = cost;
-        best = t;
+    if (lies && to(own.pos) < 9) return { at: own.pos, run: true };
+    switch (order?.job) {
+      case 'fetch':
+        return { at: own.pos, run: true };
+      case 'chase': {
+        const thief = w.players[own.by];
+        if (!thief) break;
+        // Everybody sees who has a flag and knows where they take it, so go where they will be.
+        const at =
+          to(own.pos) < 10 || this.skill.wits < 0.3
+            ? own.pos
+            : headOff(me.pos, own.pos, w.flags[thief.team].home);
+        return { at: this.stand(at), run: false };
       }
-    });
-    this.prize = best;
-    if (best >= 0) {
-      const f = w.flags[best];
-      return { at: f.pos, run: f.by < 0 && to(f.pos) < 9 };
+      case 'escort': {
+        const mate = w.players[w.flags[order.flag!]?.by];
+        if (!mate?.alive) break;
+        return { at: about(mate.pos, 5), run: false };
+      }
+      case 'take': {
+        const f = w.flags[order.flag!];
+        return { at: f.pos, run: f.by < 0 && to(f.pos) < 9 };
+      }
+      case 'guard': {
+        const n = this.known;
+        if (n && dist(n, own.home) < 15) return { at: n, run: false };
+        // On the move: whoever stands still at a stand is the first to go down.
+        break;
+      }
     }
-    // One of yours has it. See them home, or get your own back so that it counts.
-    if (own.by >= 0) return { at: own.pos, run: false };
-    const mate = w.players.find(p => p.team === me.team && w.carried(p.id) >= 0);
-    return { at: mate ? about(mate.pos, 5) : own.home, run: false };
+    return { at: about(own.home, 8), run: false };
+  }
+  /** The nearest place to one that can be stood on. */
+  private stand(at: V3): V3 {
+    const n = this.nav.nodes[this.nav.nearestNode(at)];
+    return n ? v3(n.x, n.y, n.z) : copy(at);
+  }
+
+  /** Hit in the last few seconds, and not only hearing shots. */
+  private stung(w: World) {
+    return this.struckAt >= 0 && w.time - this.struckAt < WARY;
+  }
+
+  /** Somewhere near with walls most of the way round, and little out of the way to `home`. */
+  private shelter(w: World, me: Player, home: V3): V3 | null {
+    let best: V3 | null = null,
+      low = Infinity;
+    for (let i = 0; i < 40; i++) {
+      const id = this.nav.nearestNode(
+        v3(me.pos.x + (this.rand() - 0.5) * 24, me.pos.y, me.pos.z + (this.rand() - 0.5) * 24),
+      );
+      if (id < 0) continue;
+      const n = this.nav.nodes[id],
+        far = dist(n, me.pos),
+        cost = far + dist(n, home);
+      if (far > 13 || cost >= low || Math.abs(n.y - me.pos.y) > 1) continue;
+      if (this.noWay.some(q => q.until > w.time && dist(q.at, n) < 1)) continue;
+      if (openness(w, n) > 0.4) continue;
+      const k = this.known;
+      if (k && this.los(w, v3(k.x, k.y + 1.62, k.z), v3(n.x, n.y + 1.3, n.z))) continue;
+      low = cost;
+      best = v3(n.x, n.y, n.z);
+    }
+    return best;
+  }
+
+  /** A hurt flag carrier heals only out of the way, and otherwise keeps going. True once that is settled. */
+  private nurse(w: World, me: Player, job: { at: V3; run: boolean }, sees: boolean) {
+    const resting = !!this.nook && this.mode === 'heal',
+      calm = !sees && this.unseen > 0.8 && !this.stung(w),
+      close = job.run && dist(me.pos, job.at) < NEARLY;
+    if (!calm || me.lead < (resting ? 1 : 15) || me.hp >= (this.nook ? 70 : 40) || (close && !resting)) {
+      this.nook = null;
+      return false;
+    }
+    if (this.nook && this.noWay.some(q => q.until > w.time && dist(q.at, this.nook!) < 1)) this.nook = null;
+    if (!this.nook && w.time >= this.nookAt) {
+      this.nookAt = w.time + 1;
+      this.nook = this.shelter(w, me, job.at);
+    }
+    if (!this.nook) return false;
+    this.run = true;
+    this.goal = this.nook;
+    this.mode = dist(me.pos, this.nook) < 0.8 ? 'heal' : 'hide';
+    return true;
   }
 
   private decide(w: World, me: Player, foe: Player, sees: boolean) {
-    const low = me.hp < this.style.heal,
+    const order = this.tiles ? null : this.order(w),
+      // Against several at once it backs off sooner.
+      low =
+        me.hp <
+        this.style.heal +
+          (sees && !this.tiles && this.odds(w, me, foe.pos, foe.hp) < 0.3 ? 20 * this.skill.wits : 0),
       canHeal = me.lead >= 15,
-      job = w.flags.length ? this.errand(w, me) : null;
+      job = w.flags.length ? this.errand(w, me, order) : null,
+      carries = !!job && w.carried(me.id) >= 0;
+    if (w.posts.length && order) this.claim = w.posts.findIndex(q => q.at === order.at);
+    if (carries && this.nurse(w, me, job!, sees)) return;
     this.run =
-      !!job?.run && !(canHeal && !sees && this.unseen > 0.8 && me.hp < (this.mode === 'heal' ? 70 : 40));
+      !!job?.run &&
+      (carries || !(canHeal && !sees && this.unseen > 0.8 && me.hp < (this.mode === 'heal' ? 70 : 40)));
     if (this.run) {
       this.mode = 'hunt';
       this.goal = job!.at;
@@ -796,12 +970,12 @@ export class Bot {
       if (!this.goal) this.goal = this.known;
       return;
     }
-    if (low && canHeal && !sees && this.unseen > 0.5) {
+    if (low && canHeal && !sees && this.unseen > 0.5 && !carries) {
       this.mode = 'heal';
       return;
     }
-    if (this.mode === 'heal' && !sees && canHeal && (me.hp < 90 || this.plating(w, me))) return;
-    if (!sees && this.unseen > 2 && this.wary <= 0 && me.lead > 70 && this.plating(w, me)) {
+    if (this.mode === 'heal' && !sees && canHeal && !carries && (me.hp < 90 || this.plating(w, me))) return;
+    if (!sees && this.unseen > 2 && this.wary <= 0 && me.lead > 70 && !carries && this.plating(w, me)) {
       this.mode = 'heal';
       return;
     }
@@ -824,7 +998,10 @@ export class Bot {
         (!this.tiles || (Math.abs(p.pos.y - me.pos.y) < 1 && dist(p.pos, me.pos) < 6)),
     );
     const saving = this.style.sniper && !me.owned.has('sniper');
-    if (me.lead < (this.tiles ? 25 : w.zone || job ? 40 : saving ? 130 : 70) && piles.length) {
+    if (
+      me.lead < (this.tiles ? 25 : w.zone || w.posts.length || job ? 40 : saving ? 130 : 70) &&
+      piles.length
+    ) {
       piles.sort((a, b) => dist(a.pos, me.pos) - dist(b.pos, me.pos));
       this.mode = 'loot';
       this.goal = piles[0].pos;
@@ -832,27 +1009,271 @@ export class Bot {
     }
     this.mode = 'hunt';
     if (this.tiles) this.burrow(w, me, foe, this.tiles);
-    else if (job) this.goal = job.at;
-    else if (w.zone) {
-      // The point decides where to be. Someone close by is still worth turning on.
-      const at = w.zoneAt(),
-        near = this.known && dist(this.known, at) < ZONE.radius + 5 && w.inZone(me, ZONE.radius + 3);
-      if (this.stop !== w.zone.i || !this.roam || dist(this.roam, me.pos) < 1.2 || w.zone.t < 5) {
-        this.stop = w.zone.i;
-        this.roam = this.spot(w);
-      }
-      this.goal = near && this.rand() < 0.5 ? this.known : this.roam;
-    } else {
-      // Patrol between lead piles, so lobbies spread out and keep crossing paths.
-      const s = w.arena.scrap;
-      if (!this.roam || dist(this.roam, me.pos) < 1.6)
-        this.roam =
-          this.passage(w) ??
-          (w.players.length === 2 && this.rand() < 0.5
-            ? copy(w.arena.centre)
-            : copy(s[Math.floor(this.rand() * s.length)]));
-      this.goal = this.known ?? this.roam;
+    else this.goal = this.plot(w, me, foe, order, job).goal;
+  }
+
+  // ---------------------------------------------------------------- planning, on a floor that holds
+
+  /** Shots across the map and running feet nearby, whoever they are from. How far off a guess is grows with distance. */
+  private hark(w: World, me: Player) {
+    for (const q of w.enemies(me)) {
+      if (!q.alive || (q.id === this.target && this.sees)) continue;
+      const d = dist(me.pos, q.pos),
+        loud =
+          q.sinceShot < 0.25
+            ? 48
+            : !q.grounded || q.crouching
+              ? 0
+              : w.quiet(q)
+                ? 0
+                : (q.sprinting ? 16 : Math.hypot(q.vel.x, q.vel.z) > 4 ? 9 : 0) * w.noise(q);
+      if (d > loud) continue;
+      const off = () => (this.rand() - 0.5) * d * this.skill.guess * 0.7;
+      this.intel.heard(me, q, this.stand(v3(q.pos.x + off(), q.pos.y, q.pos.z + off())));
     }
+  }
+  /** What to forge against the people it is up against, once it has seen enough of how they fight. */
+  private answer(w: World, me: Player): WeaponId | null {
+    const met = w
+      .enemies(me)
+      .map(q => this.intel.studies[q.id])
+      .filter(s => s.sure > 0.2);
+    if (!met.length) return null;
+    const range = met.reduce((n, s) => n + s.range, 0) / met.length;
+    return range < 6.5 ? 'shotgun' : range > 11 ? 'smg' : null;
+  }
+  /** How a fight with somebody there would go, 0 to 1, by health, lead, guns and who else is around. */
+  private odds(w: World, me: Player, at: V3, hp: number) {
+    const armed = me.lead > 20 && me.owned.size > 1 ? 0.1 : -0.1;
+    let n = 0.5 + (me.hp - hp) / 200 + armed;
+    for (const p of w.players)
+      if (p.team === me.team && p.id !== me.id && p.alive && dist(p.pos, me.pos) < 14) n += 0.15;
+    this.intel.news.forEach((q, id) => {
+      if (
+        q &&
+        id !== this.target &&
+        !q.stale &&
+        w.time - q.at < 4 &&
+        w.players[id].alive &&
+        dist(q.pos, at) < 12
+      )
+        n -= 0.15;
+    });
+    return clamp(n, 0, 1);
+  }
+
+  /** Where to go with nobody in sight: what its side wants first, then whatever gives it the best of the next fight. */
+  private plot(w: World, me: Player, foe: Player, order: Order | null, job: { at: V3 } | null): Play {
+    const now = w.time,
+      last = this.intel.about(me.id, foe.id, 8),
+      news = last && !last.stale ? last : null,
+      make = (kind: Play['kind'], goal: V3, seconds: number, look?: V3): Play =>
+        (this.play = { kind, goal, look, foe: foe.id, from: now, until: now + seconds });
+    if (job) return make(order?.job === 'take' && this.skill.wits > 0.3 ? 'flank' : 'push', job.at, 1);
+    if (w.zone) {
+      const at = w.zoneAt(),
+        next = +(order?.job === 'ahead'),
+        had = this.play;
+      if (this.stop !== w.zone.i + next || !this.roam || dist(this.roam, me.pos) < 1.2) {
+        this.stop = w.zone.i + next;
+        this.roam = this.spot(w.zoneAt(next));
+      } else if (had?.kind === 'push' && now < had.until) return had;
+      // The point decides where to be. Someone close by is still worth turning on, for a moment at a time.
+      const near =
+        !next && this.known && dist(this.known, at) < ZONE.radius + 5 && w.inZone(me, ZONE.radius + 3);
+      return make('push', near && this.rand() < 0.5 ? copy(this.known!) : this.roam, 1.2);
+    }
+    if (w.posts.length) {
+      const i = Math.max(0, this.claim),
+        { at } = w.posts[i],
+        had = this.play;
+      if (this.stop !== i || !this.roam || dist(this.roam, me.pos) < 1.2) {
+        this.stop = i;
+        this.roam = this.spot(at);
+      } else if (had?.kind === 'push' && now < had.until) return had;
+      const near = this.known && dist(this.known, at) < ZONE.radius + 5 && w.within(me, at, ZONE.radius + 3);
+      return make('push', near && this.rand() < 0.5 ? copy(this.known!) : this.roam, 1.2);
+    }
+    const p = this.play;
+    if (p && now < p.until && p.foe === foe.id) {
+      // Word of them somewhere else bends the plan, or ends the wait.
+      if (!news || news.at <= p.from) {
+        if (p.kind === 'search' || news) return p;
+      } else if (p.kind === 'hold') {
+        if (dist(news.pos, p.look!) < 9) return p;
+      } else if (p.kind !== 'search') {
+        if (dist(news.pos, p.goal) > 2.5) p.goal = copy(news.pos);
+        return p;
+      }
+    }
+    if (p) this.lastPlay = p.kind;
+    if (!news) {
+      const way = this.passage(w);
+      if (way) return make('search', way, 12);
+      const others = this.pool.flatMap(b =>
+          b && b !== this && b.play?.kind === 'search' && w.players[b.id].team === me.team
+            ? [b.play.goal]
+            : [],
+        ),
+        to = this.intel.search(me, foe.id, others, this.rand, this.skill.wits);
+      return make('search', to ?? copy(w.arena.centre), 14);
+    }
+    if (order?.job === 'anchor') return make('hold', order.at, 5, order.look);
+    return this.choose(w, me, news, order, make);
+  }
+  /** Scores each way of going after somebody who is out of sight, and takes the best. */
+  private choose(
+    w: World,
+    me: Player,
+    news: News,
+    order: Order | null,
+    make: (kind: Play['kind'], goal: V3, seconds: number, look?: V3) => Play,
+  ): Play {
+    const { wits } = this.skill,
+      { patient } = this.style,
+      study = this.intel.studies[this.target],
+      // Before it has seen much of them, it takes them for anybody.
+      chases = 0.5 + (study.chases - 0.5) * study.sure * wits,
+      odds = this.odds(w, me, news.pos, news.hp),
+      far = dist(me.pos, news.pos),
+      again = (k: Play['kind']) => (this.lastPlay === k ? 0.55 : 1),
+      luck = () => 1 + (this.rand() - 0.5) * (0.7 - 0.4 * wits),
+      score = {
+        // Worth it with the upper hand, or against somebody who is hurt and would only heal.
+        push: (0.35 + 0.65 * odds) * (1.15 - 0.45 * patient) * (1.2 - 0.4 * chases) * luck(),
+        // Against somebody who comes after people, let them.
+        hold:
+          wits *
+          (0.45 + 0.55 * (1 - odds)) *
+          (0.6 + 0.7 * patient) *
+          (0.55 + 0.9 * chases) *
+          again('hold') *
+          luck(),
+        // Takes time, so not for somebody close or about to come round the corner.
+        flank:
+          wits *
+          (order?.job === 'flank' ? 1.6 : 0.85) *
+          clamp((far - 5) / 8, 0, 1) *
+          (1.25 - 0.6 * chases) *
+          again('flank') *
+          luck(),
+      };
+    if (score.hold > score.push && score.hold > score.flank) {
+      const at = this.stake(w, me, news.pos);
+      if (at) return make('hold', at.goal, 2.5 + 3 * patient + 1.5 * this.rand(), at.look);
+    }
+    return make(score.flank > score.push ? 'flank' : 'push', copy(news.pos), 6);
+  }
+  /** Close by, a place that covers where somebody will come from, with little of itself on show. */
+  private stake(w: World, me: Player, from: V3): { goal: V3; look: V3 } | null {
+    const way = navFor(w.arena).findPath(from, me.pos, w.walls),
+      ground = groundFor(w.arena);
+    if (way.length < 6) return null;
+    const near = ground.near(me.pos, 8);
+    let best: { goal: V3; look: V3 } | null = null,
+      top = 0;
+    const want = Math.min(this.reach(me), w.sight(me) * 0.8);
+    for (let i = 0; i < 10 && near.length; i++) {
+      const p = near.splice(Math.floor(this.rand() * near.length), 1)[0],
+        eye = v3(p.x, p.y + 1.5, p.z);
+      if (Math.abs(p.y - me.pos.y) > 2.5 || dist(p, from) < 4) continue;
+      // The first of their way here that shows from it.
+      let mouth: V3 | null = null;
+      for (let k = 2; k < way.length && !mouth; k += 4)
+        if (this.los(w, eye, v3(way[k].x, way[k].y + 1.1, way[k].z))) mouth = way[k];
+      if (!mouth) continue;
+      const gap = dist(mouth, p),
+        score =
+          1 -
+          Math.abs(gap - want) / 14 -
+          ground.bare(p) * 0.7 -
+          dist(p, me.pos) / 20 +
+          Math.max(0, p.y - mouth.y) * 0.15 +
+          (this.los(w, v3(p.x, p.y + 0.6, p.z), v3(mouth.x, mouth.y + 1.5, mouth.z)) ? 0 : 0.3) -
+          // By night, lead lights up whoever is beside it.
+          (w.dark > 0.3 && w.arena.scrap.some(s => dist(s, p) < 4) ? 0.4 : 0);
+      if (gap > 2.5 && score > top) {
+        top = score;
+        best = { goal: v3(p.x, p.y, p.z), look: v3(mouth.x, mouth.y + 1, mouth.z) };
+      }
+    }
+    return best;
+  }
+  /**
+   * What places cost on top of the metres. Each bot leans its own way, so a side doesn't walk in a line. Going round
+   * somebody, or with a flag, it also keeps out of view of whoever it knows of and away from where others fell.
+   */
+  private toll(w: World, sly: boolean) {
+    const me = w.players[this.id],
+      lean = 0.3 * this.skill.wits,
+      salt = (this.id * 7919 + me.life * 104729) | 0,
+      lane = (at: V3) => {
+        const h = Math.imul(
+          (Math.floor(at.x / 6) * 73856093) ^ (Math.floor(at.z / 6) * 19349663) ^ salt,
+          2654435761,
+        );
+        return (((h >>> 8) & 255) / 255) * lean;
+      };
+    if (!sly) return lane;
+    const ground = groundFor(w.arena),
+      memo = new Map<number, number>(),
+      threats = this.intel.news.flatMap((n, id) => {
+        const at = n && !n.stale && w.time - n.at < 7 && w.players[id].alive ? ground.closest(n.pos) : null;
+        return at ? [at] : [];
+      });
+    return (at: V3) => {
+      const key =
+        (Math.floor(at.x / 1.5) + 200) * 4096 + (Math.floor(at.z / 1.5) + 200) * 4 + (at.y > 1 ? 1 : 0);
+      let n = memo.get(key);
+      if (n !== undefined) return n;
+      n = lane(at) + Math.min(1, this.intel.grim(at)) * 0.5;
+      for (const t of threats) {
+        const d = dist(at, t);
+        if (d < 32 && d > 3 && ground.shows(t, at)) n += 1.6 * (1 - d / 40);
+      }
+      memo.set(key, n);
+      return n;
+    };
+  }
+  /**
+   * Better ground within a few steps to fight this one from. It has to have them in view; cover from them for the legs,
+   * cover from anybody else, the right range, height, and room from friends all count.
+   */
+  private better(w: World, me: Player, foe: Player): V3 | null {
+    const ground = groundFor(w.arena),
+      duty = this.duty(w, me),
+      near = ground.near(me.pos, 6),
+      want = Math.min(this.reach(me), w.sight(me) * 0.8),
+      foeEye = eyeOf(foe),
+      rest = this.intel.news
+        .filter((n, id) => n && id !== foe.id && !n.stale && w.time - n.at < 3 && w.players[id].alive)
+        .slice(0, 2)
+        .map(n => v3(n!.pos.x, n!.pos.y + 1.5, n!.pos.z)),
+      mates = w.players.filter(p => p.team === me.team && p.id !== me.id && p.alive),
+      rate = (p: V3) => {
+        const eye = v3(p.x, p.y + 1.55, p.z);
+        if (!this.los(w, eye, chestOf(foe))) return -1;
+        let n = 0.5 * (1 - dist(p, me.pos) / 6) - Math.abs(dist(p, foe.pos) - want) / 12;
+        if (!this.los(w, foeEye, v3(p.x, p.y + 0.6, p.z))) n += 0.5;
+        for (const t of rest) if (!this.los(w, t, v3(p.x, p.y + 1.2, p.z))) n += 0.4;
+        n += clamp(p.y - foe.pos.y, -1, 2) * 0.15;
+        if (mates.some(q => dist(q.pos, p) < 2.5)) n -= 0.4;
+        if (duty && Math.hypot(p.x - duty.x, p.z - duty.z) > ZONE.radius * 0.9) n -= 2;
+        return n;
+      };
+    let best: Perch | null = null,
+      // Where it is has to be clearly worse, or it would never stop moving about.
+      top = rate(me.pos) + 0.25;
+    for (let i = 0; i < 8 && near.length; i++) {
+      const p = near.splice(Math.floor(this.rand() * near.length), 1)[0];
+      if (!this.nav.walkable(me.pos, p, w.walls)) continue;
+      const n = rate(p);
+      if (n > top) {
+        top = n;
+        best = p;
+      }
+    }
+    return best && v3(best.x, best.y, best.z);
   }
 
   /** Now and then, a walled-off way through: between two of its thin walls. */
@@ -1000,7 +1421,8 @@ export class Bot {
       { tech } = this.skill,
       last = this.lastKind,
       about =
-        heard ?? v3(foe.pos.x + (this.rand() - 0.5) * 8, foe.pos.y, foe.pos.z + (this.rand() - 0.5) * 8),
+        // With nothing fresh to go on: the last it heard, or else the end they started from.
+        heard ?? this.word?.pos ?? this.starts[foe.id] ?? copy(w.arena.centre),
       make = (kind: Scheme['kind'], goal: V3, seconds: number, more: Partial<Scheme> = {}) =>
         this.draft(w, kind, goal, about, seconds, more),
       r = this.rand(),
@@ -1231,19 +1653,31 @@ export class Bot {
       if (d > this.reach(me) + 4 && d < CHARGE && this.rand() < this.style.charge * (0.4 + this.skill.tech))
         this.charge = 0.9;
     }
-    const ideal = this.reach(me);
+    const ideal = this.reach(me),
+      duty = this.duty(w, me);
     this.charge = d > ideal + 1 ? this.charge - dt : 0;
+    if (!this.tiles && (this.perchT -= dt) <= 0) {
+      this.perchT = 0.9 + this.rand() * 0.6;
+      // Making for the point, getting there is what counts.
+      this.perch =
+        (!duty || w.within(me, duty)) && this.rand() < this.skill.wits ? this.better(w, me, foe) : null;
+    }
+    if (this.perch && dist(this.perch, me.pos) < 0.6) this.perch = null;
     const to = norm(v3(foe.pos.x - me.pos.x, 0, foe.pos.z - me.pos.z));
     const fwd = clamp((d - ideal) / 4, -0.7, 1);
     let mx = to.x * fwd - to.z * this.strafeDir * 0.9,
       mz = to.z * fwd + to.x * this.strafeDir * 0.9;
+    if (this.perch && this.charge <= 0) {
+      const way = norm(v3(this.perch.x - me.pos.x, 0, this.perch.z - me.pos.z));
+      mx = way.x + mx * 0.35;
+      mz = way.z + mz * 0.35;
+    }
     // Fight from the point, or on the way to it.
-    if (w.zone && !w.inZone(me, ZONE.radius * 0.75)) {
-      const at = w.zoneAt(),
-        x = at.x - me.pos.x,
-        z = at.z - me.pos.z,
+    if (duty && !w.within(me, duty, ZONE.radius * 0.75)) {
+      const x = duty.x - me.pos.x,
+        z = duty.z - me.pos.z,
         l = Math.hypot(x, z) || 1,
-        pull = w.inZone(me) ? 0.7 : 1;
+        pull = w.within(me, duty) ? 0.7 : 1;
       mx = mx * (1 - pull * 0.6) + (x / l) * pull;
       mz = mz * (1 - pull * 0.6) + (z / l) * pull;
     }
@@ -1289,27 +1723,30 @@ export class Bot {
     if (this.tiles) {
       if (this.arrived(me, this.tiles, inp)) return;
       if (this.pathFor !== this.goal) this.repath = 0;
-    }
+    } else if (this.mode === 'hunt' && this.posted(me, inp)) return;
+    const sly = !this.tiles && this.mode === 'hunt' && (this.play?.kind === 'flank' || w.carried(me.id) >= 0);
+    // Where it is going has changed: the way there as it was is no use.
+    if (sly && this.pathFor && dist(this.pathFor, this.goal) > 3) this.repath = Math.min(this.repath, 0);
     this.repath -= dt;
     if (this.repath <= 0 && me.grounded) {
       // Half a tunnel is worth nothing, so it isn't forever looking for a better one.
-      this.repath = (this.tiles ? 3 : 0.5) + this.rand() * 0.2;
+      this.repath = (this.tiles ? 3 : sly ? 1.5 : 0.5) + this.rand() * 0.3;
       this.pathFor = this.goal;
       this.path = this.tiles
         ? this.tiles.findPath(me.pos, this.goal, w.walls)
-        : navFor(w.arena).findPath(me.pos, this.goal, w.walls, plugsOf(w));
+        : navFor(w.arena).findPath(me.pos, this.goal, w.walls, plugsOf(w), this.toll(w, sly));
       this.pathI = 0;
       if (!this.path.length && dist(this.goal, me.pos) > 1) {
         // Waiting here for a way to open could take all match.
         this.noWay.push({ at: copy(this.goal), until: w.time + 12 });
-        this.known = this.roam = this.scheme = this.word = null;
+        this.known = this.roam = this.scheme = this.word = this.play = null;
         this.think = 0;
       }
     }
     if (this.pathI >= this.path.length) return;
     // Aim for the furthest point we can walk to directly: this is what makes the route look natural.
     let next = this.path[this.pathI];
-    for (let i = this.pathI; i < Math.min(this.path.length, this.pathI + 24); i++) {
+    for (let i = this.pathI; i < Math.min(this.path.length, this.pathI + (sly ? 6 : 24)); i++) {
       if (me.grounded && this.nav.walkable(me.pos, this.path[i], w.walls)) {
         next = this.path[i];
         this.pathI = i;
@@ -1354,7 +1791,17 @@ export class Bot {
         return;
       }
       this.think = 0;
-      if (this.mode === 'hunt') this.known = null;
+      if (this.mode === 'hunt') {
+        // Nobody here after all.
+        if (
+          !this.tiles &&
+          this.play &&
+          (this.play.kind === 'push' || this.play.kind === 'flank') &&
+          dist(this.play.goal, me.pos) < 3
+        )
+          this.intel.left(this.play.foe);
+        this.known = this.play = null;
+      }
       // As near as it can get, and the lead is still lying there.
       if (this.mode === 'loot') this.noWay.push({ at: copy(this.goal), until: w.time + 12 });
       return;
@@ -1377,6 +1824,19 @@ export class Bot {
       this.lastPos = copy(me.pos);
     }
     if ((this.unstick -= dt) > 0) this.steer(inp, (-mz / l) * this.side, (mx / l) * this.side);
+  }
+
+  /** In the place it means to hold, watching. */
+  private posted(me: Player, inp: Input) {
+    const p = this.play;
+    if (!p?.look || this.goal !== p.goal) return false;
+    if (Math.hypot(p.goal.x - me.pos.x, p.goal.z - me.pos.z) > 0.6 || Math.abs(p.goal.y - me.pos.y) > 0.6)
+      return false;
+    this.waiting = true;
+    inp.crouch = p.kind === 'hold' && this.skill.tech > 0.3;
+    this.stuck = this.caught = 0;
+    this.lastPos = copy(me.pos);
+    return true;
   }
 
   /** Somebody heard close by a moment ago. */
@@ -1448,7 +1908,8 @@ export class Bot {
 
     let yaw = this.yaw,
       pitch = 0,
-      glance = false;
+      glance = false,
+      about = false;
     // Running with a flag, only who is near and not behind is worth turning to.
     const way = this.path[Math.min(this.pathI + 2, this.path.length - 1)],
       ahead =
@@ -1480,7 +1941,9 @@ export class Bot {
             ? this.scheme?.watch
             : // Only as far as it can see: the next turn, not what is beyond the wall.
               this.path[Math.min(this.pathI + 1, this.path.length - 1)]
-          : undefined,
+          : this.waiting
+            ? this.play?.look
+            : undefined,
         look =
           ahead && !(this.wary > 0 && this.lost <= 0)
             ? ahead
@@ -1491,7 +1954,9 @@ export class Bot {
         yaw = anglesOf(sub(look, me.pos)).yaw;
       // Nobody stares straight ahead: glance to the sides on the move, and sweep wider when something is out there.
       const sweep = !this.tiles
-        ? 1
+        ? this.waiting && this.play?.kind === 'hold'
+          ? 0.3
+          : 1
         : this.waiting
           ? this.scheme?.kind === 'guard' && !this.scheme.sure
             ? 1.2
@@ -1501,14 +1966,32 @@ export class Bot {
             : 0.6;
       yaw += Math.sin(this.clock * (searching ? 3.4 : 1.5) + this.id) * (searching ? 0.75 : 0.5) * sweep;
       // Still working out where that came from: keep facing the way it was.
-      if (this.lost > 0) yaw = this.yaw;
+      if (this.lost > 0 && (this.tiles || this.stung(w))) yaw = this.yaw;
+      // On its way somewhere, only whoever hit it or was just in view is worth running backwards for. Anything else it
+      // looks round at, and runs on.
+      const x = Math.cos(this.yaw) * inp.mx - Math.sin(this.yaw) * inp.mz,
+        z = -Math.sin(this.yaw) * inp.mx - Math.cos(this.yaw) * inp.mz;
+      if (
+        !this.tiles &&
+        Math.hypot(x, z) > 0.1 &&
+        (this.run || !(this.stung(w) || this.unseen < 0.7 || this.mode === 'hide'))
+      ) {
+        const way = Math.atan2(-x, -z);
+        yaw = way + clamp(wrapAngle(yaw - way), -ASIDE, ASIDE);
+        // Back to where it is going, such as after a start: round first, then off.
+        if (me.grounded && Math.abs(wrapAngle(this.yaw - way)) > 1.7) {
+          inp.mx = inp.mz = 0;
+          inp.jump = false;
+          about = true;
+        }
+      }
       // Something moved at the edge of sight: the head comes round before it knows what it is looking at.
       if (this.inView && foe.alive) {
         yaw = this.seenFor > k.reaction * 0.35 ? anglesOf(sub(foe.pos, me.pos)).yaw + this.wob[0] : this.yaw;
         glance = true;
       }
     }
-    const r = 1 - Math.exp(-(tracking || cut ? k.turn : 6) * dt),
+    const r = 1 - Math.exp(-(tracking || cut ? k.turn : about ? 12 : 6) * dt),
       most = k.swing * (glance ? 0.6 : 1) * dt;
     // Keep world-space movement intact while the view turns.
     const wx = Math.cos(this.yaw) * inp.mx - Math.sin(this.yaw) * inp.mz,

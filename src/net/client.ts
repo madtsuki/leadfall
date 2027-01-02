@@ -201,6 +201,7 @@ export class Client {
       urgent =
         i.wall ||
         i.melt ||
+        !!i.dump ||
         !!i.select ||
         !!i.emote ||
         !!i.alloy ||
@@ -292,7 +293,7 @@ export class Client {
       this.mask = d > 32 ? 0 : (d === 32 ? 0 : this.mask << d) | (1 << (d - 1));
       this.newest = n;
       this.done = done;
-      this.latest = readScore(score, w.teams, this.n, w.flags.length);
+      this.latest = readScore(score, w.teams, this.n, w.flags.length, w.posts.length);
     } else {
       const d = this.newest - n;
       if (d <= 32) this.mask |= 1 << (d - 1);
@@ -436,6 +437,7 @@ export class Client {
         break;
       case 'phase':
       case 'zone':
+      case 'post':
       case 'flag':
       case 'slugsGone':
       case 'crumble':
@@ -529,6 +531,15 @@ export class Client {
         return;
       case 'zone':
         say({ t: 'zone', did: e.did, team: e.team < 0 ? -1 : this.team(e.team) });
+        return;
+      case 'post':
+        say({
+          t: 'post',
+          i: e.i,
+          team: this.team(e.team),
+          from: e.from < 0 ? -1 : this.team(e.from),
+          by: this.local(e.by),
+        });
         return;
       case 'flag':
         say({ t: 'flag', did: e.did, team: this.team(e.team), by: e.by < 0 ? -1 : this.local(e.by) });
@@ -624,7 +635,7 @@ export class Client {
     let f = this.frames[0];
     for (const q of this.frames) if (q.n * STEP <= this.view) f = q;
     const w = this.world,
-      s = readScore(f.score, w.teams, this.n, w.flags.length),
+      s = readScore(f.score, w.teams, this.n, w.flags.length, w.posts.length),
       at = this.view,
       mine = this.tickOf(this.seq);
     w.phase = s.phase;
@@ -666,6 +677,13 @@ export class Client {
       w.ore[i] = q.ore;
       w.builds[i] = q.build;
     });
+    s.posts.forEach((q, i) =>
+      Object.assign(w.posts[i], {
+        ...q,
+        team: q.team < 0 ? -1 : this.team(q.team),
+        by: q.by < 0 ? -1 : this.team(q.by),
+      }),
+    );
     s.flags.forEach((q, team) => {
       const f = w.flags[this.team(team)];
       f.by = q.by < 0 ? -1 : this.local(q.by);

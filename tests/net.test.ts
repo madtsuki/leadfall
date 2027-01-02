@@ -115,6 +115,8 @@ describe('messages', () => {
         { tick: 1003, t: 'swing', p: 7, seq: 900, hit: true, on: null },
         { tick: 1003, t: 'flag', did: 'back', team: 3, by: -1 },
         { tick: 1003, t: 'flag', did: 'scored', team: 0, by: 19 },
+        { tick: 1003, t: 'post', i: 4, team: 3, from: -1, by: 19 },
+        { tick: 1003, t: 'post', i: 0, team: 0, from: 3, by: 0 },
         {
           tick: 1004,
           t: 'death',
@@ -381,11 +383,56 @@ describe('when things go wrong', () => {
     agree(lab);
   });
 
+  test('everyone sees the same points in domination, each from their own side', () => {
+    const lab = new Lab({
+        rules: {
+          rules: 'domination',
+          players: 9,
+          teams: 3,
+          arena: MAPS.quarry,
+          target: 999,
+          time: 0,
+          respawn: 2,
+        },
+        people: [0, 4, 8],
+        weather: near,
+        seed: 3,
+      }),
+      w = lab.host.world;
+    let checked = 0,
+      last = '',
+      since = 0;
+    for (let i = 0; i < 60 * 20; i++) {
+      lab.run(0.05);
+      const now = w.posts.map(q => `${q.team}${q.by}${q.contested}`).join();
+      since = now === last ? since + 1 : 0;
+      last = now;
+      // Long enough for the news to have got there.
+      if (since < 12) continue;
+      for (const { client: c } of lab.seats)
+        c.world.posts.forEach((q, k) => {
+          const there = w.posts[k],
+            side = (t: number) => (t < 0 ? -1 : c.team(t));
+          expect(q).toMatchObject({
+            at: there.at,
+            team: side(there.team),
+            by: side(there.by),
+            contested: there.contested,
+          });
+        });
+      checked++;
+    }
+    expect(checked).toBeGreaterThan(50);
+    expect(w.points.reduce((a, b) => a + b)).toBeGreaterThan(20);
+    for (const s of lab.seats) expect(s.events.post).toBeGreaterThan(3);
+  }, 60_000);
+
   test('rounds, lives and the point all reach the end for everyone', () => {
     const arena = generate(8, { players: 4, teams: 2 });
     for (const rules of [
       { rules: 'rounds', players: 4, teams: 2, rounds: 2 },
       { rules: 'point', players: 4, teams: 2, target: 8, respawn: 2, time: 0, stay: 30 },
+      { rules: 'domination', players: 4, teams: 2, target: 8, respawn: 2, time: 0 },
       { rules: 'kills', players: 4, teams: 2, target: 5, lives: 2, respawn: 2, time: 0 },
     ] as const) {
       const lab = new Lab({ rules: { ...rules, arena }, people: [1, 2], weather: near, seed: 5 });
@@ -456,6 +503,30 @@ describe('cheating', () => {
     }
     agree(lab);
   }, 60000);
+
+  test('with the whole team out, everyone left is sent; with a teammate still in it, not', () => {
+    const lab = new Lab({
+      rules: { players: 6, teams: 3, arena: generate(4, { players: 6, teams: 3 }) },
+      people: [0],
+      weather: near,
+      // Nobody fights: only who is told what matters here.
+      drive: () => emptyInput(),
+    });
+    const w = lab.host.world,
+      c = lab.seats[0].client.world,
+      up = () => c.players.filter(p => p.alive && p.team !== c.players[0].team);
+    (lab.host as unknown as { mightSee: () => boolean }).mightSee = () => false;
+    while (w.phase === 'countdown') lab.run(0.1);
+    for (const p of w.players) p.safe = 999;
+    lab.run(2);
+    w.players[0].alive = false;
+    lab.run(1);
+    expect(up().some(p => p.hidden)).toBe(true);
+    for (const p of w.players) if (p.team === w.players[0].team) p.alive = false;
+    lab.run(1);
+    expect(up().length).toBe(4);
+    expect(up().every(p => !p.hidden)).toBe(true);
+  });
 
   test('players out of sight are not sent, and never go missing in plain view', () => {
     let open = 0;

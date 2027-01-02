@@ -219,7 +219,8 @@ export class Stage {
   /** The fog of war. */
   readonly mist = new Mist();
   private ghost = new THREE.Group();
-  private point = new THREE.Group();
+  /** A ring for each spot to hold. Made as they are needed, and kept. */
+  private points: THREE.Group[] = [];
   private floor: Floor | null = null;
   private melt = molten();
   private standards: Standard[] = [];
@@ -316,12 +317,16 @@ export class Stage {
     );
     this.ghost.visible = false;
     this.scene.add(this.ghost);
+  }
+
+  private addPoint() {
+    const point = new THREE.Group();
     const wall = new THREE.CylinderGeometry(ZONE.radius, ZONE.radius, 1.6, 72, 1, true).translate(0, 0.8, 0),
       up = wall.attributes.position,
       fade = new Float32Array(up.count * 4);
     for (let i = 0; i < up.count; i++) fade.set([1, 1, 1, up.getY(i) > 0.8 ? 0 : 1], i * 4);
     wall.setAttribute('color', new THREE.BufferAttribute(fade, 4));
-    this.point.add(
+    point.add(
       new THREE.Mesh(
         new THREE.RingGeometry(ZONE.radius - 0.14, ZONE.radius, 72).rotateX(-Math.PI / 2),
         new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }),
@@ -336,8 +341,8 @@ export class Stage {
         }),
       ),
     );
-    this.point.visible = false;
-    this.scene.add(this.point);
+    this.points.push(point);
+    this.scene.add(point);
   }
 
   /** Takes on the colors in use, whatever map is up. */
@@ -418,18 +423,33 @@ export class Stage {
       (m.material as THREE.MeshBasicMaterial).color.setHex(color);
   }
 
-  /** The spot to hold: a ring on the ground and a low glowing curtain that shows over cover. */
-  zone(z: { at: V3; open: boolean; color: number; t: number } | null) {
-    this.point.visible = !!z;
-    if (!z) return;
-    this.point.position.set(z.at.x, 0.03, z.at.z);
-    const [ring, curtain] = this.point.children as THREE.Mesh<
-      THREE.BufferGeometry,
-      THREE.MeshBasicMaterial
-    >[];
-    for (const m of [ring, curtain]) m.material.color.setHex(z.color);
-    ring.material.opacity = z.open ? 0.9 : 0.35 + 0.2 * Math.sin(z.t * 5);
-    curtain.material.opacity = z.open ? 0.26 : 0.12;
+  /**
+   * The spots to hold: each a ring on the ground and a low glowing curtain that shows over cover. While one is being
+   * taken the curtain is in the color of whoever is taking it, and grows as they get there. `flash` lights it up, 0 to 1.
+   */
+  zones(
+    list: {
+      at: V3;
+      open: boolean;
+      color: number;
+      t: number;
+      flash: number;
+      taking?: { color: number; k: number };
+    }[],
+  ) {
+    while (this.points.length < list.length) this.addPoint();
+    this.points.forEach((p, i) => {
+      const z = list[i];
+      p.visible = !!z;
+      if (!z) return;
+      p.position.set(z.at.x, 0.03, z.at.z);
+      const [ring, curtain] = p.children as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>[];
+      ring.material.color.setHex(z.color);
+      curtain.material.color.setHex(z.taking?.color ?? z.color);
+      ring.material.opacity = z.open ? 0.9 : 0.35 + 0.2 * Math.sin(z.t * 5);
+      curtain.material.opacity = (z.open ? 0.26 : 0.12) + 0.3 * z.flash;
+      curtain.scale.y = (z.taking ? 0.3 + 1.1 * z.taking.k : 1) + 2 * z.flash;
+    });
   }
 
   flags(list: Banner[], t: number) {

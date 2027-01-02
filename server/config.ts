@@ -23,6 +23,19 @@ export interface Config {
   udp: Udp | null;
   /** How long matches get to finish when the server is told to stop. */
   drainSeconds: number;
+  /** Where errors, timings and the log go as well. Nowhere when null. */
+  sentry: Watch | null;
+}
+export interface Watch {
+  /** The address of a Sentry project, from its settings. */
+  dsn: string;
+  environment: string;
+  /** Which version of the game this is, or empty. */
+  release: string;
+  /** The share of requests and jobs that are timed, from 0 to 1. */
+  traces: number;
+  /** The share of servers that are profiled, from 0 to 1. */
+  profiles: number;
 }
 export interface RoomLimits {
   /** Rooms at once. */
@@ -44,6 +57,7 @@ export class ConfigError extends Error {
 }
 
 const PORTS = 65535,
+  DSN = /^https?:\/\/[^@/\s]+@[^/\s]+\/(.+\/)?\d+$/,
   ORIGIN = /^([a-z][a-z0-9+.-]*:\/\/[^/\s]+|null)$/;
 
 /**
@@ -60,6 +74,14 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     if (/^\d+$/.test(raw) && n >= least && n <= most) return n;
     const range = most === Number.MAX_SAFE_INTEGER ? `of at least ${least}` : `from ${least} to ${most}`;
     problems.push(`${name} must be a whole number ${range}, not "${raw}"`);
+    return usual;
+  };
+  const share = (name: string, usual: number) => {
+    const raw = text(name),
+      n = Number(raw);
+    if (!raw) return usual;
+    if (n >= 0 && n <= 1) return n;
+    problems.push(`${name} must be a number from 0 to 1, not "${raw}"`);
     return usual;
   };
   const choice = <T>(name: string, choices: Record<string, T>, usual: T) => {
@@ -82,6 +104,11 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     udpIp = text('UDP_IP');
   if (udpIp && !isIP(udpIp)) problems.push(`UDP_IP must be an IP address, not "${udpIp}"`);
 
+  const dsn = text('SENTRY_DSN');
+  if (dsn && !DSN.test(dsn)) problems.push('SENTRY_DSN must be the DSN of a Sentry project');
+  const traces = share('SENTRY_TRACES', 1),
+    profiles = share('SENTRY_PROFILES', 1);
+
   // Railway says how long it waits before it cuts the power. Finish just inside that.
   const host = whole('RAILWAY_DEPLOYMENT_DRAINING_SECONDS', 0, 0);
 
@@ -99,6 +126,15 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     ),
     udp: udpPort ? { port: udpPort, ip: udpIp } : null,
     drainSeconds: whole('DRAIN_SECONDS', host > 5 ? host - 3 : 600, 0),
+    sentry: dsn
+      ? {
+          dsn,
+          environment: text('SENTRY_ENVIRONMENT') || text('RAILWAY_ENVIRONMENT_NAME') || 'production',
+          release: text('SENTRY_RELEASE') || text('RAILWAY_GIT_COMMIT_SHA'),
+          traces,
+          profiles,
+        }
+      : null,
   };
   if (problems.length) throw new ConfigError(problems);
   return config;

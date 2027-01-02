@@ -146,6 +146,8 @@ export interface HostOptions {
   seed: number;
   rules: WorldOptions;
   skill: keyof typeof SKILLS;
+  /** Somebody was brought down by somebody else, at this time by the match's clock. */
+  onKill?: (p: number, by: number, at: number) => void;
   onEnd?: (winner: number, stats: Stats[]) => void;
 }
 
@@ -298,6 +300,7 @@ export class Host {
             select: null,
             wall: false,
             melt: false,
+            dump: 0,
             emote: 0,
             alloy: 0,
             fire: link.last.fire && c.input.fire,
@@ -372,6 +375,7 @@ export class Host {
         for (const c of skipped) {
           to.select ??= c.input.select;
           to.melt ||= c.input.melt;
+          to.dump ||= c.input.dump;
           to.emote ||= c.input.emote;
           to.alloy ||= c.input.alloy;
           to.jump ||= c.input.jump;
@@ -476,6 +480,10 @@ export class Host {
           this.walls.delete(e.id);
           this.add(e as Omit<Entry, 'tick'>);
           break;
+        case 'death':
+          if (e.by >= 0 && e.by !== e.p) this.o.onKill?.(e.p, e.by, w.time);
+          this.add(e as Omit<Entry, 'tick'>);
+          break;
         case 'phase':
           if (e.phase === 'countdown') {
             this.slugs.clear();
@@ -552,11 +560,11 @@ export class Host {
     const w = this.world,
       ps = w.players,
       me = ps[link.id];
+    // With nobody left on your side to play or to watch, you see everyone.
+    const over = w.teamOut(me.team);
     let bits = 0;
     for (const q of ps) {
       const id = q.id;
-      // Out for the round, with nobody on your side to watch: you see everyone.
-      const over = !me.alive && w.solo && !w.comesBack;
       if (
         over ||
         q.team === me.team ||
@@ -768,6 +776,7 @@ const PLAIN = {
   dig: 1,
   pickup: 1,
   zone: 1,
+  post: 1,
   flag: 1,
   crumble: 1,
   alloy: 1,

@@ -45,6 +45,7 @@ import {
   LEAD,
   MELEE,
   MOVE,
+  POST,
   NIGHT,
   PATCH,
   ROUND,
@@ -59,6 +60,7 @@ import {
 import { add, clamp, copy, dirFrom, dist, dot, len, norm, rng, sub, type V3, v3 } from './math';
 
 import { isLow } from './emotes';
+import { postsOf } from './posts';
 import { newStats, type Stats } from './stats';
 
 export interface Input {
@@ -80,6 +82,7 @@ export interface Input {
   wallAimed: boolean; // where you point, instead of straight ahead
   wallTurn: number; // eighths of a turn from facing you
   melt: boolean; // edge-triggered
+  dump: number; // edge-triggered; percent of your lead to throw away, 0 is none
   emote: number; // edge-triggered; 0 is none, see emotes.ts
   alloy: number; // edge-triggered; 0 is none, then one for each of ALLOYS
 }
@@ -102,6 +105,7 @@ export const emptyInput = (): Input => ({
   wallAimed: false,
   wallTurn: 0,
   melt: false,
+  dump: 0,
   emote: 0,
   alloy: 0,
 });
@@ -130,6 +134,7 @@ export interface Player {
   sliding: boolean;
   slideTime: number;
   slideCd: number;
+  dumpCd: number;
   mantle: { t: number; dur: number; from: V3; to: V3; dir: V3; speed: number } | null;
   hp: number;
   lead: number;
@@ -189,6 +194,8 @@ export interface Pickup {
   rest: boolean;
   born: number;
   pile: number;
+  /** The life that dumped it, which can't take it back until it has stepped away. Then -1. */
+  not?: number;
 }
 
 /** How a kill was made, for the feed and the badges. */
@@ -213,7 +220,7 @@ export type Ev =
   | { t: 'impact'; pos: V3; normal: V3; lead: boolean; metal: boolean }
   | { t: 'hit'; from: number; to: number; dmg: number; head: boolean; pos: V3; dir: V3; clang: boolean }
   | ({ t: 'death'; p: number; by: number; pos: V3; dir: V3; force: number } & Finish)
-  | { t: 'jump' | 'slide' | 'mantle' | 'equip' | 'forgeStart' | 'forgeCancel' | 'melt'; p: number }
+  | { t: 'jump' | 'slide' | 'mantle' | 'equip' | 'forgeStart' | 'forgeCancel' | 'melt' | 'dump'; p: number }
   | { t: 'land'; p: number; speed: number }
   | { t: 'forged'; p: number; weapon: WeaponId }
   /** Another tier. `smelt` is the start of one that takes time, and `refused` is why there won't be one. */
@@ -227,6 +234,8 @@ export type Ev =
   | { t: 'tile'; id: number; pos: V3 }
   | { t: 'crumble' }
   | { t: 'zone'; did: 'open' | 'held' | 'contested'; team: number }
+  /** A point changed hands in domination: which, to whom, whose it was (-1 is nobody's), and who took it. */
+  | { t: 'post'; i: number; team: number; from: number; by: number }
   /** `team` is whose flag it is. `by` is who did it, or -1 when it went back by itself. */
   | { t: 'flag'; did: FlagDid; team: number; by: number }
   | { t: 'phase'; phase: Phase; winner: number };
@@ -288,7 +297,7 @@ const SOON = 1e-5;
 const over = (b: Box, p: { x: number; z: number }, more = 0) =>
   p.x > b.min.x - more && p.x < b.max.x + more && p.z > b.min.z - more && p.z < b.max.z + more;
 
-export type Rules = 'rounds' | 'ffa' | 'kills' | 'point' | 'flag' | 'practice';
+export type Rules = 'rounds' | 'ffa' | 'kills' | 'point' | 'domination' | 'flag' | 'practice';
 /** The spot to hold: which one, for how long, who scores from it (-1 is nobody). */
 export interface Zone {
   i: number;
@@ -297,6 +306,16 @@ export interface Zone {
   team: number;
   contested: boolean;
 }
+/** One of the points in domination. */
+export interface Post {
+  at: V3;
+  team: number; // whose it is, or -1
+  by: number; // who is taking it, or -1
+  k: number; // how far they have got, 0 to 1
+  contested: boolean;
+}
+/** What a point is called, the same for everyone. */
+export const postName = (i: number) => 'ABCDE'[i];
 /** A team's flag: on its stand, on somebody's back, or lying where they fell. */
 export interface Flag {
   home: V3;
@@ -439,6 +458,8 @@ export class World {
   livesLeft: number[];
   zone: Zone | null = null;
   private stay: number;
+  /** The points, when they play domination. */
+  posts: Post[] = [];
   /** One for each team, when that is what they play for. */
   flags: Flag[] = [];
   round = 1;
@@ -470,12 +491,22 @@ export class World {
     this.winsNeeded = o.rounds ?? ROUND.winsNeeded;
     this.target =
       o.target ??
-      { ffa: FFA.kills, kills: TEAM.kills, point: TEAM.points, flag: FLAG.score }[this.rules as string] ??
+      { ffa: FFA.kills, kills: TEAM.kills, point: TEAM.points, domination: POST.score, flag: FLAG.score }[
+        this.rules as string
+      ] ??
       0;
     this.points = Array(this.teams).fill(0);
     this.livesLeft = Array(n).fill(((this.rules === 'kills' && o.lives) || Infinity) - 1);
     this.stay = o.stay ?? ZONE.stay;
     if (this.rules === 'point') this.zone = { i: 0, t: ZONE.first, open: false, team: -1, contested: false };
+    if (this.rules === 'domination')
+      this.posts = postsOf(this.arena, this.teams).map(at => ({
+        at,
+        team: -1,
+        by: -1,
+        k: 0,
+        contested: false,
+      }));
     if (this.rules === 'flag')
       this.flags = standsOf(this.arena, this.teams).map(at => ({
         home: copy(at),
@@ -524,7 +555,10 @@ export class World {
     return list[(this.zone!.i + ahead) % list.length];
   }
   inZone(p: Player, r = ZONE.radius) {
-    const c = this.zoneAt();
+    return this.within(p, this.zoneAt(), r);
+  }
+  /** Whether somebody is in the ring around this place. */
+  within(p: Player, c: V3, r = ZONE.radius) {
     return Math.hypot(p.pos.x - c.x, p.pos.z - c.z) < r;
   }
   /** Whose flag this player is carrying, or -1. */
@@ -646,6 +680,7 @@ export class World {
       if (mates.length) score -= Math.max(0, Math.min(...mates.map(q => dist(q.pos, s.pos))) - 12) * 6;
       if (this.zone)
         for (const k of this.zone.t < 6 ? [0, 1] : [0]) if (dist(this.zoneAt(k), s.pos) < 13) score -= 500;
+      for (const q of this.posts) if (dist(q.at, s.pos) < 11) score -= 500;
       if (this.flags.length) {
         const own = dist(this.flags[team].home, s.pos);
         score -= Math.max(0, own - 9) * 25 + Math.max(0, 4 - own) * 60;
@@ -696,6 +731,7 @@ export class World {
       sliding: false,
       slideTime: 0,
       slideCd: 0,
+      dumpCd: 0,
       mantle: null,
       hp: 100,
       lead,
@@ -768,6 +804,7 @@ export class World {
     this.fallen = this.fallen.filter(f => this.time - f.at < 7);
     this.pickups = this.pickups.filter(q => q.pile >= 0 || this.time - q.born < FFA.leftovers);
     if (this.zone) this.stepZone(this.zone, dt);
+    this.stepPosts(dt);
     this.stepFlags(dt);
     if (this.rules === 'kills') {
       const left = new Set(this.players.filter(p => p.alive || this.livesLeft[p.id] >= 0).map(p => p.team));
@@ -775,7 +812,8 @@ export class World {
     }
     const top = Math.max(...this.points),
       lead = this.points.filter(k => k === top).length;
-    if (top >= this.target || (this.timeLeft <= 0 && lead === 1))
+    // Points come in for everyone at once in domination, so there a tie can be at the target too.
+    if ((top >= this.target && (lead === 1 || !this.posts.length)) || (this.timeLeft <= 0 && lead === 1))
       this.setPhase('matchOver', 0, this.points.indexOf(top));
   }
   /**
@@ -815,6 +853,42 @@ export class World {
         this.stats[p.id].held += dt;
         this.earn(p.id, ORE.hold * dt);
       }
+  }
+  /**
+   * Every point a team holds scores a point a second, whether or not anyone is there. A team alone on one takes it, over
+   * whatever another had begun. With two teams there nothing moves, and left alone it goes back to how it was.
+   */
+  private stepPosts(dt: number) {
+    this.posts.forEach((q, i) => {
+      const inside = this.players.filter(p => p.alive && this.within(p, q.at)),
+        team = inside[0]?.team ?? -1;
+      q.contested = inside.some(p => p.team !== team);
+      if (!q.contested) {
+        const step = (dt / POST.take) * clamp(1 + POST.more * (inside.length - 1), 1, POST.most);
+        if (team < 0 || team === q.team || (q.by >= 0 && q.by !== team)) {
+          q.k = Math.max(0, q.k - step);
+          if (!q.k) q.by = -1;
+        } else {
+          q.by = team;
+          q.k += step;
+        }
+        if (q.k >= 1) {
+          this.events.push({ t: 'post', i, team, from: q.team, by: inside[0].id });
+          Object.assign(q, { team, by: -1, k: 0 });
+          for (const p of inside) {
+            this.stats[p.id].seized++;
+            this.earn(p.id, ORE.take);
+          }
+        }
+      }
+      if (q.team < 0) return;
+      this.points[q.team] += dt;
+      for (const p of inside)
+        if (p.team === q.team) {
+          this.stats[p.id].held += dt;
+          this.earn(p.id, ORE.hold * dt);
+        }
+    });
   }
   /**
    * Touching another team's flag takes it, one at a time. Yours goes straight back to its stand if you touch it where
@@ -881,6 +955,10 @@ export class World {
   /** Nothing left to come back with. */
   outOf(id: number) {
     return !this.players[id].alive && this.livesLeft[id] < 0;
+  }
+  /** Nobody on this team is in it any more, or will be before the round is over. */
+  teamOut(team: number) {
+    return this.players.every(p => p.team !== team || (!p.alive && (!this.comesBack || this.outOf(p.id))));
   }
 
   step(inputs: Input[], dt = DT) {
@@ -957,6 +1035,8 @@ export class World {
   private stepPractice(dt: number) {
     const [me, target] = this.players;
     if (this.mends) me.hp = Math.min(100, me.hp + 20 * dt);
+    // Lead never runs out here, so what is dumped mustn't pile up for ever.
+    this.pickups = this.pickups.filter(q => q.not === undefined || this.time - q.born < FFA.leftovers);
     if (!target.alive && (this.respawnT -= dt) <= 0) {
       this.players[1] = { ...this.spawn(1, 0), pos: v3((this.rand() - 0.5) * 8, 0, 9.5) };
       this.players[1].prev = copy(this.players[1].pos);
@@ -1066,6 +1146,7 @@ export class World {
     if (p.sinceShot > HEAT.rest)
       p.heat = Math.max(0, p.heat - HEAT.cool * (this.tier(p, 'furnace') ? ALLOY.furnace.cool : 1) * dt);
     p.slideCd = Math.max(0, p.slideCd - dt);
+    p.dumpCd = Math.max(0, p.dumpCd - dt);
     p.safe = Math.max(0, p.safe - dt);
     p.rush = Math.max(0, p.rush - dt);
     p.stoke = Math.max(0, p.stoke - dt);
@@ -1094,6 +1175,7 @@ export class World {
       i.dig ||
       i.wall ||
       i.melt ||
+      i.dump ||
       i.select;
     if (busy || p.forge || p.smelt || p.mantle || p.sliding || !p.grounded) p.emote = 0;
     else if (i.emote) p.emote = i.emote === p.emote ? 0 : i.emote;
@@ -1145,6 +1227,7 @@ export class World {
       p.weapon = [...WEAPON_ORDER].reverse().find(w => p.owned.has(w))!;
       this.events.push({ t: 'melt', p: p.id });
     }
+    if (inp.dump && p.dumpCd <= SOON && !frozen) this.dump(p, inp.dump);
 
     // Both hands are taken while forging or climbing. Otherwise a blow comes before anything else you hold down.
     const strikes = inp.melee && !frozen && !tied && !p.mantle;
@@ -1751,14 +1834,29 @@ export class World {
   }
 
   private dropLead(p: Player) {
-    let total =
+    const total =
       p.lead + (p.forge ? WEAPONS[p.forge.weapon].forge : 0) + WEAPONS[p.weapon].forge * LEAD.meltReturn;
     p.lead = 0;
-    if (this.practice) total = 0;
+    this.scatter(p, this.practice ? 0 : total, 1.5, 2.5);
+  }
+  /** Throws away a share of what you carry. Some is lost for good; the rest lies at your feet for whoever wants it. */
+  private dump(p: Player, percent: number) {
+    if (p.lead < 1) return;
+    const total = Math.max(1, Math.floor((p.lead * clamp(percent, 0, 100)) / 100));
+    p.dumpCd = LEAD.dumpRest;
+    p.lead -= total;
+    this.stats[p.id].dumped += total;
+    this.events.push({ t: 'dump', p: p.id });
+    if (this.online?.decides === false) return;
+    const lost = LEAD.dumpLoss + this.rand() * (LEAD.dumpLossMost - LEAD.dumpLoss);
+    this.scatter(p, total * (1 - lost), 0.6, 1, p.life);
+  }
+  /** Loose lead bursts out of somebody, at `slow` metres a second and up to `more` on top. */
+  private scatter(p: Player, total: number, slow: number, more: number, not?: number) {
     const n = clamp(Math.ceil(total / 10), 0, 16);
     for (let i = 0; i < n; i++) {
       const a = this.rand() * Math.PI * 2,
-        s = 1.5 + this.rand() * 2.5;
+        s = slow + this.rand() * more;
       this.pickups.push({
         id: this.nextId++,
         pos: v3(p.pos.x, p.pos.y + 1, p.pos.z),
@@ -1767,6 +1865,7 @@ export class World {
         rest: false,
         born: this.time,
         pile: -1,
+        not,
       });
     }
   }
@@ -1969,8 +2068,14 @@ export class World {
       for (const p of this.players) {
         if (!p.alive) continue;
         const far = Math.hypot(p.pos.x - q.pos.x, p.pos.z - q.pos.z),
-          near = far < (q.pile >= 0 ? 1.1 : 1.9);
-        if ((near && q.pos.y > p.pos.y - 0.6 && q.pos.y < p.pos.y + 2) || this.draws(p, q.pos)) {
+          near = far < (q.pile >= 0 ? 1.1 : 1.9),
+          drawn = this.draws(p, q.pos);
+        // What you threw away yourself isn't yours again until you have been out of reach of it.
+        if (q.not === p.life) {
+          if (near || drawn) continue;
+          q.not = -1;
+        }
+        if ((near && q.pos.y > p.pos.y - 0.6 && q.pos.y < p.pos.y + 2) || drawn) {
           p.lead += q.value;
           this.stats[p.id].picked += q.value;
           if (q.pile >= 0) this.scrapTimers[q.pile] = LEAD.scrapRespawn;

@@ -16,6 +16,7 @@ const COUNTS = [
   'healed', // costs one lead a point
   'picked',
   'dug',
+  'dumped', // thrown away on purpose, whoever got it after
   'leadShot',
   'leadGuns',
   'leadWalls',
@@ -23,6 +24,7 @@ const COUNTS = [
   'slides',
   'distance', // metres
   'held', // seconds holding the point
+  'seized', // points taken in domination, by being there when they changed hands
   'captures', // flags brought home
   'returns', // of your own flag, by touching it
   'time', // seconds alive while the fight is on

@@ -1,10 +1,8 @@
 import { breaks, goalOf, mapOf, type MatchOptions, matchRules } from './net/protocol';
-import { CHOICES } from './settings';
+import { CHOICES, type Game } from './settings';
 import type { MapId } from './sim/maps';
 
-/** What people choose between: a mode and, for teams, what it is played for, as one thing. */
-export const GAMES = ['duel', 'ffa', ...CHOICES.goal] as const;
-export type Game = (typeof GAMES)[number];
+export { type Game, GAMES } from './settings';
 
 export const gameOf = (s: MatchOptions): Game => (s.mode === 'teams' ? (goalOf(s) as Game) : s.mode);
 
@@ -64,6 +62,8 @@ export function dials(s: MatchOptions): (keyof MatchOptions & keyof typeof CHOIC
       ];
     case 'point':
       return ['teamPoints', 'stay', 'teamMinutes', 'teamRespawn', 'fog', 'nightfall', 'alloys'];
+    case 'domination':
+      return ['teamHold', 'teamMinutes', 'teamRespawn', 'fog', 'nightfall', 'alloys'];
     case 'flag':
       return ['teamFlags', 'teamMinutes', 'teamRespawn', 'fog', 'nightfall', 'alloys'];
   }
@@ -78,6 +78,7 @@ export function always(s: MatchOptions): string[] {
   if (g === 'ffa' && !breaks(s)) out.push('anywhere');
   if (g === 'kills') out.push('teamScore', ...(s.lives ? ['lastLives'] : []));
   if (g === 'point') out.push(s.teams > 2 ? 'pointMost' : 'pointAlone', 'pointNext');
+  if (g === 'domination') out.push('postKept', 'postAlone', 'postScore');
   if (g === 'flag') out.push('flagHome', 'flagBack', 'flagSeen');
   if (s.fog === 'on') out.push('fogScope', ...(s.mode === 'teams' ? ['fogTeam'] : []));
   if (s.nightfall === 'on') out.push('nightClock', 'nightLight');
