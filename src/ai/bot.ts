@@ -349,6 +349,8 @@ export class Bot {
   private peek = 0;
   private pathFor: V3 | null = null;
   private stop = -1;
+  /** Which point its side has given it in domination. */
+  private claim = -1;
   private roam: V3 | null = null;
   private scanT = 0;
   /** Who it is after. */
@@ -700,6 +702,7 @@ export class Bot {
     this.nook = null;
     this.nookAt = 0;
     this.play = this.perch = null;
+    this.claim = -1;
     this.starts = w.players.map(p => copy(p.pos));
     // A whole lobby starts at once. Spread out, so they don't all work out their way in the same step.
     this.think = (this.id % 10) * 0.03;
@@ -738,9 +741,15 @@ export class Bot {
     return !raycast(w.boxes, a, norm(sub(b, a)), d);
   }
 
-  /** Somewhere on the point, or on the next one. */
-  private spot(w: World, next: number) {
-    const c = w.zoneAt(next);
+  /** Where it has to stand for its side to score, if anywhere. A quiet point of their own needs nobody on it. */
+  private duty(w: World, me: Player): V3 | null {
+    if (w.zone) return w.zoneAt();
+    const q = w.posts[this.claim];
+    return q && (q.team !== me.team || q.by >= 0 || q.contested) ? q.at : null;
+  }
+
+  /** Somewhere on the point around here. */
+  private spot(c: V3) {
     for (let i = 0; i < 12; i++) {
       const a = this.rand() * Math.PI * 2,
         r = ZONE.radius * (0.15 + 0.7 * this.rand()),
@@ -885,6 +894,7 @@ export class Bot {
       canHeal = me.lead >= 15,
       job = w.flags.length ? this.errand(w, me, order) : null,
       carries = !!job && w.carried(me.id) >= 0;
+    if (w.posts.length && order) this.claim = w.posts.findIndex(q => q.at === order.at);
     if (carries && this.nurse(w, me, job!, sees)) return;
     this.run =
       !!job?.run &&
@@ -930,7 +940,10 @@ export class Bot {
         (!this.tiles || (Math.abs(p.pos.y - me.pos.y) < 1 && dist(p.pos, me.pos) < 6)),
     );
     const saving = this.style.sniper && !me.owned.has('sniper');
-    if (me.lead < (this.tiles ? 25 : w.zone || job ? 40 : saving ? 130 : 70) && piles.length) {
+    if (
+      me.lead < (this.tiles ? 25 : w.zone || w.posts.length || job ? 40 : saving ? 130 : 70) &&
+      piles.length
+    ) {
       piles.sort((a, b) => dist(a.pos, me.pos) - dist(b.pos, me.pos));
       this.mode = 'loot';
       this.goal = piles[0].pos;
@@ -1007,11 +1020,22 @@ export class Bot {
         had = this.play;
       if (this.stop !== w.zone.i + next || !this.roam || dist(this.roam, me.pos) < 1.2) {
         this.stop = w.zone.i + next;
-        this.roam = this.spot(w, next);
+        this.roam = this.spot(w.zoneAt(next));
       } else if (had?.kind === 'push' && now < had.until) return had;
       // The point decides where to be. Someone close by is still worth turning on, for a moment at a time.
       const near =
         !next && this.known && dist(this.known, at) < ZONE.radius + 5 && w.inZone(me, ZONE.radius + 3);
+      return make('push', near && this.rand() < 0.5 ? copy(this.known!) : this.roam, 1.2);
+    }
+    if (w.posts.length) {
+      const i = Math.max(0, this.claim),
+        { at } = w.posts[i],
+        had = this.play;
+      if (this.stop !== i || !this.roam || dist(this.roam, me.pos) < 1.2) {
+        this.stop = i;
+        this.roam = this.spot(at);
+      } else if (had?.kind === 'push' && now < had.until) return had;
+      const near = this.known && dist(this.known, at) < ZONE.radius + 5 && w.within(me, at, ZONE.radius + 3);
       return make('push', near && this.rand() < 0.5 ? copy(this.known!) : this.roam, 1.2);
     }
     const p = this.play;
@@ -1161,6 +1185,7 @@ export class Bot {
    */
   private better(w: World, me: Player, foe: Player): V3 | null {
     const ground = groundFor(w.arena),
+      duty = this.duty(w, me),
       near = ground.near(me.pos, 6),
       want = Math.min(this.reach(me), w.sight(me) * 0.8),
       foeEye = eyeOf(foe),
@@ -1177,7 +1202,7 @@ export class Bot {
         for (const t of rest) if (!this.los(w, t, v3(p.x, p.y + 1.2, p.z))) n += 0.4;
         n += clamp(p.y - foe.pos.y, -1, 2) * 0.15;
         if (mates.some(q => dist(q.pos, p) < 2.5)) n -= 0.4;
-        if (w.zone && Math.hypot(p.x - w.zoneAt().x, p.z - w.zoneAt().z) > ZONE.radius * 0.9) n -= 2;
+        if (duty && Math.hypot(p.x - duty.x, p.z - duty.z) > ZONE.radius * 0.9) n -= 2;
         return n;
       };
     let best: Perch | null = null,
@@ -1567,13 +1592,14 @@ export class Bot {
       if (d > this.reach(me) + 4 && d < CHARGE && this.rand() < this.style.charge * (0.4 + this.skill.tech))
         this.charge = 0.9;
     }
-    const ideal = this.reach(me);
+    const ideal = this.reach(me),
+      duty = this.duty(w, me);
     this.charge = d > ideal + 1 ? this.charge - dt : 0;
     if (!this.tiles && (this.perchT -= dt) <= 0) {
       this.perchT = 0.9 + this.rand() * 0.6;
       // Making for the point, getting there is what counts.
       this.perch =
-        (!w.zone || w.inZone(me)) && this.rand() < this.skill.wits ? this.better(w, me, foe) : null;
+        (!duty || w.within(me, duty)) && this.rand() < this.skill.wits ? this.better(w, me, foe) : null;
     }
     if (this.perch && dist(this.perch, me.pos) < 0.6) this.perch = null;
     const to = norm(v3(foe.pos.x - me.pos.x, 0, foe.pos.z - me.pos.z));
@@ -1586,12 +1612,11 @@ export class Bot {
       mz = way.z + mz * 0.35;
     }
     // Fight from the point, or on the way to it.
-    if (w.zone && !w.inZone(me, ZONE.radius * 0.75)) {
-      const at = w.zoneAt(),
-        x = at.x - me.pos.x,
-        z = at.z - me.pos.z,
+    if (duty && !w.within(me, duty, ZONE.radius * 0.75)) {
+      const x = duty.x - me.pos.x,
+        z = duty.z - me.pos.z,
         l = Math.hypot(x, z) || 1,
-        pull = w.inZone(me) ? 0.7 : 1;
+        pull = w.within(me, duty) ? 0.7 : 1;
       mx = mx * (1 - pull * 0.6) + (x / l) * pull;
       mz = mz * (1 - pull * 0.6) + (z / l) * pull;
     }

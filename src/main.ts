@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { Bot, dealStyles, SKILLS } from './ai/bot';
 import { Sound } from './audio';
 import { Chat } from './chat';
-import { type Cast, Hud, type Tag, type Spot } from './hud';
+import { type Cast, Hud, type Tag, type PostMark, type Spot } from './hud';
 import { Controls } from './input';
 import { Rig } from './render/camera';
 import { Onlooker, toWatch, watchable } from './render/onlooker';
@@ -35,7 +35,17 @@ import { padMenu, padName } from './pad';
 import { reportCrashes } from './report';
 import { type Film, Tape } from './replay';
 import { cycle, ranDry } from './swap';
-import { emptyInput, type Ev, eyeOf, headOf, type Player, rayPlayer, World } from './sim/world';
+import {
+  emptyInput,
+  type Ev,
+  eyeOf,
+  headOf,
+  type Player,
+  type Post,
+  postName,
+  rayPlayer,
+  World,
+} from './sim/world';
 import { fill, S } from './strings';
 
 type Mode = 'menu' | 'range' | MatchMode;
@@ -167,6 +177,8 @@ let men: Stickman[] = [];
 const tape = new Tape();
 let ghosts: Stickman[] = [];
 let film: Film | null = null;
+/** When each point last changed hands, for the flash on its floor. */
+const claims = new Map<number, number>();
 let fell: { by: number; at: number } | null = null; // a death not yet replayed
 
 let cast: Cast[] = [];
@@ -477,6 +489,7 @@ function enter(next: Mode, w: World, seats: Seated[]) {
   banked = next === 'menu' || next === 'range';
   mode = next;
   world = w;
+  claims.clear();
   ranFor = 0;
   playing({ mode: next, map: placeName(), online: !!net });
   stage.setArena(world.arena);
@@ -878,7 +891,23 @@ function present(e: Ev) {
       if (e.did === 'open') {
         hud.banner(S.pointOpen, world.teams > 2 ? S.pointMostNote : S.pointOpenNote, 1.6);
         sound.tick(true);
-      } else if (e.did === 'held') sound.held(e.team === 0);
+      } else if (e.did === 'held') {
+        claims.set(0, world.time);
+        if (e.team) sound.lost();
+        else if (stoodOn(world.zoneAt())) sound.taken();
+        else sound.held();
+      }
+      break;
+    case 'post':
+      if (quiet) break;
+      hud.took(e.i, css(teamColor(e.team)), e.by);
+      claims.set(e.i, world.time);
+      if (e.team === 0 && stoodOn(world.posts[e.i].at)) {
+        hud.banner(fill(S.postYours, { name: postName(e.i) }), '', 1.5);
+        sound.taken();
+      } else if (e.team === 0) sound.held();
+      // With more than two teams, what two others do to each other is theirs to hear.
+      else if (e.from === 0 || world.teams === 2) sound.lost();
       break;
     case 'flag': {
       if (quiet) break;
@@ -893,14 +922,14 @@ function present(e: Ev) {
         if (world.phase === 'live') sound.sting(side === 0, false);
       } else if (e.did === 'taken' && e.team === 0) {
         hud.banner(S.flagTaken, fill(S.flagTakenNote, { name: cast[e.by].name }), 1.8);
-        sound.held(false);
+        sound.lost();
       } else if (e.did === 'taken' && side === 0) {
         if (e.by === 0) hud.banner(S.flagYou, world.flags[0].away ? S.flagWait : S.flagCarry, 1.8);
-        sound.held(true);
+        sound.held();
       } else if (e.did === 'back' && e.team === 0) {
         hud.banner(S.flagBack, '', 1.4);
         sound.tick(true);
-      } else if (e.did === 'dropped' && side === 0) sound.held(false);
+      } else if (e.did === 'dropped' && side === 0) sound.lost();
       break;
     }
     case 'phase':
@@ -960,7 +989,7 @@ function splash(at: V3) {
 function unseen(e: Ev) {
   if (e.t === 'zone') {
     if (e.did === 'held') present(e);
-  } else if (e.t === 'flag') present(e);
+  } else if (e.t === 'flag' || e.t === 'post') present(e);
   else if (e.t === 'phase' || (e.t === 'spawn' && e.p === 0)) {
     endFilm();
     present(e);
@@ -1280,7 +1309,7 @@ function tick(real: number) {
     for (const e of events) film ? unseen(e) : present(e);
     if (mode !== 'menu' && !ended) running(lead, events, me.heal);
     if (lesson?.watch(events)) {
-      sound.held(true);
+      sound.held();
       if (!lesson.step) endLesson();
     }
   }
@@ -1410,7 +1439,22 @@ function tick(real: number) {
     told = true;
     hud.banner(S.nightTitle, S.nightNote, 2.4);
   }
-  stage.zone(world.zone && { at: world.zoneAt(), open: world.zone.open, color: zoneColor(), t: world.time });
+  stage.zones(
+    world.zone
+      ? [{ at: world.zoneAt(), open: world.zone.open, color: zoneColor(), t: world.time, flash: flash(0) }]
+      : world.posts.map((q, i) => ({
+          flash: flash(i),
+          at: q.at,
+          open: true,
+          color: heldBy(q.team),
+          t: world.time,
+          taking: q.contested
+            ? { color: FOUGHT, k: q.k }
+            : q.k > 0
+              ? { color: heldBy(q.by), k: q.k }
+              : undefined,
+        })),
+  );
   const actors = film && reel && world.flags.length ? reel.players() : null;
   stage.flags(
     (actors ? reel!.flags : world.flags).map((f, team) => {
@@ -1452,7 +1496,16 @@ function tick(real: number) {
   if (mode !== 'menu') hud.update(world, facing, blocked, focal, rig.scoped, dt, film && eye);
   if (mode !== 'menu') {
     hud.tags(world, film ? [] : tagged(cam));
-    hud.spots(film || world.phase !== 'live' ? [] : world.zone ? spots(cam) : flagSpots(cam));
+    hud.spots(
+      film || world.phase !== 'live'
+        ? []
+        : world.zone
+          ? spots(cam)
+          : world.posts.length
+            ? postSpots(cam)
+            : flagSpots(cam),
+    );
+    hud.posts(world.posts.map(postMark));
     hud.emotes(me.alive && !film ? controls.emoting() : null);
     hud.grab(controls.active && !controls.locked && !controls.pad);
   }
@@ -1486,10 +1539,18 @@ function follow(c: Client, real: number) {
 }
 
 const teamColor = (t: number) => colorOf(world.players.find(p => p.team === t)!.id);
+const FOUGHT = 0xe8a020;
+const heldBy = (t: number) => (t < 0 ? 0xffffff : teamColor(t));
+const stoodOn = (at: V3) => world.players[0].alive && world.within(world.players[0], at);
+/** 1 as a point changes hands, gone within a second. */
+function flash(i: number) {
+  const past = world.time - (claims.get(i) ?? -9);
+  return past < 0 || past > 0.9 ? 0 : (1 - past / 0.9) ** 2;
+}
 /** White while nobody has it, gold while it is fought over, else the color of whoever holds it. */
 const zoneColor = () => {
   const z = world.zone!;
-  return z.contested ? 0xe8a020 : z.team < 0 ? 0xffffff : teamColor(z.team);
+  return z.contested ? FOUGHT : heldBy(z.team);
 };
 /** Where on screen to mark a place: over it, or at the nearest edge when it is out of the picture. */
 function pin(cam: THREE.PerspectiveCamera, at: V3, up: number) {
@@ -1541,12 +1602,35 @@ function flagSpots(cam: THREE.PerspectiveCamera): Spot[] {
       far: Math.hypot(world.flags[0].home.x - me.x, world.flags[0].home.z - me.z),
       t: 0,
     });
-  // Several off the same side: each waits below the last.
-  list.sort((a, b) => a.y - b.y);
-  list.forEach((b, i) => {
-    for (const a of list.slice(0, i)) if (Math.abs(a.x - b.x) < 44 && b.y - a.y < 56) b.y = a.y + 56;
+  return spread(list);
+}
+/** Several off the same side: each waits below the last. */
+function spread(list: Spot[]) {
+  const down = [...list].sort((a, b) => a.y - b.y);
+  down.forEach((b, i) => {
+    for (const a of down.slice(0, i)) if (Math.abs(a.x - b.x) < 44 && b.y - a.y < 56) b.y = a.y + 56;
   });
   return list;
+}
+/** How a point stands in domination, for its marks. */
+const postMark = (q: Post, i: number): PostMark => ({
+  name: postName(i),
+  color: q.team < 0 ? '' : css(teamColor(q.team)),
+  taker: q.contested ? css(FOUGHT) : q.by < 0 ? '' : css(teamColor(q.by)),
+  k: q.contested ? 1 : q.k,
+});
+/** Every point in domination but the one you are on: the line under the score tells of that. */
+function postSpots(cam: THREE.PerspectiveCamera): Spot[] {
+  const me = shown[0];
+  return spread(
+    world.posts.flatMap((q, i): Spot[] => {
+      const far = Math.hypot(q.at.x - me.x, q.at.z - me.z) - ZONE.radius;
+      if (far < 0 && world.players[0].alive) return [];
+      return [
+        { ...pin(cam, q.at, 2.6), next: false, color: '', far: Math.max(0, far), t: 0, post: postMark(q, i) },
+      ];
+    }),
+  );
 }
 /** The point, and soon the next one. */
 function spots(cam: THREE.PerspectiveCamera): Spot[] {
@@ -1710,9 +1794,11 @@ const aimOf = () =>
           ? world.teams > 2
             ? S.pointMostStart
             : S.pointStart
-          : world.rules === 'flag'
-            ? S.flagStart
-            : S.ffaStart,
+          : world.rules === 'domination'
+            ? S.postStart
+            : world.rules === 'flag'
+              ? S.flagStart
+              : S.ffaStart,
         { n: world.target },
       );
 const text = (k: string) => (S as unknown as Record<string, string>)[k];

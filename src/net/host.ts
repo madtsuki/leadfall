@@ -759,4 +759,4 @@ export class Host {
     return n <= link.got && !link.sent.has(n);
   }
 }
-const PLAIN = { death: 1, land: 1, forged: 1, dig: 1, pickup: 1, zone: 1, flag: 1, crumble: 1 };
+const PLAIN = { death: 1, land: 1, forged: 1, dig: 1, pickup: 1, zone: 1, post: 1, flag: 1, crumble: 1 };

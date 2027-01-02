@@ -137,6 +137,7 @@ function gist(s: MatchOptions, g: Game = gameOf(s)) {
     rounds: s.teamRounds,
     kills: s.teamKills,
     point: s.teamPoints,
+    domination: s.teamHold,
     flag: s.teamFlags,
   }[g];
   const k = g === 'ffa' && breaks(s) ? 'ffaFloor' : g === 'flag' && n === 1 ? 'flagOne' : g;
@@ -152,6 +153,7 @@ function baseRules(s: MatchOptions) {
   if (goal === 'ffa') return fill(S.rule_kills, { n: s.kills, m: time(s.minutes) });
   const m = time(s.teamMinutes);
   if (goal === 'point') return fill(S.rule_points, { n: s.teamPoints, m });
+  if (goal === 'domination') return fill(S.rule_hold, { n: s.teamHold, m });
   if (goal === 'flag') return fill(s.teamFlags === 1 ? S.rule_flag : S.rule_flags, { n: s.teamFlags, m });
   return fill(S.rule_kills, {
     n: s.teamKills,
@@ -284,6 +286,7 @@ const DIAL: Partial<Record<Pick, [note: string, name?: (v: Value) => Value]>> = 
   kills: [S.optKillsNote],
   teamKills: [S.optTeamKillsNote],
   teamPoints: [S.optTeamPointsNote],
+  teamHold: [S.optTeamHoldNote],
   teamFlags: [S.optTeamFlagsNote],
   lives: [S.optLivesNote, v => v || S.endless],
   fog: [fill(S.optFogNote, { n: FOG.far }), v => text(`fog_${v}`)],

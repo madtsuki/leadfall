@@ -1,4 +1,4 @@
-import { FLAG } from '../sim/config';
+import { FLAG, ZONE } from '../sim/config';
 import { clamp, copy, dist, type V3, v3 } from '../sim/math';
 import type { Player, World } from '../sim/world';
 import { clear, groundFor, type Perch } from './ground';
@@ -8,6 +8,7 @@ import { type Side, sideFor } from './intel';
  * What a bot has been given to do:
  * - flags: `carry`, `escort` the carrier, `take` theirs, `guard` yours, `chase` whoever has yours, `fetch` a dropped one
  * - the point: `hold` it, or go `ahead` to the next
+ * - domination: `hold` one of the points, which is to take it or to keep it
  * - fights between teams: `press` them, `flank`, or `anchor` a strong place
  */
 export type Job =
@@ -70,7 +71,7 @@ export class Squad {
     const { w } = this;
     this.members.set(m.id, { m, at: w.time });
     // A flag changing hands or the point moving can't wait for the next look.
-    const now = `${w.flags.map(f => `${f.by}${f.away}`)}|${w.zone?.i}${w.zone?.open}|${w.round}`;
+    const now = `${w.flags.map(f => `${f.by}${f.away}`)}|${w.zone?.i}${w.zone?.open}|${w.posts.map(q => `${q.team}${q.by}${q.contested}`)}|${w.round}`;
     if (w.time >= this.next || now !== this.stirred || !this.orders.has(m.id)) {
       this.next = w.time + THINK;
       this.stirred = now;
@@ -102,7 +103,8 @@ export class Squad {
   private assign() {
     const { w } = this;
     this.mood();
-    const people = this.mates(),
+    const old = this.orders,
+      people = this.mates(),
       free = people.filter(p => {
         const m = this.members.get(p.id);
         return m && w.time - m.at < 1;
@@ -112,9 +114,10 @@ export class Squad {
         ? this.flagWork(people, humans, free)
         : w.zone
           ? this.pointWork(free)
-          : this.fightWork(free),
-      left = new Set(free),
-      old = this.orders;
+          : w.posts.length
+            ? this.postWork(humans, free, old)
+            : this.fightWork(free),
+      left = new Set(free);
     this.orders = new Map();
     for (const s of slots) {
       if (!left.size) break;
@@ -222,6 +225,43 @@ export class Squad {
     return free.map((_, i) =>
       i < early ? { job: 'ahead', at: w.zoneAt(1), for: -0.4 } : { job: 'hold', at: w.zoneAt(), for: 0 },
     );
+  }
+
+  // ---------------------------------------------------------------- domination
+
+  /**
+   * One at a time, whoever is best placed for a point gets it. Those that aren't theirs yet, or are being taken from
+   * them, come well before sitting on one that is quiet, and spreading out comes before crowding onto the nearest.
+   */
+  private postWork(humans: Player[], free: Player[], old: Map<number, Order>): Slot[] {
+    const { w, team } = this,
+      crowd = w.posts.map(q => humans.filter(h => w.within(h, q.at, ZONE.radius + 3)).length),
+      left = new Set(free),
+      out: Slot[] = [];
+    while (left.size) {
+      let who: Player | null = null,
+        which = 0,
+        low = Infinity;
+      for (const p of left)
+        w.posts.forEach((q, i) => {
+          const own = q.team === team,
+            pressed = own && (q.contested || q.by >= 0),
+            cost =
+              dist(p.pos, q.at) +
+              crowd[i] * (own ? 30 : 16) +
+              (pressed ? -4 : own ? 34 : 0) -
+              (old.get(p.id)?.at === q.at ? KEEP : 0);
+          if (cost < low) {
+            low = cost;
+            who = p;
+            which = i;
+          }
+        });
+      left.delete(who!);
+      crowd[which]++;
+      out.push({ job: 'hold', at: w.posts[which].at, for: 0 });
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------- team fights

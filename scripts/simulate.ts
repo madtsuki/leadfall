@@ -14,6 +14,7 @@ import {
   FOG,
   NIGHT,
   DT,
+  POST,
   FFA,
   FLAG,
   HZ,
@@ -74,6 +75,13 @@ for (const skill of ['easy', 'normal', 'hard'] as const) {
     add(`rounds${size}`, t * n, t, { rules: 'rounds', rounds: 3 }, made(t * n, t));
     add(`kills${size}`, t * n, t, { rules: 'kills', target: 20, time: 600, respawn: 5 }, made(t * n, t));
     add(`point${size}`, t * n, t, { rules: 'point', target: 100, time: 600, respawn: 5 }, made(t * n, t));
+    add(
+      `domination${size}`,
+      t * n,
+      t,
+      { rules: 'domination', target: 200, time: 600, respawn: 5 },
+      made(t * n, t),
+    );
     add(`flag${size}`, t * n, t, { rules: 'flag', target: 3, time: 600, respawn: 5 }, made(t * n, t, true));
   }
 }
@@ -166,6 +174,7 @@ function play(r: Row, seed: number): Sums {
         plus(`f_${e.did}`);
         if (e.did === 'scored') plus(`ft_${w.teamOf(e.by)}`);
       }
+      if (e.t === 'post') plus('posts');
       if (e.t === 'wall') plus('walls');
       if (e.t === 'forged') plus(`made_${e.weapon}`);
     }
@@ -279,6 +288,7 @@ function read(s: Sums, teams: number) {
     out.zFight = per(s.zFight, s.zt);
     out.zEmpty = per(s.zEmpty, s.zt);
   }
+  if (s.posts) out.posts = per(s.posts, m);
   if (s.ft) {
     out.taken = per(s.f_taken, m);
     out.scored = per(s.f_scored, m);
@@ -324,6 +334,7 @@ const SHOWN = [
   'zHeld',
   'zFight',
   'zEmpty',
+  'posts',
   'taken',
   'scored',
   'back',
@@ -460,6 +471,7 @@ function change(list: string) {
     ZONE,
     FFA,
     FLAG,
+    POST,
     TEAM,
     SKILLS,
     STYLES,

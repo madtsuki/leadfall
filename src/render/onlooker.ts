@@ -47,6 +47,7 @@ export class Onlooker {
     let n = foe ? -dist(foe.pos, p.pos) : -60;
     if (w.carried(id) >= 0) n += 40;
     if (w.zone?.open) n -= dist(w.zoneAt(), p.pos) * 1.5;
+    if (w.posts.length) n -= Math.min(...w.posts.map(q => dist(q.at, p.pos)));
     return n;
   }
   private foe(w: World, id: number) {

@@ -8,7 +8,7 @@ import { emoteWheel } from './emotesUi';
 import { EMOTES } from './sim/emotes';
 import { Cues } from './cues';
 import { clamp, damp } from './sim/math';
-import type { Player, World } from './sim/world';
+import { type Player, postName, type World } from './sim/world';
 
 /** Who is who this match. Index is the player id; 0 is you. */
 export interface Cast {
@@ -37,6 +37,20 @@ export interface Spot {
   far: number; // metres
   t: number; // seconds until it moves or opens
   flag?: 'home' | 'out' | 'down'; // a flag, and how it is
+  post?: PostMark;
+}
+/** A point in domination: whose it is, and who is taking it and how far along. No color is nobody. */
+export interface PostMark {
+  name: string;
+  color: string;
+  taker: string;
+  k: number;
+}
+function setPost(b: HTMLElement, m: PostMark) {
+  b.classList.toggle('free', !m.color);
+  b.style.setProperty('--own', m.color || 'var(--paper)');
+  b.style.setProperty('--taker', m.taker || 'transparent');
+  b.style.setProperty('--k', m.k.toFixed(3));
 }
 const SPOTS = 5;
 
@@ -74,7 +88,8 @@ export class Hud {
       <div class="cues" aria-hidden="true"></div>
       <div class="score"><span></span>${pips('you')}${pips('foe')}<span></span></div>
       <div class="sides"></div>
-      <div class="tally"></div><div class="spots" aria-hidden="true">${`<div><b>${flagIcon}</b><span></span></div>`.repeat(SPOTS)}</div>
+      <div class="tally"></div><div class="spots" aria-hidden="true">${`<div><b>${flagIcon}<em></em></b><span></span></div>`.repeat(SPOTS)}</div>
+      <div class="posts" aria-hidden="true"></div>
       <ol class="board"></ol><div class="clock"></div>
       <div class="feed" aria-live="off"></div><div class="earned" role="status"></div><div class="tags"></div>
       <div class="grab">${S.clickToAim}</div>
@@ -109,6 +124,7 @@ export class Hud {
       'clock',
       'tally',
       'spots',
+      'posts',
       'feed',
       'earned',
       'voices',
@@ -184,6 +200,9 @@ export class Hud {
           .join('')
       : '';
     this.spots([]);
+    e.posts.innerHTML = w.posts.map((_, i) => `<b class="post"><em>${postName(i)}</em></b>`).join('');
+    e.posts.hidden = !w.posts.length;
+    e.clock.classList.toggle('under', w.posts.length > 0);
     // Two teams sit under their scores. More than two carry their round wins in their own column.
     e.sides.classList.toggle('many', many);
     e.sides.innerHTML = Array.from({ length: teams ? w.teams : 0 }, (_, t) => {
@@ -226,6 +245,31 @@ export class Hud {
       d.append(b);
     }
     d.append(way);
+    this.feedLine(d);
+  }
+  /** Who took which point in domination. */
+  took(i: number, team: string, by: number) {
+    // Its letter jumps, so you see which one without reading the feed.
+    if (!calm)
+      this.el.posts.children[i]?.animate(
+        [
+          { scale: 1, offset: 0 },
+          { scale: 1.5, offset: 0.2 },
+          { scale: 1.5, offset: 0.5 },
+          { scale: 1, offset: 1 },
+        ],
+        { duration: 800, easing: 'ease-out' },
+      );
+    const d = document.createElement('div'),
+      who = document.createElement('b'),
+      way = document.createElement('span');
+    d.className = by === 0 ? 'mine' : '';
+    who.textContent = this.cast[by].name;
+    who.style.setProperty('--c', this.cast[by].color);
+    way.className = 'flagged';
+    way.style.setProperty('--c', team);
+    way.textContent = fill(S.postFeed, { name: postName(i) });
+    d.append(who, way);
     this.feedLine(d);
   }
   private feedLine(d: HTMLElement) {
@@ -305,15 +349,17 @@ export class Hud {
           : z.team < 0
             ? S.pointFree
             : fill(S.pointHeld, { name: S.teamNames[z.team] })
-      : w.flags.length
-        ? this.flagLine(w)
-        : isFinite(lives)
-          ? lives < 0
-            ? S.livesOut
-            : lives
-              ? fill(S.livesLeft, { n: lives + 1 })
-              : S.livesLast
-          : '';
+      : w.posts.length
+        ? this.postLine(w)
+        : w.flags.length
+          ? this.flagLine(w)
+          : isFinite(lives)
+            ? lives < 0
+              ? S.livesOut
+              : lives
+                ? fill(S.livesLeft, { n: lives + 1 })
+                : S.livesLast
+            : '';
     const line = [clock(w.timeLeft), says].filter(Boolean).join('  \u00b7  ');
     if (this.el.clock.textContent !== line) this.el.clock.textContent = line;
   }
@@ -326,13 +372,35 @@ export class Hud {
     if (own.away) return `${S.flagDown}, ${fill(S.seconds, { n: Math.ceil(own.t) })}`;
     return mate ? fill(S.flagMate, { name: this.cast[mate.by].name }) : S.flagGo;
   }
-  /** Marks for the point and the next one, or for every flag. */
+  /** The point you are standing on, or else how many are yours. */
+  private postLine(w: World) {
+    const me = w.players[0],
+      i = me.alive ? w.posts.findIndex(q => w.within(me, q.at)) : -1,
+      q = w.posts[i],
+      name = postName(i);
+    if (!q) return fill(S.postCount, { n: w.posts.filter(p => p.team === 0).length, of: w.posts.length });
+    if (q.contested) return fill(S.postContested, { name });
+    // What somebody else had begun has to be undone first.
+    if (q.by > 0) return fill(S.postLosing, { name });
+    return fill(q.team === 0 ? S.postYours : S.postTaking, { name });
+  }
+  /** The points in domination, all in a row under the score. */
+  posts(list: PostMark[]) {
+    list.forEach((m, i) => setPost(this.el.posts.children[i] as HTMLElement, m));
+  }
+  /** Marks for the point and the next one, for every point in domination, or for every flag. */
   spots(list: Spot[]) {
     [...(this.el.spots.children as HTMLCollectionOf<HTMLElement>)].forEach((d, i) => {
       const s = list[i];
       d.hidden = !s;
       if (!s) return;
       d.className = s.flag ? `flag ${s.flag}` : s.next ? 'next' : '';
+      const mark = d.children[0] as HTMLElement;
+      mark.className = s.post ? 'post' : '';
+      if (s.post) {
+        setPost(mark, s.post);
+        if (mark.children[1].textContent !== s.post.name) mark.children[1].textContent = s.post.name;
+      }
       d.style.setProperty('--c', s.color);
       d.style.transform = `translate(${s.x.toFixed(1)}px, ${s.y.toFixed(1)}px) translate(-50%, -50%)`;
       const t =

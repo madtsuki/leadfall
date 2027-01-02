@@ -212,22 +212,32 @@ fieldset {
   display: grid;
   gap: 10px;
 }
-/* The two you play alone on top, the four for teams under them. */
+/* The two you play alone on top, the five for teams under them. */
 .games {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
+}
+.games label {
+  flex: 1 1 calc(50% - 3px);
+}
+/* Three to a row, each as wide as its name needs. On a phone they don't fit, and go in twos like the rest. */
+@media (min-width: 400px) {
+  .games label:nth-of-type(n + 3):nth-of-type(-n + 5) {
+    flex-basis: auto;
+  }
 }
 .games span {
   display: grid;
   align-items: center;
   min-height: 48px;
-  padding: 0 12px;
+  padding: 0 11px;
   border-radius: 5px;
   background: var(--tile);
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.1;
+  white-space: nowrap;
   transition: background 0.1s;
 }
 .games label:hover span {
@@ -2073,6 +2083,9 @@ input[role='switch']:checked {
   border-radius: 4px;
   background: rgb(var(--paper-rgb) / 0.85);
 }
+.clock.low.under {
+  top: 120px;
+}
 .clock.low:empty {
   display: none;
 }
@@ -2212,6 +2225,45 @@ input[role='switch']:checked {
 .spots .next b {
   scale: 0.75;
   background: none;
+}
+/* A point in domination: its letter on the color of whoever holds it, and a ring that fills as it is taken. */
+.posts {
+  position: absolute;
+  top: 82px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 16px;
+}
+b.post {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  rotate: none;
+  border: 0;
+  border-radius: 50%;
+  background: var(--own);
+  color: var(--on-color);
+  box-shadow: 0 0 0 4px rgb(var(--paper-rgb) / 0.85);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+}
+b.post em {
+  font-style: normal;
+}
+b.post.free {
+  color: var(--ink);
+}
+b.post::before {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  background: conic-gradient(var(--taker) calc(var(--k) * 360deg), transparent 0);
+  mask: radial-gradient(closest-side, transparent calc(100% - 4px), #000 calc(100% - 3.5px));
 }
 .spots span:not(:empty) {
   padding: 0 6px;
